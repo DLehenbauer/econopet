@@ -64,6 +64,7 @@ DRIVE_8050_PARTS = ("901887-01", "901888-01")
 PAGE_SIZE = 256
 SIDE_POINTERS = 120
 SIDES_PER_GROUP = 6
+SUPER_GROUPS = 91
 CLOSED_FILE_TYPES = (0x81, 0x82, 0x83, 0x84)
 
 
@@ -172,18 +173,23 @@ def audit_disk_image(path: Path) -> dict[str, int]:
             data_pages = walk_chain((entry[3], entry[4]))
             if ftype == 0x84:
                 rec_len = entry[23]
-                _require(1 <= rec_len <= 254, f"{path.name}: invalid REL record length {rec_len}")
+                _require(1 <= rec_len <= 255, f"{path.name}: invalid REL record length {rec_len}")
                 root = (entry[21], entry[22])
                 if is_d82:
                     super_page = claim_page(root)
                     _require(super_page[2] == 0xFE, f"{path.name}: invalid super-side marker ${super_page[2]:02X}")
                     roots = []
-                    for g in range(126):
+                    for g in range(SUPER_GROUPS):
                         ptr = (super_page[3 + g * 2], super_page[4 + g * 2])
-                        if ptr == (0, 0):
+                        if ptr[0] == 0:
                             _require(not any(super_page[3 + g * 2:]), f"{path.name}: non-zero trailing super-side")
                             break
                         roots.append(ptr)
+                    else:
+                        _require(
+                            not any(super_page[3 + SUPER_GROUPS * 2:]),
+                            f"{path.name}: super-side exceeds {SUPER_GROUPS} RDLG groups or has non-zero tail",
+                        )
                     _require(len(roots) >= 1 and (super_page[0], super_page[1]) == roots[0],
                              f"{path.name}: malformed super-side root pointer")
                 else:
@@ -195,11 +201,16 @@ def audit_disk_image(path: Path) -> dict[str, int]:
                     sides = []
                     for s_idx in range(SIDES_PER_GROUP):
                         s_ptr = (first_side[4 + s_idx * 2], first_side[5 + s_idx * 2])
-                        if s_ptr == (0, 0):
+                        if s_ptr[0] == 0:
                             _require(not any(first_side[4 + s_idx * 2:16]), f"{path.name}: sparse side-sector table")
                             break
                         sides.append(s_ptr)
                     _require(len(sides) >= 1 and sides[0] == g_root, f"{path.name}: side table root mismatch")
+                    if g_idx + 1 < len(roots):
+                        _require(
+                            len(sides) == SIDES_PER_GROUP,
+                            f"{path.name}: incomplete non-final super-side group {g_idx} ({len(sides)} sides)",
+                        )
                     for s_idx, s_coord in enumerate(sides):
                         side = claim_page(s_coord)
                         _require(side[2] == s_idx and side[3] == rec_len, f"{path.name}: bad side header at {s_coord}")
@@ -207,11 +218,16 @@ def audit_disk_image(path: Path) -> dict[str, int]:
                         ptrs = []
                         for p_idx in range(SIDE_POINTERS):
                             d_ptr = (side[16 + p_idx * 2], side[17 + p_idx * 2])
-                            if d_ptr == (0, 0):
+                            if d_ptr[0] == 0:
                                 _require(not any(side[16 + p_idx * 2:]), f"{path.name}: sparse data pointer table")
                                 break
                             ptrs.append(d_ptr)
                         _require(len(ptrs) >= 1, f"{path.name}: empty side sector at {s_coord}")
+                        if s_idx + 1 < len(sides) or g_idx + 1 < len(roots):
+                            _require(
+                                len(ptrs) == SIDE_POINTERS,
+                                f"{path.name}: incomplete non-final side sector at {s_coord} ({len(ptrs)} pointers)",
+                            )
                         exp_link = (
                             sides[s_idx + 1] if s_idx + 1 < len(sides) else
                             roots[g_idx + 1] if g_idx + 1 < len(roots) else

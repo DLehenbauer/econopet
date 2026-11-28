@@ -137,7 +137,7 @@ class DriveTestAssetTests(unittest.TestCase):
 
     def test_structural_image_auditor_and_audit_only_cli(self):
         """Verify structural D64/D82 auditing accepts valid REL/lookahead layouts and rejects corruption."""
-        def build_valid_d82(*, with_lookahead: bool = False) -> bytearray:
+        def build_valid_d82(*, with_lookahead: bool = False, rec_len: int = 127) -> bytearray:
             """Construct a minimal structurally valid 154-track D82 image with SEQ and super-side REL files."""
             raw = bytearray(1_066_496)
             _, _, _, sectors, offsets = vice_vet.disk_geometry(len(raw))
@@ -164,7 +164,7 @@ class DriveTestAssetTests(unittest.TestCase):
             else:
                 put((1, 1), bytes((0, 0xFF)) + b"\x55" + b"\xff" * 253)
             side = bytearray(256)
-            side[:6] = bytes((0, 17, 0, 127, 1, 2))
+            side[:6] = bytes((0, 17, 0, rec_len, 1, 2))
             side[16:18] = bytes((1, 1))
             put((1, 2), side)
             sup = bytearray(256)
@@ -178,7 +178,7 @@ class DriveTestAssetTests(unittest.TestCase):
             dsec[30] = 1
             dsec[34:37] = bytes((0x84, 1, 1))
             dsec[37:53] = b"REL1".ljust(16, b"\xa0")
-            dsec[53:56] = bytes((1, 3, 127))
+            dsec[53:56] = bytes((1, 3, rec_len))
             dsec[62] = 4 if with_lookahead else 3
             put((39, 1), dsec)
 
@@ -269,6 +269,94 @@ class DriveTestAssetTests(unittest.TestCase):
             d64_path.write_bytes(bad_d64)
             with self.assertRaisesRegex(ValueError, "BAM mismatch"):
                 vice_vet.audit_disk_image(d64_path)
+
+            # Accept 255-byte ($FF) REL record length while still rejecting zero.
+            rel255 = build_valid_d82(rec_len=255)
+            img_path.write_bytes(rel255)
+            self.assertEqual(vice_vet.audit_disk_image(img_path)["files"], 2)
+            rel0 = build_valid_d82(rec_len=0)
+            img_path.write_bytes(rel0)
+            with self.assertRaisesRegex(ValueError, "invalid REL record length"):
+                vice_vet.audit_disk_image(img_path)
+
+            # Reject a short non-final side sector (< 120 data pointers before chaining to side 1).
+            _, _, _, d82_sectors, d82_offsets = vice_vet.disk_geometry(len(clean))
+
+            def write_d82_bams(buf: bytearray, used_coords: set[tuple[int, int]]) -> None:
+                bams = [(38, 0), (38, 3), (38, 6), (38, 9)]
+                for idx_b, bcoord in enumerate(bams):
+                    bpage = bytearray(256)
+                    nxt = bams[idx_b + 1] if idx_b + 1 < 4 else (39, 1)
+                    low, high = idx_b * 50 + 1, min(idx_b * 50 + 51, 155)
+                    bpage[:6] = bytes((*nxt, ord("C"), 0, low, high))
+                    for trk in range(low, high):
+                        p = 6 + (trk - low) * 5
+                        bm = sum(1 << sec for sec in range(d82_sectors[trk]) if (trk, sec) not in used_coords)
+                        bpage[p] = bm.bit_count()
+                        bpage[p + 1:p + 5] = bm.to_bytes(4, "little")
+                    pos = d82_offsets[bcoord]
+                    buf[pos:pos + 256] = bpage
+
+            base_used = {(38, 0), (38, 3), (38, 6), (38, 9), (39, 0), (39, 1), (1, 0), (1, 1), (1, 2), (1, 3)}
+            short_side = bytearray(clean)
+            short_side[d82_offsets[1, 1]:d82_offsets[1, 1] + 2] = bytes((1, 4))
+            short_side[d82_offsets[1, 4]:d82_offsets[1, 4] + 256] = bytes((0, 0xFF, 0x66)) + b"\xff" * 253
+            side0 = bytearray(256)
+            side0[:8] = bytes((1, 5, 0, 127, 1, 2, 1, 5))
+            side0[16:18] = bytes((1, 1))
+            side1 = bytearray(256)
+            side1[:8] = bytes((0, 17, 1, 127, 1, 2, 1, 5))
+            side1[16:18] = bytes((1, 4))
+            short_side[d82_offsets[1, 2]:d82_offsets[1, 2] + 256] = side0
+            short_side[d82_offsets[1, 5]:d82_offsets[1, 5] + 256] = side1
+            short_side[d82_offsets[39, 1] + 62] = 5
+            write_d82_bams(short_side, base_used | {(1, 4), (1, 5)})
+            img_path.write_bytes(short_side)
+            with self.assertRaisesRegex(ValueError, "incomplete non-final side sector"):
+                vice_vet.audit_disk_image(img_path)
+
+            # Reject a short non-final D82 super-side group (< 6 side sectors in group 0 before group 1).
+            short_group = bytearray(clean)
+            data_coords = [(t, s) for t in range(2, 8) for s in range(d82_sectors[t])][:121]
+            for idx_c, coord in enumerate(data_coords):
+                nxt_c = data_coords[idx_c + 1] if idx_c + 1 < len(data_coords) else (0, 0xFF)
+                short_group[d82_offsets[coord]:d82_offsets[coord] + 256] = bytes((*nxt_c, 0x55)) + b"\xff" * 253
+            short_group[d82_offsets[39, 1] + 35:d82_offsets[39, 1] + 37] = bytes(data_coords[0])
+            short_group[d82_offsets[39, 1] + 62:d82_offsets[39, 1] + 64] = (124).to_bytes(2, "little")
+            full_s0 = bytearray(256)
+            full_s0[:6] = bytes((1, 5, 0, 127, 1, 2))
+            for idx_c, coord in enumerate(data_coords[:120]):
+                full_s0[16 + idx_c * 2:18 + idx_c * 2] = bytes(coord)
+            grp1_s0 = bytearray(256)
+            grp1_s0[:6] = bytes((0, 17, 0, 127, 1, 5))
+            grp1_s0[16:18] = bytes(data_coords[120])
+            short_group[d82_offsets[1, 2]:d82_offsets[1, 2] + 256] = full_s0
+            short_group[d82_offsets[1, 5]:d82_offsets[1, 5] + 256] = grp1_s0
+            short_group[d82_offsets[1, 3] + 5:d82_offsets[1, 3] + 7] = bytes((1, 5))
+            write_d82_bams(short_group, (base_used - {(1, 1)}) | {(1, 5)} | set(data_coords))
+            img_path.write_bytes(short_group)
+            with self.assertRaisesRegex(ValueError, "incomplete non-final super-side group"):
+                vice_vet.audit_disk_image(img_path)
+
+            # Reject a super-side sector exceeding RDLG's 91-group ($00..$5A) reachable bound.
+            over_groups = bytearray(clean)
+            for grp in range(92):
+                over_groups[d82_offsets[1, 3] + 3 + grp * 2:d82_offsets[1, 3] + 5 + grp * 2] = bytes((1, 2))
+            img_path.write_bytes(over_groups)
+            with self.assertRaisesRegex(ValueError, "super-side"):
+                vice_vet.audit_disk_image(img_path)
+
+            # Reject half-zero (track=0, sector!=0) table terminators and non-zero super-side byte 255.
+            half_zero = bytearray(clean)
+            half_zero[d82_offsets[1, 3] + 5:d82_offsets[1, 3] + 7] = bytes((0, 9))
+            img_path.write_bytes(half_zero)
+            with self.assertRaisesRegex(ValueError, "trailing super-side"):
+                vice_vet.audit_disk_image(img_path)
+            tail_255 = bytearray(clean)
+            tail_255[d82_offsets[1, 3] + 255] = 0x7F
+            img_path.write_bytes(tail_255)
+            with self.assertRaisesRegex(ValueError, "trailing super-side"):
+                vice_vet.audit_disk_image(img_path)
 
 
 if __name__ == "__main__":
