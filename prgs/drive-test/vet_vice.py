@@ -166,7 +166,7 @@ def audit_disk_image(path: Path) -> dict[str, int]:
             base_type = ftype & ~LOCKED_FILE_MASK
             _require(base_type in CLOSED_FILE_TYPES, f"{path.name}: unclosed/invalid entry type ${ftype:02X}")
             name = entry[5:21].rstrip(b"\xa0")
-            _require(len(name) > 0 and name not in seen_names, f"{path.name}: duplicate or empty filename {name!r}")
+            _require(name not in seen_names, f"{path.name}: duplicate filename {name!r}")
             seen_names.add(name)
             seen_types.add(base_type)
             file_count += 1
@@ -250,7 +250,7 @@ def audit_disk_image(path: Path) -> dict[str, int]:
             recorded_blocks = int.from_bytes(entry[30:32], "little")
             actual_blocks = len(claimed) - before_claimed
             _require(recorded_blocks == actual_blocks,
-                     f"{path.name}: {name.decode('latin1')} block count {recorded_blocks} != {actual_blocks}")
+                     f"{path.name}: {name!r} block count {recorded_blocks} != {actual_blocks}")
 
     # Verify BAM version/chain/padding bytes and exact per-track free bitmaps and counts.
     for part, bam_coord in enumerate(bam_sectors):

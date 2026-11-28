@@ -385,6 +385,23 @@ class DriveTestAssetTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "entry type"):
                     vice_vet.audit_disk_image(d64_path)
 
+            # Accept a valid filename consisting of $A0 (stored as 16 $A0 bytes), while rejecting duplicates.
+            a0_d64 = bytearray(d64_clean)
+            a0_d64[d64_offsets[18, 1] + 5:d64_offsets[18, 1] + 21] = b"\xa0" * 16
+            d64_path.write_bytes(a0_d64)
+            self.assertEqual(vice_vet.audit_disk_image(d64_path), {"files": 1, "types": 1, "claimed_blocks": 3})
+
+            a0_d82 = bytearray(clean)
+            a0_d82[d82_offsets[39, 1] + 5:d82_offsets[39, 1] + 21] = b"\xa0" * 16
+            img_path.write_bytes(a0_d82)
+            self.assertEqual(vice_vet.audit_disk_image(img_path)["files"], 2)
+
+            dup_a0_d82 = bytearray(a0_d82)
+            dup_a0_d82[d82_offsets[39, 1] + 37:d82_offsets[39, 1] + 53] = b"\xa0" * 16
+            img_path.write_bytes(dup_a0_d82)
+            with self.assertRaisesRegex(ValueError, "duplicate filename"):
+                vice_vet.audit_disk_image(img_path)
+
 
 if __name__ == "__main__":
     unittest.main()
