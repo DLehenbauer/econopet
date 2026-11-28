@@ -107,8 +107,9 @@ typedef struct {
     uint8_t sector;
     uint8_t entry;
     uint8_t phase;
-    uint8_t slot;
-    bool both_drives;
+    uint8_t slot : 1;
+    uint8_t both_drives : 1;
+    uint8_t matched : 6;
 } dos_directory_cursor_t;
 
 typedef struct {
@@ -120,8 +121,10 @@ typedef struct {
 
 typedef enum {
     DOS_CLOSE_DATA,
+    DOS_CLOSE_DATA_WRITE,
     DOS_CLOSE_DIRECTORY,
     DOS_CLOSE_OLD_CHAIN,
+    DOS_CLOSE_DIRECTORY_WRITE,
     DOS_CLOSE_BAM,
     DOS_CLOSE_FLUSH,
     DOS_CLOSE_ABORT_OPEN,
@@ -277,9 +280,11 @@ typedef struct {
     uint8_t append_channel;
     uint8_t record_size;
     uint8_t rel_phase;
-    dos_access_t access;
+    uint8_t name_length;
+    uint8_t access;
     bool record_parameter;
     bool replace;
+    bool wildcard;
     bool default_drive;
     bool tried_other;
     bool pending;
@@ -302,17 +307,19 @@ bool dos_open_parse(const uint8_t input[DOS_COMMAND_RECEIVE_CAPACITY], unsigned 
 // INITIALIZE owns selected media identities while reloading header/BAM state.
 typedef struct {
     dos_media_ref_t media[DOS_MEDIA_SLOTS_PER_UNIT];
-    uint16_t next_track;
+    uint8_t next_track;
     uint8_t first_drive;
     uint8_t slots;
     bool started;
     bool pending;
+    bool failed;
 } dos_initialize_work_t;
 
 // RENAME retains names and media identities while searching linked directories.
 typedef struct {
     dos_media_ref_t media[DOS_MEDIA_SLOTS_PER_UNIT];
     uint8_t names[2][DISKIMAGE_FILENAME_SIZE];
+    uint8_t lengths[2];
     uint16_t visited;
     uint8_t source_drive;
     uint8_t source_track;
@@ -355,12 +362,14 @@ typedef struct {
     uint8_t buffers[2];
     uint8_t phase;
     uint8_t count;
+    bool data_pending;
     bool pending;
 } dos_scratch_work_t;
 
 // COPY saves the bounded LOOKUP table, not file data or whole-chain indexes.
 typedef struct {
     uint8_t name[DISKIMAGE_FILENAME_SIZE];
+    uint8_t length;
     uint8_t drive;
     uint8_t type;
     uint8_t track;
@@ -424,6 +433,7 @@ typedef struct {
     uint8_t error;
     uint8_t error_track;
     uint8_t error_sector;
+    bool data_pending;
     bool directory_chain;
 } dos_validate_work_t;
 
@@ -433,6 +443,7 @@ typedef struct {
     dos_media_ref_t source;
     uint8_t name[DISKIMAGE_FILENAME_SIZE];
     uint8_t id[2];
+    uint16_t visited;
     uint8_t phase;
     uint8_t track;
     uint8_t sector;
@@ -440,6 +451,8 @@ typedef struct {
     uint8_t group_low;
     uint8_t buffer;
     uint8_t first_buffer;
+    uint8_t reader;
+    bool empty_label;
     bool full;
     bool duplicate;
 } dos_format_work_t;
@@ -533,6 +546,7 @@ typedef struct {
         struct {
             uint8_t secondary;
             uint8_t model;
+            uint8_t channel;
         } close;
     };
     dos_input_t input;

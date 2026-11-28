@@ -13,13 +13,12 @@
 #define DIAG_COLS DISPLAY_COLS_80
 #define DIAG_ROWS DISPLAY_ROWS
 #define DIAG_MESSAGE_MAX 160u
-#define DIAG_SUMMARY_MAX 320u
+#define DIAG_SUMMARY_MAX 512u
 /** Scratch buffer capacity (including terminating NUL) for formatting dynamic case names. */
 #define DIAG_CASE_NAME_MAX 80u
 
 /** Current-iteration state of a diagnostic case. */
 typedef enum {
-    DIAG_STATUS_WAIT,
     DIAG_STATUS_RUN,
     DIAG_STATUS_PASS,
     DIAG_STATUS_FAIL,
@@ -86,13 +85,13 @@ typedef struct {
     void (*confirm)(uint8_t max_cycles) __attribute__((noreturn));
     /**
      * Optional setup after system_takeover() and before session init.
-     * Return false with error_out[error_size] populated on recoverable failure.
-     * The runner initializes the display, reports the error, and runs cleanup without starting cases.
+     * Return false with error_out[error_size] populated on failure.
+     * The runner reports the error without starting cases or running cleanup.
      */
     bool (*prepare)(char* error_out, size_t error_size);
     /** Optional per-cycle hook run before suite 0 on 1-based iteration 'cycle' (may call diag_fail()). */
     void (*begin_cycle)(uint8_t cycle);
-    /** Optional teardown run once when diag_loop() exits; false reports failure before either halt endpoint. */
+    /** Optional teardown after successful cycles; false reports a fatal failure. */
     bool (*cleanup)(char* error_out, size_t error_size);
     /** Non-empty array of suites executed in order on each cycle. */
     const diag_suite_t* suites;
@@ -114,8 +113,6 @@ typedef struct {
     size_t active_suite_index;
     size_t active_case_index;
     diag_status_t active_status;
-    /** True when plan cleanup failed after all executed cases passed. */
-    bool cleanup_failed;
     /** True after all max_cycles iterations pass and the completion banner is rendered. */
     bool completed;
     jmp_buf fail_jmp;
@@ -133,19 +130,17 @@ const diag_plan_t* const* diag_plans(size_t* count_out);
 /** Configure the display and render the initial screen with the requested non-zero cycle budget. */
 void diag_session_init(diag_session_t* session, const diag_plan_t* plan, uint8_t max_cycles);
 
-/** Retain and display a preparation failure before any iteration starts. */
-void diag_report_prepare_failure(diag_session_t* session, const char* error);
-
-/** Run one iteration, retaining and reporting the first failure. No hardware preparation. */
+/** Run one iteration, retaining the first failure. No hardware preparation. */
 bool diag_run_iteration(diag_session_t* session);
 
 /** Refresh elapsed time at most once per second from a long-running case on Core 0. */
 void diag_refresh(void);
 
 /**
- * Execute up to session->max_cycles iterations, run plan->cleanup() if provided,
- * and halt via fatal_halt() on failure or diag_complete_halt() on completion.
- * A retained preparation or iteration failure remains terminal.
+ * Execute up to session->max_cycles iterations and halt via fatal() on failure.
+ * After successful iterations, run plan->cleanup() if provided and halt via
+ * diag_complete_halt() on completion.
+ * A retained iteration failure remains terminal.
  */
 void diag_loop(diag_session_t* session) __attribute__((noreturn));
 

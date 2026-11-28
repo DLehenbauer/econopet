@@ -32,9 +32,6 @@
 #define DIAG_PROGRESS_PERCENT_WIDTH 5u
 #define DIAG_PROGRESS_SCALE 1000u
 #define DIAG_TENTHS_PER_PERCENT 10u
-#define DIAG_FAILURE_WIDTH (DIAG_COLS - 2u)
-#define DIAG_FAILURE_ROWS (DIAG_CASE_ROW - DIAG_CYCLE_ROW + 1u)
-#define DIAG_FAILURE_PREFIX_MAX (sizeof("FAIL [Cycle 255 of 255, ]: ") - 1u)
 #define DIAG_US_PER_SECOND UINT64_C(1000000)
 #define DIAG_SECONDS_PER_MINUTE 60u
 #define DIAG_MINUTES_PER_HOUR 60u
@@ -45,8 +42,6 @@ static diag_session_t* active_session;
 
 _Static_assert(DIAG_COLS* DIAG_ROWS <= VIDEO_PLANE_CAPACITY, "diagnostic character plane too small");
 _Static_assert(DIAG_COLS* DIAG_ROWS <= VIDEO_COLOR_CAPACITY, "diagnostic color plane too small");
-_Static_assert(DIAG_FAILURE_WIDTH* DIAG_FAILURE_ROWS >= DIAG_MESSAGE_MAX - 1u + DIAG_FAILURE_PREFIX_MAX,
-               "diagnostic failure box too small");
 
 /** Return the static name for index from a table-backed suite, ignoring scratch storage. */
 const char* diag_table_case_name(const diag_suite_t* suite, size_t index, char* buf, size_t size) {
@@ -87,15 +82,14 @@ void diag_format_elapsed(uint64_t elapsed_us, char* out, size_t out_size) {
 
 /** Draw one case at a backward-derived viewport row. */
 static void render_case_row(const window_t* window, unsigned row, const char* case_name, diag_status_t status) {
+    assert(status == DIAG_STATUS_RUN || status == DIAG_STATUS_PASS);
     const window_t dots = window_with_attr(window, DISPLAY_ATTR(DISPLAY_COLOR_MEDIUM_GRAY, DISPLAY_COLOR_BLACK));
     const window_t case_win =
         window_with_attr(window, DISPLAY_ATTR(status == DIAG_STATUS_RUN ? DISPLAY_COLOR_YELLOW : DISPLAY_COLOR_WHITE,
                                               DISPLAY_COLOR_BLACK));
-    const char* const result = status == DIAG_STATUS_RUN ? "RUN" : status == DIAG_STATUS_FAIL ? "FAIL" : "OK";
+    const char* const result = status == DIAG_STATUS_RUN ? "RUN" : "OK";
     const window_t result_win =
-        window_with_attr(window, DISPLAY_ATTR(status == DIAG_STATUS_RUN    ? DISPLAY_COLOR_YELLOW
-                                              : status == DIAG_STATUS_FAIL ? DISPLAY_COLOR_LIGHT_RED
-                                                                           : DISPLAY_COLOR_GREEN,
+        window_with_attr(window, DISPLAY_ATTR(status == DIAG_STATUS_RUN ? DISPLAY_COLOR_YELLOW : DISPLAY_COLOR_GREEN,
                                               DISPLAY_COLOR_BLACK));
     window_fill_row(window, row, VROM_SPACE);
     window_hline_at(&dots, DIAG_NAME_COL, row, DIAG_RESULT_END - DIAG_NAME_COL, ascii_to_vrom('.'));
@@ -190,11 +184,14 @@ static void render_body(const diag_session_t* session) {
     }
 }
 
-/** Draw a completed-item percentage and its 20-character bar. */
-static void render_progress(const window_t* window, unsigned row, size_t completed, size_t total,
-                            display_color_t color) {
-    const unsigned tenths =
-        completed >= total ? DIAG_PROGRESS_SCALE : (unsigned)(completed * DIAG_PROGRESS_SCALE / total);
+/** Interpolate progress in tenths of a percent using the current item's fractional completion. */
+static unsigned progress_fraction(size_t completed, size_t total, unsigned item_progress) {
+    return completed >= total ? DIAG_PROGRESS_SCALE
+                              : (unsigned)((completed * DIAG_PROGRESS_SCALE + item_progress) / total);
+}
+
+/** Draw a percentage in tenths and its 20-character bar. */
+static void render_progress(const window_t* window, unsigned row, unsigned tenths, display_color_t color) {
     const unsigned filled = tenths * DIAG_PROGRESS_BAR_WIDTH / DIAG_PROGRESS_SCALE;
     const window_t filled_win = window_with_attr(window, DISPLAY_ATTR(color, DISPLAY_COLOR_BLACK));
     const window_t empty_win = window_with_attr(window, DISPLAY_ATTR(DISPLAY_COLOR_MEDIUM_GRAY, DISPLAY_COLOR_BLACK));
@@ -209,26 +206,11 @@ static void render_progress(const window_t* window, unsigned row, size_t complet
     }
 }
 
-/** Replace the status box with the complete failure detail and its suite or stage context. */
-static void render_failure(const window_t* window, const char* context, const char* detail) {
-    assert(strlen(detail) < DIAG_MESSAGE_MAX);
-    const window_t failure = window_with_attr(window, DISPLAY_ATTR(DISPLAY_COLOR_LIGHT_RED, DISPLAY_COLOR_BLACK));
-    char message[DIAG_FAILURE_WIDTH * DIAG_FAILURE_ROWS + 1u];
-    const int context_width = (int)(sizeof(message) - 1u - strlen(detail) - (sizeof("FAIL []: ") - 1u));
-    snprintf(message, sizeof(message), "FAIL [%.*s]: %s", context_width, context, detail);
-    const size_t length = strlen(message);
-    for (unsigned row = 0; row < DIAG_FAILURE_ROWS && row * DIAG_FAILURE_WIDTH < length; ++row) {
-        window_text(&failure, 1, DIAG_CYCLE_ROW + row, DIAG_FAILURE_WIDTH, message + row * DIAG_FAILURE_WIDTH);
-    }
-}
-
 /** Refresh the fixed header and footer while preserving the scrolling event history. */
 static void render(const diag_session_t* session) {
     const window_t* const normal = &session->window;
     const window_t border = window_with_attr(normal, DISPLAY_ATTR(DISPLAY_COLOR_MEDIUM_GRAY, DISPLAY_COLOR_BLACK));
     const window_t suite_win = window_with_attr(normal, DISPLAY_ATTR(DISPLAY_COLOR_LIGHT_CYAN, DISPLAY_COLOR_BLACK));
-    const bool cleanup_failed = session->cleanup_failed;
-    const bool failed = session->active_status == DIAG_STATUS_FAIL || cleanup_failed;
     const window_t case_win = window_with_attr(normal, DISPLAY_ATTR(DISPLAY_COLOR_YELLOW, DISPLAY_COLOR_BLACK));
     char elapsed[DIAG_ELAPSED_SIZE], timer[DIAG_COLS + 1];
     diag_format_elapsed(time_us_64() - session->start_time_us, elapsed, sizeof(elapsed));
@@ -252,23 +234,6 @@ static void render(const diag_session_t* session) {
     window_frame(&border, 0, DIAG_DIVIDER_ROW, DIAG_COLS, DIAG_FOOTER_ROW - DIAG_DIVIDER_ROW + 1, NULL);
     const diag_suite_t* const suite = &session->plan->suites[session->active_suite_index];
 
-    // Failures own the whole box so their complete detail and cycle context remain visible.
-    if (failed) {
-        char cycle_context[DIAG_FAILURE_WIDTH * DIAG_FAILURE_ROWS];
-        const char* context = "Cleanup";
-        if (!cleanup_failed) {
-            if (session->iteration == 0) {
-                context = "Preparation";
-            } else {
-                snprintf(cycle_context, sizeof(cycle_context), "Cycle %u of %u, %s", (unsigned)session->iteration,
-                         (unsigned)session->max_cycles, suite->name);
-                context = cycle_context;
-            }
-        }
-        render_failure(normal, context, session->failure_detail);
-        return;
-    }
-
     // Show the cycle and current location alongside their completion indicators.
     char active_name_buf[DIAG_CASE_NAME_MAX];
     const char* const active_case_name =
@@ -285,16 +250,17 @@ static void render(const diag_session_t* session) {
     window_text(&border, 7, DIAG_CASE_ROW, 1, ":");
     window_text(&case_win, DIAG_STATUS_VALUE_COL, DIAG_CASE_ROW, value_width, active_case_name);
 
-    // Count only completed items at each level, resetting suite and case progress each cycle.
+    // Interpolate upward from completed cases without multiplying the totals across levels.
     const size_t cases_completed =
         session->iteration == 0 ? 0 : session->active_case_index + (session->active_status == DIAG_STATUS_PASS);
-    const size_t suites_completed =
-        session->iteration == 0 ? 0 : session->active_suite_index + (cases_completed == suite->case_count);
-    const size_t cycles_completed =
-        session->iteration == 0 ? 0 : session->iteration - 1u + (suites_completed == session->plan->suite_count);
-    render_progress(normal, DIAG_CYCLE_ROW, cycles_completed, session->max_cycles, DISPLAY_COLOR_MAGENTA);
-    render_progress(normal, DIAG_SUITE_ROW, suites_completed, session->plan->suite_count, DISPLAY_COLOR_LIGHT_CYAN);
-    render_progress(normal, DIAG_CASE_ROW, cases_completed, suite->case_count, DISPLAY_COLOR_YELLOW);
+    const unsigned case_progress = progress_fraction(cases_completed, suite->case_count, 0);
+    const unsigned suite_progress =
+        progress_fraction(session->active_suite_index, session->plan->suite_count, case_progress);
+    const size_t cycles_completed = session->iteration == 0 ? 0 : session->iteration - 1u;
+    const unsigned cycle_progress = progress_fraction(cycles_completed, session->max_cycles, suite_progress);
+    render_progress(normal, DIAG_CYCLE_ROW, cycle_progress, DISPLAY_COLOR_MAGENTA);
+    render_progress(normal, DIAG_SUITE_ROW, suite_progress, DISPLAY_COLOR_LIGHT_CYAN);
+    render_progress(normal, DIAG_CASE_ROW, case_progress, DISPLAY_COLOR_YELLOW);
 }
 
 void diag_session_init(diag_session_t* session, const diag_plan_t* plan, uint8_t max_cycles) {
@@ -393,8 +359,7 @@ void diag_fail(const char* format, ...) {
 }
 
 /**
- * Latch DIAG_STATUS_FAIL on the session, format the one-line UART failure
- * summary for (suite, case_index), and render the failed viewport.
+ * Latch the failure and preserve its suite, case, and elapsed-time context.
  */
 static bool report_iteration_failure(diag_session_t* session, const diag_suite_t* suite, size_t case_index) {
     // Transition the active cursor to FAIL and resolve elapsed time plus the case's display name.
@@ -404,26 +369,13 @@ static bool report_iteration_failure(diag_session_t* session, const diag_suite_t
     diag_format_elapsed(time_us_64() - session->start_time_us, elapsed, sizeof(elapsed));
     const char* const case_name = suite->case_name(suite, case_index, name_buf, sizeof(name_buf));
 
-    // Format the terminal failure summary, update the HDMI screen, and emit the UART report.
+    // Format the terminal failure summary for the shared fatal endpoint.
     snprintf(session->failure_summary, sizeof(session->failure_summary),
-             "DIAG FAIL [%s] iter %u (%s) %s / %s: %s", session->plan->name, (unsigned)session->iteration, elapsed,
-             suite->name, case_name, session->failure_detail);
-    render(session);
-    printf("%s\r\n", session->failure_summary);
-    fflush(stdout);
+             "DIAG FAIL [%.*s] iter %u (%s) %.*s / %.*s: %s",
+             (int)DIAG_CASE_NAME_MAX - 1, session->plan->name, (unsigned)session->iteration, elapsed,
+             (int)DIAG_CASE_NAME_MAX - 1, suite->name, (int)DIAG_CASE_NAME_MAX - 1, case_name,
+             session->failure_detail);
     return false;
-}
-
-void diag_report_prepare_failure(diag_session_t* session, const char* error) {
-    vet(session->iteration == 0 && active_session == NULL, "preparation failure after diagnostic start");
-    session->active_status = DIAG_STATUS_FAIL;
-    snprintf(session->failure_detail, sizeof(session->failure_detail), "%s",
-             error[0] != '\0' ? error : "diagnostic preparation failed");
-    snprintf(session->failure_summary, sizeof(session->failure_summary), "DIAG FAIL [%s] preparation: %s",
-             session->plan->name, session->failure_detail);
-    render(session);
-    printf("%s\r\n", session->failure_summary);
-    fflush(stdout);
 }
 
 bool diag_run_iteration(diag_session_t* session) {
@@ -484,29 +436,21 @@ void diag_loop(diag_session_t* session) {
         }
     }
 
-    // Release temporary plan resources (such as mounted scratch media) before halting.
+    // Preserve the failed state rather than attempting cleanup after an error.
+    if (!passed) {
+        // Do not append a potentially stale errno to the retained diagnostic.
+        errno = 0;
+        fatal("%s", session->failure_summary);
+    }
+
+    // Release temporary plan resources after a successful run.
     if (session->plan->cleanup != NULL) {
         char cleanup_error[DIAG_MESSAGE_MAX] = "";
         if (!session->plan->cleanup(cleanup_error, sizeof(cleanup_error))) {
             const char* const detail = cleanup_error[0] != '\0' ? cleanup_error : "diagnostic cleanup failed";
-            if (passed) {
-                session->cleanup_failed = true;
-                snprintf(session->failure_detail, sizeof(session->failure_detail), "%s", detail);
-                snprintf(session->failure_summary, sizeof(session->failure_summary),
-                         "DIAG FAIL [%s] cleanup: %s", session->plan->name, detail);
-                render(session);
-                printf("%s\r\n", session->failure_summary);
-            } else {
-                printf("DIAG CLEANUP FAIL [%s]: %s\r\n", session->plan->name, detail);
-            }
-            fflush(stdout);
-            passed = false;
+            errno = 0;
+            fatal("DIAG FAIL [%s] cleanup: %s", session->plan->name, detail);
         }
-    }
-
-    // Escalate failures to the Morse/UART fatal endpoint while keeping the failure screen visible.
-    if (!passed) {
-        fatal_halt(FATAL_ERROR_UNSPECIFIED, session->failure_summary);
     }
 
     // Render the final completion divider, emit the UART completion line, and park Core 0.

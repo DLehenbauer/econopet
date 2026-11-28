@@ -19,6 +19,7 @@
 #include "display/display.h"
 #include "display/dvi/crtc.h"
 #include "drive-test/drive_test_catalog.h"
+#include "fatal_error_test.h"
 #include "ieee/ieee_drive.h"
 #include "input/input_uart.h"
 #include "menu/menu_browser.h"
@@ -156,6 +157,9 @@ static void setup(void) {
     saved_state = system_state;
     log_init();
     mock_reset();
+    system_state.pet_display_columns = pet_display_columns_80;
+    mock_ram[TARGET_DIAG_PET_LINE_LENGTH] = TARGET_DIAG_COLUMNS_80;
+    memset(mock_ram + diag_target_mailbox_address(), 0, TARGET_DIAG_MAILBOX_SIZE);
     ieee_drive_init();
     mock_clock_set(0);
     memset(&session, 0, sizeof(session));
@@ -284,29 +288,6 @@ static void check_progress(unsigned row, unsigned filled, display_color_t color,
     ck_assert_uint_eq(system_state.video_char_buffer[row * DIAG_COLS + 79], VROM_VLINE);
 }
 
-/** Check the entire cleared failure box, including wrapped detail and frame borders. */
-static void check_failure(const char* context, const char* detail) {
-    char expected[3u * (DIAG_COLS - 2u) + 1u];
-    const int written = snprintf(expected, count_of(expected), "FAIL [%s]: %s", context, detail);
-    ck_assert_int_ge(written, 0);
-    ck_assert_uint_lt((size_t)written, count_of(expected));
-    for (unsigned index = 0; index < count_of(expected) - 1u; ++index) {
-        const unsigned row = 21u + index / (DIAG_COLS - 2u);
-        const unsigned col = 1u + index % (DIAG_COLS - 2u);
-        const unsigned offset = row * DIAG_COLS + col;
-        const bool occupied = index < (unsigned)written;
-        ck_assert_uint_eq(system_state.video_char_buffer[offset],
-                          occupied ? ascii_to_vrom((uint8_t)expected[index]) : VROM_SPACE);
-        ck_assert_uint_eq(
-            system_state.video_char_buffer[VIDEO_COLOR_OFFSET + offset],
-            DISPLAY_ATTR(occupied ? DISPLAY_COLOR_LIGHT_RED : DISPLAY_COLOR_LIGHT_GRAY, DISPLAY_COLOR_BLACK));
-    }
-    for (unsigned row = 21; row <= 23; ++row) {
-        ck_assert_uint_eq(system_state.video_char_buffer[row * DIAG_COLS], VROM_VLINE);
-        ck_assert_uint_eq(system_state.video_char_buffer[row * DIAG_COLS + 79], VROM_VLINE);
-    }
-}
-
 /** Nested failure helper exercises unwinding out of more than the case callback. */
 static void nested_check(void) {
     diag_check(!inject_failure, "expected $%02X, got $%02X", 0x55u, 0x54u);
@@ -320,7 +301,9 @@ static void ordered_case(const void* context) {
     ++next_call;
     check_text(3, 19, index % 2 ? "Second" : "First");
     check_text(75, 19, "RUN");
-    check_progress(22, index >= 2 ? 10 : 0, DISPLAY_COLOR_LIGHT_CYAN, index >= 2 ? "50.0%" : " 0.0%");
+    static const unsigned suite_fill[] = {0, 5, 10, 15};
+    static const char* const suite_percent[] = {" 0.0%", "25.0%", "50.0%", "75.0%"};
+    check_progress(22, suite_fill[index], DISPLAY_COLOR_LIGHT_CYAN, suite_percent[index]);
     check_progress(23, index % 2 ? 10 : 0, DISPLAY_COLOR_YELLOW, index % 2 ? "50.0%" : " 0.0%");
     if (next_call == 5) {
         check_text(1, 14, "Suite B");
@@ -491,13 +474,13 @@ static void fail_second_suite_case(const void* context) {
     if (context == NULL) return;
     mock_clock_advance(1000000);
     diag_refresh();
-    check_progress(21, 0, DISPLAY_COLOR_MAGENTA, " 0.0%");
+    check_progress(21, 10, DISPLAY_COLOR_MAGENTA, "50.0%");
     check_progress(22, 10, DISPLAY_COLOR_LIGHT_CYAN, "50.0%");
     check_progress(23, 0, DISPLAY_COLOR_YELLOW, " 0.0%");
     diag_fail("second suite failure");
 }
 
-/** Mid-run refreshes show completed suites before a failure replaces the status box. */
+/** Mid-run refreshes show completed suites before the failure is retained. */
 START_TEST(test_status_progress_on_failure) {
     const diag_case_t first[] = {{"First", fail_second_suite_case}};
     const diag_case_t second[] = {{"Second", fail_second_suite_case}};
@@ -510,7 +493,7 @@ START_TEST(test_status_progress_on_failure) {
     };
     diag_session_init(&session, &cycle_plan, 1u);
     ck_assert(!diag_run_iteration(&session));
-    check_failure("Cycle 1 of 1, Second suite", "second suite failure");
+    ck_assert_ptr_nonnull(strstr(session.failure_summary, "Second suite / Second: second suite failure"));
     check_banner(DIAG_COLS - (sizeof("Time: 00:00:01 ") - 1), "Time: 00:00:01 ");
 }
 END_TEST
@@ -533,7 +516,7 @@ START_TEST(test_max_cycle_budget) {
 }
 END_TEST
 
-/** Check independent cycle, suite, and case counts while running uneven suites. */
+/** Check nested interpolation at case and suite boundaries across multiple cycles. */
 static void uneven_case(const void* context) {
     (void)context;
     if (session.active_suite_index == 0) {
@@ -545,16 +528,27 @@ static void uneven_case(const void* context) {
         check_progress(22, 0, DISPLAY_COLOR_LIGHT_CYAN, " 0.0%");
         check_progress(23, 0, DISPLAY_COLOR_YELLOW, " 0.0%");
     } else {
+        static const unsigned suite_fill[] = {10, 13, 16};
+        static const char* const suite_percent[] = {"50.0%", "66.6%", "83.3%"};
+        static const unsigned cycle_fill[][3] = {{3, 4, 5}, {10, 11, 12}, {16, 17, 18}};
+        static const char* const cycle_percent[][3] = {
+            {"16.6%", "22.2%", "27.7%"},
+            {"50.0%", "55.5%", "61.1%"},
+            {"83.3%", "88.8%", "94.4%"},
+        };
         static const unsigned case_fill[] = {0, 6, 13};
         static const char* const case_percent[] = {" 0.0%", "33.3%", "66.6%"};
+        const size_t cycle = (size_t)session.iteration - 1u;
         const size_t index = session.active_case_index;
+        ck_assert_uint_lt(cycle, count_of(cycle_fill));
         ck_assert_uint_lt(index, count_of(case_fill));
-        check_progress(22, 10, DISPLAY_COLOR_LIGHT_CYAN, "50.0%");
+        check_progress(21, cycle_fill[cycle][index], DISPLAY_COLOR_MAGENTA, cycle_percent[cycle][index]);
+        check_progress(22, suite_fill[index], DISPLAY_COLOR_LIGHT_CYAN, suite_percent[index]);
         check_progress(23, case_fill[index], DISPLAY_COLOR_YELLOW, case_percent[index]);
     }
 }
 
-/** Unequal suite sizes do not weight the suite bar, and each cycle resets its lower bars. */
+/** Suites remain equally weighted while completed cases advance all three bars within each cycle. */
 START_TEST(test_uneven_suite_progress) {
     const diag_case_t short_cases[] = {{"One", uneven_case}};
     const diag_case_t long_cases[] = {{"One", uneven_case}, {"Two", uneven_case}, {"Three", uneven_case}};
@@ -588,26 +582,39 @@ static const char* precision_case_name(const diag_suite_t* suite, size_t index, 
 /** Check tenths and the exact 5% bar threshold during a large generated suite. */
 static void precision_run_case(const diag_suite_t* suite, size_t index) {
     (void)suite;
+    unsigned filled;
+    const char* percent;
     switch (index) {
     case 0:
-        check_progress(23, 0, DISPLAY_COLOR_YELLOW, " 0.0%");
+        filled = 0;
+        percent = " 0.0%";
         break;
     case 2:
-        check_progress(23, 0, DISPLAY_COLOR_YELLOW, " 0.1%");
+        filled = 0;
+        percent = " 0.1%";
         break;
     case 99:
-        check_progress(23, 0, DISPLAY_COLOR_YELLOW, " 4.9%");
+        filled = 0;
+        percent = " 4.9%";
         break;
     case 100:
-        check_progress(23, 1, DISPLAY_COLOR_YELLOW, " 5.0%");
+        filled = 1;
+        percent = " 5.0%";
         break;
     case 1114:
-        check_progress(23, 11, DISPLAY_COLOR_YELLOW, "55.7%");
+        filled = 11;
+        percent = "55.7%";
         break;
     case 1999:
-        check_progress(23, 19, DISPLAY_COLOR_YELLOW, "99.9%");
+        filled = 19;
+        percent = "99.9%";
         break;
+    default:
+        return;
     }
+    check_progress(21, filled, DISPLAY_COLOR_MAGENTA, percent);
+    check_progress(22, filled, DISPLAY_COLOR_LIGHT_CYAN, percent);
+    check_progress(23, filled, DISPLAY_COLOR_YELLOW, percent);
 }
 
 /** Percentages retain one decimal until the last case actually passes. */
@@ -629,7 +636,6 @@ END_TEST
 static const char long_status[] = "012345678901234567890123456789012345678901234567890123456789";
 static const char long_suite_status[] = "012345678901234567890123456789012345678901234567890123456789"
                                         "012345678901234567890123456789012345678901234567890123456789";
-static const char clipped_context[] = "Cycle 1 of 1, 0123456789012345678901234567890123456789012345678901";
 static const char clipped_status[] = "012345678901234567890123456789012345678901";
 static char long_failure[DIAG_MESSAGE_MAX];
 
@@ -643,7 +649,7 @@ static void long_status_case(const void* context) {
     diag_fail("%s", long_failure);
 }
 
-/** Long names preserve the bars, and maximum-length failures use the whole cleared box. */
+/** Long names preserve the bars and maximum-length failure details are retained. */
 START_TEST(test_long_status_values) {
     const diag_case_t long_cases[] = {{long_status, long_status_case}};
     const diag_suite_t long_suite = DIAG_SUITE(long_suite_status, long_cases, NULL);
@@ -655,7 +661,7 @@ START_TEST(test_long_status_values) {
     diag_session_init(&session, &long_plan, 1u);
     ck_assert(!diag_run_iteration(&session));
     ck_assert_str_eq(session.failure_detail, long_failure);
-    check_failure(clipped_context, long_failure);
+    ck_assert_ptr_nonnull(strstr(session.failure_summary, long_failure));
 }
 END_TEST
 
@@ -685,9 +691,9 @@ START_TEST(test_scrolling_failure_visible) {
     diag_session_init(&session, &large_plan, 1u);
     ck_assert(!diag_run_iteration(&session));
     ck_assert_uint_eq(scroll_calls, count_of(first_cases) + count_of(second_cases));
-    check_text(74, 19, "FAIL");
+    check_text(75, 19, "RUN");
     check_text(3, 19, "Last visible");
-    check_failure("Cycle 1 of 1, Second large suite", "late failure");
+    ck_assert_ptr_nonnull(strstr(session.failure_summary, "Second large suite / Last visible: late failure"));
 }
 END_TEST
 
@@ -716,12 +722,9 @@ END_TEST
 
 /** Failure freezes the case and prevents later suites or repeat iterations from executing. */
 START_TEST(test_first_failure_retained) {
-    char output[1024];
     diag_session_init(&session, &plan, 1u);
     inject_failure = true;
-    capture_begin();
     ck_assert(!diag_run_iteration(&session));
-    capture_end(output, sizeof(output));
     ck_assert_uint_eq(calls[0], 1);
     ck_assert_uint_eq(calls[1], 1);
     ck_assert_uint_eq(calls[2], 0);
@@ -730,11 +733,10 @@ START_TEST(test_first_failure_retained) {
     ck_assert_uint_eq(session.active_suite_index, 0);
     ck_assert_uint_eq(session.active_case_index, 1);
     ck_assert_str_eq(session.failure_detail, "expected $55, got $54");
-    ck_assert_ptr_nonnull(strstr(output, "DIAG FAIL [synthetic] iter 1 (00:00:00) Suite A / Second"));
-    ck_assert_ptr_nonnull(strstr(output, session.failure_detail));
-    check_text(74, 19, "FAIL");
+    ck_assert_ptr_nonnull(strstr(session.failure_summary, "DIAG FAIL [synthetic] iter 1 (00:00:00) Suite A / Second"));
+    ck_assert_ptr_nonnull(strstr(session.failure_summary, session.failure_detail));
+    check_text(75, 19, "RUN");
     check_text(3, 19, "Second");
-    check_failure("Cycle 1 of 1, Suite A", session.failure_detail);
     ck_assert_uint_eq(system_state.video_char_buffer[VIDEO_COLOR_OFFSET],
                       DISPLAY_ATTR(DISPLAY_COLOR_LIGHT_GRAY, DISPLAY_COLOR_BLACK));
     uint8_t screen[DIAG_COLS * DIAG_ROWS];
@@ -746,7 +748,7 @@ START_TEST(test_first_failure_retained) {
 }
 END_TEST
 
-/** Multi-cycle failures retain cycle attribution in the status box even after the cycle banner scrolls off. */
+/** Multi-cycle failures retain cycle attribution even after the cycle banner scrolls off. */
 START_TEST(test_failure_in_second_cycle) {
     const unsigned fail_at = 128u;
     diag_case_t first_cases[32u], second_cases[32u];
@@ -769,8 +771,8 @@ START_TEST(test_failure_in_second_cycle) {
     check_text(3, 1, "Earlier");
     check_text(76, 1, "OK");
     check_text(3, 19, "Last visible");
-    check_text(74, 19, "FAIL");
-    check_failure("Cycle 2 of 2, Second large suite", "late failure");
+    check_text(75, 19, "RUN");
+    ck_assert_ptr_nonnull(strstr(session.failure_summary, "iter 2 (00:00:00) Second large suite / Last visible"));
 }
 END_TEST
 
@@ -779,7 +781,7 @@ START_TEST(test_cli_usage_preserves_ownership) {
     char output[4096];
     const char* const commands[] = {
         "test\r", "test   \r", "test bogus\r", "test memory extra\r",
-        "test memory 0\r", "test memory -2\r", "test memory 256\r", "test memory 2 extra\r",
+        "test memory 0\r", "test memory -1\r", "test memory -2\r", "test memory 256\r", "test memory 2 extra\r",
     };
     system_reset_guest();
     set_cpu(CPU_HALT);
@@ -803,7 +805,7 @@ START_TEST(test_cli_usage_preserves_ownership) {
 }
 END_TEST
 
-/** CLI cycle counts default to 1, accept 1..255, and convert -1 to 255. */
+/** CLI cycle counts default to 1 and accept 1..255. */
 START_TEST(test_cli_cycle_counts) {
     static const struct {
         const char* cmd;
@@ -812,7 +814,6 @@ START_TEST(test_cli_cycle_counts) {
         {"test bup\r", 1u},
         {"test bup 7\r", 7u},
         {"test bup 255\r", 255u},
-        {"test bup -1\r", 255u},
         {"test   bup   7   \r", 7u},
         {"test   bup   \r", 1u},
     };
@@ -1113,19 +1114,17 @@ START_TEST(test_finite_loop_and_generated_callbacks) {
 }
 END_TEST
 
-/** Verify setup errors get their own display attribution and release partial resources before fatal halt. */
+/** Verify setup failures stop before cycles or cleanup run. */
 static void check_terminal_prepare_failure(void) {
     ck_assert_int_eq(system_mode(), system_operation_diagnostic);
+    ck_assert(!test_fatal_halt_called());
     ck_assert_uint_eq(custom_prepare_calls, 1);
-    ck_assert_uint_eq(custom_cleanup_calls, 1);
+    ck_assert_uint_eq(custom_cleanup_calls, 0);
     ck_assert_uint_eq(custom_begin_cycles, 0);
     ck_assert_uint_eq(generated_runs, 0);
-    check_failure("Preparation", "fixture setup failed");
-    ck_assert_uint_eq(system_state.video_char_buffer[VIDEO_COLOR_OFFSET],
-                      DISPLAY_ATTR(DISPLAY_COLOR_LIGHT_GRAY, DISPLAY_COLOR_BLACK));
 }
 
-/** A failed prepare result skips all cycle/case callbacks but still initializes the display and cleans up. */
+/** A failed prepare result goes directly to fatal reporting. */
 START_TEST(test_terminal_prepare_failure) {
     custom_prepare_calls = 0;
     custom_cleanup_calls = 0;
@@ -1153,27 +1152,43 @@ START_TEST(test_terminal_prepare_failure) {
 }
 END_TEST
 
-#define TEST_SEQLOCK_PHASE 5u
-#define TEST_SEQLOCK_SLOT 2u
+#define TEST_TARGET_PHASE 5u
+#define TEST_TARGET_SLOT 2u
+#define TEST_DRIVE_POLL_LIMIT 16u
 
-static unsigned seqlock_reads;
+/** Resolve each wire field using the active PET display geometry. */
+static uint16_t address(const uint8_t offset) {
+    return diag_target_mailbox_address() + offset;
+}
 
-/** Publish a consistent snapshot on the third burst after odd or changing even samples. */
-static void advance_seqlock_writer(uint32_t addr) {
-    // Ignore unrelated SPI reads and commit an even SEQ=2 update on the third mailbox burst.
-    if (addr != TARGET_DIAG_MAILBOX_ADDR) {
-        return;
-    }
-    ++seqlock_reads;
-    if (seqlock_reads == 2u && (mock_ram[TARGET_DIAG_ADDR(TARGET_DIAG_OFF_SEQ)] & 1u) == 0u) {
-        mock_ram[TARGET_DIAG_ADDR(TARGET_DIAG_OFF_SEQ)] = 4u;
-    }
-    if (seqlock_reads == 3u) {
-        mock_ram[TARGET_DIAG_ADDR(TARGET_DIAG_OFF_PHASE)] = TEST_SEQLOCK_PHASE;
-        mock_ram[TARGET_DIAG_ADDR(TARGET_DIAG_OFF_SLOT)] = TEST_SEQLOCK_SLOT;
-        mock_ram[TARGET_DIAG_ADDR(TARGET_DIAG_OFF_COMPLETED_LO)] = 1u;
-        mock_ram[TARGET_DIAG_ADDR(TARGET_DIAG_OFF_STATE)] = TARGET_DIAG_STATE_PASSED;
-        mock_ram[TARGET_DIAG_ADDR(TARGET_DIAG_OFF_SEQ)] = 2u;
+/** Encode a little-endian pair without depending on the host structure layout. */
+static void mailbox_word(const uint8_t offset, const uint16_t value) {
+    mock_ram[address(offset)] = (uint8_t)value;
+    mock_ram[address(offset + 1u)] = (uint8_t)(value >> 8);
+}
+
+/** Publish one immutable target snapshot after the previous publication was consumed. */
+static void publish_target(const uint8_t cycle, const uint16_t completed, const uint8_t state,
+                           const uint8_t phase, const uint8_t slot) {
+    ck_assert_uint_eq(mock_ram[address(TARGET_DIAG_OFF_PUBLISHED)],
+                      mock_ram[address(TARGET_DIAG_OFF_CONSUMED)]);
+    mock_ram[address(TARGET_DIAG_OFF_VERSION)] = TARGET_DIAG_VERSION;
+    mock_ram[address(TARGET_DIAG_OFF_ACK)] = cycle;
+    mock_ram[address(TARGET_DIAG_OFF_STATE)] = state;
+    mailbox_word(TARGET_DIAG_OFF_COMPLETED_LO, completed);
+    mock_ram[address(TARGET_DIAG_OFF_PHASE)] = phase;
+    mock_ram[address(TARGET_DIAG_OFF_SLOT)] = slot;
+    ++mock_ram[address(TARGET_DIAG_OFF_PUBLISHED)];
+}
+
+static unsigned mailbox_payload_reads;
+
+/** Count payload copies while checking ownership before acknowledgement. */
+static void observe_immutable_mailbox(const uint32_t addr) {
+    if (addr == diag_target_mailbox_address()) {
+        ++mailbox_payload_reads;
+        ck_assert_uint_ne(mock_ram[address(TARGET_DIAG_OFF_PUBLISHED)],
+                          mock_ram[address(TARGET_DIAG_OFF_CONSUMED)]);
     }
 }
 
@@ -1183,85 +1198,123 @@ static void run_target_case(const diag_suite_t* suite, size_t index) {
     diag_target_await_case(runner, index);
 }
 
-/** Mailbox acquisition retries odd or differing snapshots and returns the verified data directly. */
-START_TEST(test_mailbox_seqlock_retries_until_even_match) {
-    // Seed uncommitted coordinates with either an odd SEQ or an even but changing snapshot.
-    seqlock_reads = 0;
-    memset(mock_ram + TARGET_DIAG_MAILBOX_ADDR, 0, TARGET_DIAG_MAILBOX_SIZE);
-    mock_ram[TARGET_DIAG_ADDR(TARGET_DIAG_OFF_MAGIC0)] = TARGET_DIAG_MAGIC_0;
-    mock_ram[TARGET_DIAG_ADDR(TARGET_DIAG_OFF_MAGIC1)] = TARGET_DIAG_MAGIC_1;
-    mock_ram[TARGET_DIAG_ADDR(TARGET_DIAG_OFF_COMPLETED_LO)] = 0u;
-    mock_ram[TARGET_DIAG_ADDR(TARGET_DIAG_OFF_PHASE)] = 0xeeu;
-    mock_ram[TARGET_DIAG_ADDR(TARGET_DIAG_OFF_SLOT)] = 0xeeu;
-    mock_ram[TARGET_DIAG_ADDR(TARGET_DIAG_OFF_SEQ)] = _i == 0 ? 1u : 2u;
-
-    // Observe the exact read returned by acquisition, without unrelated session or CPU setup.
+/** A publication is copied once, acknowledged immediately, and retained until the next publication. */
+START_TEST(test_mailbox_immutable_read_ack_and_cache) {
+    system_state.pet_display_columns = _i == 0 ? pet_display_columns_40 : pet_display_columns_80;
+    mock_ram[TARGET_DIAG_PET_LINE_LENGTH] =
+        _i == 0 ? TARGET_DIAG_COLUMNS_40 : TARGET_DIAG_COLUMNS_80;
+    memset(mock_ram + diag_target_mailbox_address(), 0, TARGET_DIAG_MAILBOX_SIZE);
+    diag_target_begin_cycle(1u);
+    publish_target(1u, 1u, TARGET_DIAG_STATE_PASSED, TEST_TARGET_PHASE, TEST_TARGET_SLOT);
+    mailbox_payload_reads = 0u;
     diag_target_snapshot_t snap = {0};
-    mock_spi_read_set_observer(advance_seqlock_writer);
+    mock_spi_read_set_observer(observe_immutable_mailbox);
+    ck_assert(diag_target_read_mailbox(&snap));
+    ck_assert_uint_eq(mock_ram[address(TARGET_DIAG_OFF_CONSUMED)], snap.seq);
+    ck_assert_uint_eq(mailbox_payload_reads, 1u);
+    ck_assert_uint_eq(snap.completed, 1u);
+    ck_assert_uint_eq(snap.command_ack, 1u);
+
+    // A target may prepare its next payload after acknowledgement without invalidating the host cache.
+    mock_ram[address(TARGET_DIAG_OFF_PHASE)] = TARGET_DIAG_PHASE_NONE;
     ck_assert(diag_target_read_mailbox(&snap));
     mock_spi_read_set_observer(NULL);
-
-    ck_assert_uint_eq(seqlock_reads, 4u);
-    ck_assert_uint_eq(snap.seq, 2u);
-    ck_assert_uint_eq(snap.completed, 1u);
-    ck_assert_uint_eq(snap.phase, TEST_SEQLOCK_PHASE);
-    ck_assert_uint_eq(snap.slot, TEST_SEQLOCK_SLOT);
+    ck_assert_uint_eq(mailbox_payload_reads, 1u);
+    ck_assert_uint_eq(snap.phase, TEST_TARGET_PHASE);
+    ck_assert_uint_eq(snap.slot, TEST_TARGET_SLOT);
 }
 END_TEST
 
-/** Keep every even mailbox burst different so acquisition must exhaust its retry budget. */
-static void change_even_mailbox(uint32_t addr) {
-    if (addr == TARGET_DIAG_MAILBOX_ADDR) {
-        ++seqlock_reads;
-        ck_assert_uint_lt(seqlock_reads, 100u);
-        mock_ram[TARGET_DIAG_ADDR(TARGET_DIAG_OFF_SEQ)] += 2u;
-    }
+/** The local 80-column diagnostic UI must not move a target still running in 40-column mode. */
+START_TEST(test_target_mailbox_survives_local_display_width) {
+    system_state.pet_display_columns = pet_display_columns_40;
+    mock_ram[TARGET_DIAG_PET_LINE_LENGTH] = TARGET_DIAG_COLUMNS_40;
+    memset(mock_ram + diag_target_mailbox_address(), 0, TARGET_DIAG_MAILBOX_SIZE);
+    diag_target_begin_cycle(1u);
+    publish_target(1u, 1u, TARGET_DIAG_STATE_PASSED, TEST_TARGET_PHASE, TEST_TARGET_SLOT);
+    const diag_target_runner_t runner = {
+        .total_cases = 1u,
+        .case_timeout_us = 1000u,
+    };
+    const diag_suite_t target_suite = {
+        .name = "Target",
+        .case_count = 1u,
+        .context = &runner,
+        .case_name = generated_case_name,
+        .run_case = run_target_case,
+    };
+    const diag_plan_t target_plan = {
+        .name = "target",
+        .suites = &target_suite,
+        .suite_count = 1u,
+    };
+    diag_session_init(&session, &target_plan, 1u);
+    ck_assert_int_eq(system_state.pet_display_columns, pet_display_columns_80);
+    ck_assert_uint_eq(diag_target_mailbox_address(), TARGET_DIAG_MAILBOX_40_ADDR);
+    ck_assert(diag_run_iteration(&session));
+    ck_assert_uint_eq(mock_ram[address(TARGET_DIAG_OFF_CONSUMED)], 1u);
+}
+END_TEST
+
+/** Model a corrupt producer changing its publication identity before the payload copy. */
+static void corrupt_publication(const uint32_t addr) {
+    if (addr == diag_target_mailbox_address()) ++mock_ram[address(TARGET_DIAG_OFF_PUBLISHED)];
 }
 
-/** Neither persistent odd SEQ nor unmatched even snapshots may overwrite the caller's output. */
-START_TEST(test_mailbox_retry_exhaustion_preserves_output) {
-    // Publish apparently successful counters but never allow a consistent committed snapshot.
-    seqlock_reads = 0;
-    memset(mock_ram + TARGET_DIAG_MAILBOX_ADDR, 0, TARGET_DIAG_MAILBOX_SIZE);
-    mock_ram[TARGET_DIAG_ADDR(TARGET_DIAG_OFF_STATE)] = TARGET_DIAG_STATE_PASSED;
-    mock_ram[TARGET_DIAG_ADDR(TARGET_DIAG_OFF_COMPLETED_LO)] = 1u;
-    mock_ram[TARGET_DIAG_ADDR(TARGET_DIAG_OFF_SEQ)] = _i == 0 ? 1u : 2u;
-    diag_target_snapshot_t snap = {
-        .state = TARGET_DIAG_STATE_RUNNING,
-        .completed = 0u,
-        .phase = TARGET_DIAG_PHASE_NONE,
-    };
-
-    // Exhaust retries directly, using a changing even writer for the alternate scenario.
-    if (_i != 0) mock_spi_read_set_observer(change_even_mailbox);
+/** Empty or invalid publications leave output and consumption untouched. */
+START_TEST(test_mailbox_empty_or_invalid_preserves_output) {
+    memset(mock_ram + diag_target_mailbox_address(), 0, TARGET_DIAG_MAILBOX_SIZE);
+    diag_target_begin_cycle(1u);
+    if (_i != 0) {
+        publish_target(1u, 1u, TARGET_DIAG_STATE_PASSED, TEST_TARGET_PHASE, TEST_TARGET_SLOT);
+        if (_i == 1 || _i == 2)
+            mock_ram[address(_i == 1 ? TARGET_DIAG_OFF_VERSION : TARGET_DIAG_OFF_STATE)] = UINT8_MAX;
+        if (_i == 3) mock_spi_read_set_observer(corrupt_publication);
+    }
+    diag_target_snapshot_t snap;
+    memset(&snap, 0x5a, sizeof(snap));
+    const diag_target_snapshot_t original = snap;
     ck_assert(!diag_target_read_mailbox(&snap));
     mock_spi_read_set_observer(NULL);
-    ck_assert_uint_eq(snap.state, TARGET_DIAG_STATE_RUNNING);
-    ck_assert_uint_eq(snap.completed, 0u);
-    ck_assert_uint_eq(snap.phase, TARGET_DIAG_PHASE_NONE);
+    ck_assert_mem_eq(&snap, &original, sizeof(snap));
+    ck_assert_uint_eq(mock_ram[address(TARGET_DIAG_OFF_CONSUMED)], 0u);
 }
 END_TEST
 
-/** Advance the polling clock while publishing only unmatched even snapshots. */
-static void stall_mailbox_acquisition(uint32_t addr) {
-    change_even_mailbox(addr);
-    if (addr == TARGET_DIAG_MAILBOX_ADDR) mock_clock_advance(1000u);
+/** Equality-based publication ownership accepts both $FF and wrapped $00 snapshots. */
+START_TEST(test_mailbox_publication_wrap) {
+    memset(mock_ram + diag_target_mailbox_address(), 0, TARGET_DIAG_MAILBOX_SIZE);
+    diag_target_begin_cycle(1u);
+    mock_ram[address(TARGET_DIAG_OFF_PUBLISHED)] = UINT8_MAX - 1u;
+    mock_ram[address(TARGET_DIAG_OFF_CONSUMED)] = UINT8_MAX - 1u;
+    publish_target(1u, 1u, TARGET_DIAG_STATE_RUNNING, TEST_TARGET_PHASE, TEST_TARGET_SLOT);
+    diag_target_snapshot_t snap;
+    ck_assert(diag_target_read_mailbox(&snap));
+    ck_assert_uint_eq(snap.seq, UINT8_MAX);
+    publish_target(1u, 2u, TARGET_DIAG_STATE_PASSED, TEST_TARGET_PHASE, TEST_TARGET_SLOT);
+    ck_assert(diag_target_read_mailbox(&snap));
+    ck_assert_uint_eq(snap.seq, 0u);
+    ck_assert_uint_eq(snap.completed, 2u);
+    ck_assert_uint_eq(mock_ram[address(TARGET_DIAG_OFF_CONSUMED)], 0u);
+}
+END_TEST
+
+/** Advance the polling clock without ever publishing an acceptable snapshot. */
+static void stall_mailbox_acquisition(void) {
+    mock_clock_advance(1000u);
 }
 
 /** Polling times out instead of accepting a PASSED state from an unverified final sample. */
 START_TEST(test_target_poll_rejects_unverified_completion) {
-    // Seed valid magic and successful counters so an unverified snapshot would falsely pass.
+    // Seed successful counters but invalidate the version so the runner cannot trust them.
+    memset(mock_ram + diag_target_mailbox_address(), 0, TARGET_DIAG_MAILBOX_SIZE);
     diag_target_begin_cycle(1u);
-    seqlock_reads = 0;
-    memset(mock_ram + TARGET_DIAG_MAILBOX_ADDR, 0, TARGET_DIAG_MAILBOX_SIZE);
-    mock_ram[TARGET_DIAG_ADDR(TARGET_DIAG_OFF_MAGIC0)] = TARGET_DIAG_MAGIC_0;
-    mock_ram[TARGET_DIAG_ADDR(TARGET_DIAG_OFF_MAGIC1)] = TARGET_DIAG_MAGIC_1;
-    mock_ram[TARGET_DIAG_ADDR(TARGET_DIAG_OFF_STATE)] = TARGET_DIAG_STATE_PASSED;
-    mock_ram[TARGET_DIAG_ADDR(TARGET_DIAG_OFF_COMPLETED_LO)] = 1u;
-    mock_ram[TARGET_DIAG_ADDR(TARGET_DIAG_OFF_SEQ)] = 2u;
+    publish_target(1u, 1u, TARGET_DIAG_STATE_PASSED, TEST_TARGET_PHASE, TEST_TARGET_SLOT);
+    mock_ram[address(TARGET_DIAG_OFF_VERSION)] = UINT8_MAX;
     const diag_target_runner_t runner = {
         .total_cases = 1u,
         .case_timeout_us = 1000u,
+        .service = stall_mailbox_acquisition,
     };
     const diag_suite_t target_suite = {
         .name = "Target",
@@ -1279,9 +1332,7 @@ START_TEST(test_target_poll_rejects_unverified_completion) {
 
     // Poll through the real runner and require a timeout without trusting any sampled fields.
     diag_session_init(&session, &target_plan, 1u);
-    mock_spi_read_set_observer(stall_mailbox_acquisition);
     ck_assert(!diag_run_iteration(&session));
-    mock_spi_read_set_observer(NULL);
     ck_assert_str_eq(session.failure_detail, "target timeout waiting for case 1 (no consistent mailbox snapshot)");
 }
 END_TEST
@@ -1293,17 +1344,17 @@ static void regress_target_progress(void) {
     ++regression_polls;
     ck_assert_msg(regression_polls < 20u, "regressing target renewed its deadline indefinitely");
     mock_clock_advance(100u);
-    mock_ram[TARGET_DIAG_ADDR(TARGET_DIAG_OFF_COMPLETED_LO)] = regression_polls & 1u;
+    const uint16_t completed = regression_polls & 1u;
+    publish_target(1u, completed, TARGET_DIAG_STATE_RUNNING,
+                   completed == 0u ? TARGET_DIAG_PHASE_NONE : TEST_TARGET_PHASE,
+                   completed == 0u ? TARGET_DIAG_SLOT_NONE : TEST_TARGET_SLOT);
 }
 
 /** A counter regression must not let a finite run poll indefinitely. */
 START_TEST(test_target_poll_rejects_regressing_progress) {
-    diag_target_begin_cycle(1u);
     regression_polls = 0;
-    memset(mock_ram + TARGET_DIAG_MAILBOX_ADDR, 0, TARGET_DIAG_MAILBOX_SIZE);
-    mock_ram[TARGET_DIAG_ADDR(TARGET_DIAG_OFF_MAGIC0)] = TARGET_DIAG_MAGIC_0;
-    mock_ram[TARGET_DIAG_ADDR(TARGET_DIAG_OFF_MAGIC1)] = TARGET_DIAG_MAGIC_1;
-    mock_ram[TARGET_DIAG_ADDR(TARGET_DIAG_OFF_STATE)] = TARGET_DIAG_STATE_RUNNING;
+    memset(mock_ram + diag_target_mailbox_address(), 0, TARGET_DIAG_MAILBOX_SIZE);
+    diag_target_begin_cycle(1u);
     const diag_target_runner_t runner = {
         .total_cases = 3u,
         .case_timeout_us = 1000u,
@@ -1337,9 +1388,13 @@ static void restart_between_target_cases(void) {
     mock_clock_advance(100u);
     const uint8_t completed = regression_polls == 1u ? 1u :
                               regression_polls == 2u && target_restart_between_cases ? 0u : 2u;
-    mock_ram[TARGET_DIAG_ADDR(TARGET_DIAG_OFF_COMPLETED_LO)] = completed;
-    mock_ram[TARGET_DIAG_ADDR(TARGET_DIAG_OFF_STATE)] =
-        completed == 2u ? TARGET_DIAG_STATE_PASSED : TARGET_DIAG_STATE_RUNNING;
+    // Retain the final immutable snapshot across remaining awaits within this cycle.
+    if (mock_ram[address(TARGET_DIAG_OFF_STATE)] == TARGET_DIAG_STATE_PASSED &&
+        mock_ram[address(TARGET_DIAG_OFF_ACK)] == mock_ram[address(TARGET_DIAG_OFF_REQUEST)]) return;
+    publish_target(mock_ram[address(TARGET_DIAG_OFF_REQUEST)], completed,
+                   completed == 2u ? TARGET_DIAG_STATE_PASSED : TARGET_DIAG_STATE_RUNNING,
+                   completed == 0u ? TARGET_DIAG_PHASE_NONE : TEST_TARGET_PHASE,
+                   completed == 0u ? TARGET_DIAG_SLOT_NONE : TEST_TARGET_SLOT);
 }
 
 /** Arm a fresh target cycle and restart the fixture's target progress script. */
@@ -1351,9 +1406,7 @@ static void begin_target_progress_cycle(uint8_t cycle) {
 /** Progress history spans case awaits, rather than accepting a restarted target as a new baseline. */
 START_TEST(test_target_poll_retains_progress_between_cases) {
     target_restart_between_cases = _i == 0;
-    memset(mock_ram + TARGET_DIAG_MAILBOX_ADDR, 0, TARGET_DIAG_MAILBOX_SIZE);
-    mock_ram[TARGET_DIAG_ADDR(TARGET_DIAG_OFF_MAGIC0)] = TARGET_DIAG_MAGIC_0;
-    mock_ram[TARGET_DIAG_ADDR(TARGET_DIAG_OFF_MAGIC1)] = TARGET_DIAG_MAGIC_1;
+    memset(mock_ram + diag_target_mailbox_address(), 0, TARGET_DIAG_MAILBOX_SIZE);
     const diag_target_runner_t runner = {
         .total_cases = 2u,
         .case_timeout_us = 1000u,
@@ -1393,7 +1446,7 @@ static unsigned target_failure_formats;
 static bool verify_target_catalog(const diag_target_snapshot_t* snap, uint16_t ordinal,
                                   char* out, size_t out_size) {
     target_catalog_ordinal = ordinal;
-    if (snap->phase != TEST_SEQLOCK_PHASE || snap->slot != TEST_SEQLOCK_SLOT) {
+    if (snap->phase != TEST_TARGET_PHASE || snap->slot != TEST_TARGET_SLOT) {
         snprintf(out, out_size, "target catalog drift");
         return false;
     }
@@ -1408,24 +1461,108 @@ static void format_target_fixture_failure(const diag_target_snapshot_t* snap, ch
     snprintf(out, out_size, "target fixture mismatch");
 }
 
+/** Cycle-local completed counts support the full 255-cycle budget without 16-bit cumulative overflow. */
+START_TEST(test_target_max_cycle_255_validation) {
+    memset(mock_ram + diag_target_mailbox_address(), 0, TARGET_DIAG_MAILBOX_SIZE);
+    diag_plan_drive.begin_cycle(UINT8_MAX);
+    publish_target(UINT8_MAX, _i == 0 ? DT_TOTAL_CASES : DT_TOTAL_CASES - 1u,
+                   TARGET_DIAG_STATE_PASSED, TEST_TARGET_PHASE, TEST_TARGET_SLOT);
+    target_catalog_ordinal = UINT16_MAX;
+    const diag_target_runner_t runner = {
+        .total_cases = DT_TOTAL_CASES,
+        .case_timeout_us = 1000u,
+        .verify_snapshot = verify_target_catalog,
+    };
+    const diag_suite_t target_suite = {
+        .name = "Target",
+        .case_count = 1u,
+        .context = &runner,
+        .case_name = generated_case_name,
+        .run_case = run_target_case,
+    };
+    const diag_plan_t target_plan = {
+        .name = "target",
+        .suites = &target_suite,
+        .suite_count = 1u,
+    };
+    diag_session_init(&session, &target_plan, 1u);
+    if (_i == 0) {
+        ck_assert(diag_run_iteration(&session));
+        diag_target_snapshot_t snap;
+        ck_assert(diag_target_read_mailbox(&snap));
+        ck_assert_uint_eq(snap.completed, DT_TOTAL_CASES);
+        ck_assert_uint_eq(snap.command_ack, UINT8_MAX);
+        ck_assert_uint_eq(target_catalog_ordinal, DT_TOTAL_CASES - 1u);
+    } else {
+        ck_assert(!diag_run_iteration(&session));
+        ck_assert_ptr_nonnull(strstr(session.failure_detail, "target check count mismatch"));
+        ck_assert_uint_eq(target_catalog_ordinal, UINT16_MAX);
+        ck_assert_int_eq(get_cpu(), CPU_HALT);
+    }
+}
+END_TEST
+
+static unsigned command_ack_polls;
+
+/** Leave one stale acknowledged cycle visible, then accept and publish the current request. */
+static void accept_current_cycle(void) {
+    ++command_ack_polls;
+    ck_assert_uint_le(command_ack_polls, 2u);
+    mock_clock_advance(100u);
+    if (command_ack_polls == 2u) {
+        publish_target(2u, 2u, TARGET_DIAG_STATE_PASSED, TEST_TARGET_PHASE, TEST_TARGET_SLOT);
+    }
+}
+
+/** A previous-cycle snapshot cannot satisfy the first await after a fresh cycle command. */
+START_TEST(test_target_waits_for_current_command_ack) {
+    memset(mock_ram + diag_target_mailbox_address(), 0, TARGET_DIAG_MAILBOX_SIZE);
+    diag_target_begin_cycle(1u);
+    publish_target(1u, 2u, TARGET_DIAG_STATE_PASSED, TEST_TARGET_PHASE, TEST_TARGET_SLOT);
+    diag_target_begin_cycle(2u);
+    command_ack_polls = 0u;
+    const diag_target_runner_t runner = {
+        .total_cases = 2u,
+        .case_timeout_us = 1000u,
+        .service = accept_current_cycle,
+    };
+    const diag_suite_t target_suite = {
+        .name = "Target",
+        .case_count = 1u,
+        .context = &runner,
+        .case_name = generated_case_name,
+        .run_case = run_target_case,
+    };
+    const diag_plan_t target_plan = {
+        .name = "target",
+        .suites = &target_suite,
+        .suite_count = 1u,
+    };
+    diag_session_init(&session, &target_plan, 1u);
+    ck_assert(diag_run_iteration(&session));
+    ck_assert_uint_eq(command_ack_polls, 2u);
+    diag_target_snapshot_t snap;
+    ck_assert(diag_target_read_mailbox(&snap));
+    ck_assert_uint_eq(snap.command_ack, 2u);
+    ck_assert_uint_eq(snap.completed, 2u);
+}
+END_TEST
+
 /** Attribute failure to the uncompleted case and reject drift or inconsistent terminal counts. */
 START_TEST(test_target_failure_attribution_and_catalog_validation) {
-    memset(mock_ram + TARGET_DIAG_MAILBOX_ADDR, 0, TARGET_DIAG_MAILBOX_SIZE);
+    memset(mock_ram + diag_target_mailbox_address(), 0, TARGET_DIAG_MAILBOX_SIZE);
     diag_target_begin_cycle(1u);
     target_catalog_ordinal = UINT16_MAX;
     target_failure_formats = 0u;
-    mock_ram[TARGET_DIAG_ADDR(TARGET_DIAG_OFF_MAGIC0)] = TARGET_DIAG_MAGIC_0;
-    mock_ram[TARGET_DIAG_ADDR(TARGET_DIAG_OFF_MAGIC1)] = TARGET_DIAG_MAGIC_1;
-    mock_ram[TARGET_DIAG_ADDR(TARGET_DIAG_OFF_STATE)] =
+    const uint8_t state =
         _i == 2 ? TARGET_DIAG_STATE_PASSED :
         _i == 1 || _i == 4 ? TARGET_DIAG_STATE_RUNNING : TARGET_DIAG_STATE_FAILED;
-    mock_ram[TARGET_DIAG_ADDR(TARGET_DIAG_OFF_COMPLETED_LO)] = _i == 3 ? 0u : _i == 4 ? 3u : 1u;
-    mock_ram[TARGET_DIAG_ADDR(TARGET_DIAG_OFF_PHASE)] = TEST_SEQLOCK_PHASE;
-    mock_ram[TARGET_DIAG_ADDR(TARGET_DIAG_OFF_SLOT)] = _i == 1 ? TEST_SEQLOCK_SLOT + 1u : TEST_SEQLOCK_SLOT;
-    mock_ram[TARGET_DIAG_ADDR(TARGET_DIAG_OFF_DETAIL_ID)] = 7u;
-    mock_ram[TARGET_DIAG_ADDR(TARGET_DIAG_OFF_EXPECTED)] = 0x55u;
-    mock_ram[TARGET_DIAG_ADDR(TARGET_DIAG_OFF_ACTUAL)] = 0x54u;
-    mock_ram[TARGET_DIAG_ADDR(TARGET_DIAG_OFF_OFFSET_LO)] = 2u;
+    publish_target(1u, _i == 3 ? 0u : _i == 4 ? 3u : 1u, state,
+                   TEST_TARGET_PHASE, _i == 1 ? TEST_TARGET_SLOT + 1u : TEST_TARGET_SLOT);
+    mock_ram[address(TARGET_DIAG_OFF_DETAIL_ID)] = 7u;
+    mock_ram[address(TARGET_DIAG_OFF_EXPECTED)] = 0x55u;
+    mock_ram[address(TARGET_DIAG_OFF_ACTUAL)] = 0x54u;
+    mock_ram[address(TARGET_DIAG_OFF_OFFSET_LO)] = 2u;
     const diag_target_runner_t runner = {
         .total_cases = 2u,
         .case_timeout_us = 1000u,
@@ -1461,7 +1598,24 @@ START_TEST(test_target_failure_attribution_and_catalog_validation) {
 }
 END_TEST
 
-/** Shared drive catalog resolves all 468 cases and polls the $7FF0 mailbox cleanly. */
+/** Verify command rejection preserves the outstanding request and target-owned acknowledgement. */
+static void check_pending_cycle_unchanged(void) {
+    ck_assert_uint_eq(mock_ram[address(TARGET_DIAG_OFF_REQUEST)], 1u);
+    ck_assert_uint_eq(mock_ram[address(TARGET_DIAG_OFF_ACK)], 0u);
+}
+
+/** A second cycle request cannot overwrite the command the target has not acknowledged. */
+START_TEST(test_target_rejects_pending_cycle_command) {
+    diag_target_begin_cycle(1u);
+    ck_assert_uint_eq(mock_ram[address(TARGET_DIAG_OFF_REQUEST)], 1u);
+    ck_assert_uint_eq(mock_ram[address(TARGET_DIAG_OFF_ACK)], 0u);
+    test_expect_fatal_message("target cycle command still pending");
+    test_expect_fatal_callback(check_pending_cycle_unchanged);
+    diag_target_begin_cycle(2u);
+}
+END_TEST
+
+/** Shared drive catalog resolves all 565 cases and polls the screen-tail mailbox cleanly. */
 START_TEST(test_drive_catalog_and_target_mailbox) {
     // Walk every suite and case in diag_plan_drive, verifying valid coordinates and bounded labels.
     size_t total = 0;
@@ -1495,21 +1649,38 @@ START_TEST(test_drive_catalog_and_target_mailbox) {
     ck_assert_uint_eq(desc.track, 154);
     ck_assert_uint_eq(desc.sector, 22);
 
+    diag_drive_resolve_case(8, DT_REP_SLOT_COUNT * DT_DOS_PRE_STEPS_PER_REP, &desc); // Direct # Modes on U8/D0
+    ck_assert_uint_eq(desc.phase, DT_PHASE_DIRECT_MODES);
+    ck_assert_uint_eq(desc.device, 8);
+    ck_assert_uint_eq(desc.drive, 0);
+
+    diag_drive_resolve_case(8, DT_REP_SLOT_COUNT * DT_DOS_EXT_STEPS_PER_REP, &desc); // 24-channel # pressure on U8/D0
+    ck_assert_uint_eq(desc.phase, DT_PHASE_BUS_24CH);
+    ck_assert_uint_eq(desc.device, 8);
+    ck_assert_uint_eq(desc.drive, 0);
+
+    diag_drive_resolve_case(8, DT_SUITE_DOS_EXT_COUNT - 1u, &desc); // 3-peer destructive isolation on U10/D0
+    ck_assert_uint_eq(desc.phase, DT_PHASE_PEER_DESTRUCT);
+    ck_assert_uint_eq(desc.device, 10);
+    ck_assert_uint_eq(desc.drive, 0);
+
+    diag_drive_resolve_case(9, DT_SUITE_REL_KERNAL_COUNT - 1u, &desc); // ROM 4 KERNAL I/O on U10/D0
+    ck_assert_uint_eq(desc.phase, DT_PHASE_KERNAL_IO);
+    ck_assert_uint_eq(desc.device, 10);
+    ck_assert_uint_eq(desc.drive, 0);
+
     diag_drive_case_t final_desc;
-    diag_drive_resolve_case(8, diag_plan_drive.suites[8].case_count - 1u, &final_desc);
+    diag_drive_resolve_case(10, diag_plan_drive.suites[10].case_count - 1u, &final_desc);
+    ck_assert_uint_eq(final_desc.device, 11);
+    ck_assert_uint_eq(final_desc.drive, 1);
     diag_drive_case_t fail_desc;
     diag_drive_resolve_case(1, 34, &fail_desc);
 
-    // Exercise a passing 468-case pass through the $7FF0 mailbox.
+    // Exercise a passing 565-case pass using one retained publication.
+    memset(mock_ram + diag_target_mailbox_address(), 0, TARGET_DIAG_MAILBOX_SIZE);
     diag_target_begin_cycle(1u);
-    mock_ram[TARGET_DIAG_ADDR(TARGET_DIAG_OFF_MAGIC0)] = TARGET_DIAG_MAGIC_0;
-    mock_ram[TARGET_DIAG_ADDR(TARGET_DIAG_OFF_MAGIC1)] = TARGET_DIAG_MAGIC_1;
-    mock_ram[TARGET_DIAG_ADDR(TARGET_DIAG_OFF_STATE)] = TARGET_DIAG_STATE_PASSED;
-    mock_ram[TARGET_DIAG_ADDR(TARGET_DIAG_OFF_COMPLETED_LO)] = (uint8_t)(DT_TOTAL_CASES & 0xffu);
-    mock_ram[TARGET_DIAG_ADDR(TARGET_DIAG_OFF_COMPLETED_HI)] = (uint8_t)(DT_TOTAL_CASES >> 8);
-    mock_ram[TARGET_DIAG_ADDR(TARGET_DIAG_OFF_PHASE)] = final_desc.phase;
-    mock_ram[TARGET_DIAG_ADDR(TARGET_DIAG_OFF_SLOT)] = final_desc.slot;
-    mock_ram[TARGET_DIAG_ADDR(TARGET_DIAG_OFF_SEQ)] = 0u;
+    publish_target(1u, DT_TOTAL_CASES, TARGET_DIAG_STATE_PASSED,
+                   final_desc.phase, final_desc.slot);
 
     const diag_plan_t mailbox_plan = {
         .name = "drive",
@@ -1521,21 +1692,27 @@ START_TEST(test_drive_catalog_and_target_mailbox) {
     ck_assert(diag_run_iteration(&session));
     ck_assert_int_eq(session.active_status, DIAG_STATUS_PASS);
 
+    // A second accepted cycle resets its cycle-local counter cleanly.
+    diag_target_begin_cycle(2u);
+    publish_target(2u, DT_TOTAL_CASES, TARGET_DIAG_STATE_PASSED,
+                   final_desc.phase, final_desc.slot);
+    diag_session_init(&session, &mailbox_plan, 1u);
+    ck_assert(diag_run_iteration(&session));
+    diag_target_snapshot_t second_cycle;
+    ck_assert(diag_target_read_mailbox(&second_cycle));
+    ck_assert_uint_eq(second_cycle.completed, DT_TOTAL_CASES);
+    ck_assert_uint_eq(second_cycle.command_ack, 2u);
+
     // Simulate Test #43 (ordinal 42: Single-Drive Smoke index 34 = Empty Directory U9/D0) failing.
     diag_target_begin_cycle(1u);
     diag_session_init(&session, &mailbox_plan, 1u);
-    mock_ram[TARGET_DIAG_ADDR(TARGET_DIAG_OFF_COMPLETED_LO)] = 42u;
-    mock_ram[TARGET_DIAG_ADDR(TARGET_DIAG_OFF_COMPLETED_HI)] = 0u;
-    mock_ram[TARGET_DIAG_ADDR(TARGET_DIAG_OFF_STATE)] = TARGET_DIAG_STATE_FAILED;
-    mock_ram[TARGET_DIAG_ADDR(TARGET_DIAG_OFF_PHASE)] = fail_desc.phase;
-    mock_ram[TARGET_DIAG_ADDR(TARGET_DIAG_OFF_SLOT)] = fail_desc.slot;
-    mock_ram[TARGET_DIAG_ADDR(TARGET_DIAG_OFF_DETAIL_ID)] = DT_ERR_STATUS_BYTE;
-    mock_ram[TARGET_DIAG_ADDR(TARGET_DIAG_OFF_EXPECTED)] = 0x31u;
-    mock_ram[TARGET_DIAG_ADDR(TARGET_DIAG_OFF_ACTUAL)] = 0x30u;
-    mock_ram[TARGET_DIAG_ADDR(TARGET_DIAG_OFF_AUX0)] = 0u;
-    mock_ram[TARGET_DIAG_ADDR(TARGET_DIAG_OFF_AUX1)] = 0u;
-    mock_ram[TARGET_DIAG_ADDR(TARGET_DIAG_OFF_OFFSET_LO)] = 13u;
-    mock_ram[TARGET_DIAG_ADDR(TARGET_DIAG_OFF_OFFSET_HI)] = 0u;
+    publish_target(1u, 42u, TARGET_DIAG_STATE_FAILED, fail_desc.phase, fail_desc.slot);
+    mock_ram[address(TARGET_DIAG_OFF_DETAIL_ID)] = DT_ERR_STATUS_BYTE;
+    mock_ram[address(TARGET_DIAG_OFF_EXPECTED)] = 0x31u;
+    mock_ram[address(TARGET_DIAG_OFF_ACTUAL)] = 0x30u;
+    mock_ram[address(TARGET_DIAG_OFF_AUX0)] = 0u;
+    mock_ram[address(TARGET_DIAG_OFF_AUX1)] = 0u;
+    mailbox_word(TARGET_DIAG_OFF_OFFSET_LO, 13u);
 
     ck_assert(!diag_run_iteration(&session));
     ck_assert_ptr_nonnull(strstr(session.failure_summary, "Empty Directory (U9/D0 8050)"));
@@ -1544,23 +1721,40 @@ START_TEST(test_drive_catalog_and_target_mailbox) {
     // Detect mailbox (phase, slot) drift and surplus completion counts.
     diag_target_begin_cycle(1u);
     diag_session_init(&session, &mailbox_plan, 1u);
-    mock_ram[TARGET_DIAG_ADDR(TARGET_DIAG_OFF_COMPLETED_LO)] = 42u;
-    mock_ram[TARGET_DIAG_ADDR(TARGET_DIAG_OFF_COMPLETED_HI)] = 0u;
-    mock_ram[TARGET_DIAG_ADDR(TARGET_DIAG_OFF_STATE)] = TARGET_DIAG_STATE_FAILED;
-    mock_ram[TARGET_DIAG_ADDR(TARGET_DIAG_OFF_PHASE)] = fail_desc.phase;
-    mock_ram[TARGET_DIAG_ADDR(TARGET_DIAG_OFF_SLOT)] = (uint8_t)(fail_desc.slot ^ 1u);
+    publish_target(1u, 42u, TARGET_DIAG_STATE_FAILED,
+                   fail_desc.phase, (uint8_t)(fail_desc.slot ^ 1u));
     ck_assert(!diag_run_iteration(&session));
     ck_assert_ptr_nonnull(strstr(session.failure_detail, "mailbox drift at check #43"));
 
+    // Preserve actual drive/unit details when dual-drive or 4-unit checks fail off their nominal slot.
+    const uint16_t dual_dir_ord = 444u + 14u;
     diag_target_begin_cycle(1u);
     diag_session_init(&session, &mailbox_plan, 1u);
-    mock_ram[TARGET_DIAG_ADDR(TARGET_DIAG_OFF_STATE)] = TARGET_DIAG_STATE_PASSED;
-    mock_ram[TARGET_DIAG_ADDR(TARGET_DIAG_OFF_COMPLETED_LO)] = (uint8_t)((DT_TOTAL_CASES + 1u) & 0xffu);
-    mock_ram[TARGET_DIAG_ADDR(TARGET_DIAG_OFF_COMPLETED_HI)] = (uint8_t)((DT_TOTAL_CASES + 1u) >> 8);
-    mock_ram[TARGET_DIAG_ADDR(TARGET_DIAG_OFF_PHASE)] = final_desc.phase;
-    mock_ram[TARGET_DIAG_ADDR(TARGET_DIAG_OFF_SLOT)] = final_desc.slot;
+    publish_target(1u, dual_dir_ord, TARGET_DIAG_STATE_FAILED, DT_PHASE_DIR_DUAL, 1u);
+    mock_ram[address(TARGET_DIAG_OFF_DETAIL_ID)] = DT_ERR_DIR_BYTE;
+    mock_ram[address(TARGET_DIAG_OFF_EXPECTED)] = 0x01u;
+    mock_ram[address(TARGET_DIAG_OFF_ACTUAL)] = 0x00u;
+    mailbox_word(TARGET_DIAG_OFF_OFFSET_LO, 68u);
     ck_assert(!diag_run_iteration(&session));
-    ck_assert_ptr_nonnull(strstr(session.failure_detail, "target check count mismatch (expected 468, got 469)"));
+    ck_assert_str_eq(session.failure_detail, "U8/D1 directory stream byte at +68: expected $01, got $00");
+
+    const uint16_t peer_iso_ord = 444u + DT_SUITE_DOS_EXT_COUNT - 1u;
+    diag_target_begin_cycle(1u);
+    diag_session_init(&session, &mailbox_plan, 1u);
+    publish_target(1u, peer_iso_ord, TARGET_DIAG_STATE_FAILED, DT_PHASE_PEER_DESTRUCT, 0u);
+    mock_ram[address(TARGET_DIAG_OFF_DETAIL_ID)] = DT_ERR_ISO_READBACK;
+    mock_ram[address(TARGET_DIAG_OFF_EXPECTED)] = 0x18u;
+    mock_ram[address(TARGET_DIAG_OFF_ACTUAL)] = 0xffu;
+    mailbox_word(TARGET_DIAG_OFF_OFFSET_LO, 253u);
+    ck_assert(!diag_run_iteration(&session));
+    ck_assert_str_eq(session.failure_detail, "U8/D0 isolation readback at +253: expected $18, got $FF");
+
+    diag_target_begin_cycle(1u);
+    diag_session_init(&session, &mailbox_plan, 1u);
+    publish_target(1u, DT_TOTAL_CASES + 1u, TARGET_DIAG_STATE_PASSED,
+                   final_desc.phase, final_desc.slot);
+    ck_assert(!diag_run_iteration(&session));
+    ck_assert_ptr_nonnull(strstr(session.failure_detail, "target check count mismatch (expected 565, got 566)"));
 }
 END_TEST
 
@@ -1571,20 +1765,16 @@ START_TEST(test_drive_cross_copy_source_failure) {
     const unsigned scenario = (unsigned)_i % 4u;
     const unsigned source = (unsigned)_i / 4u;
     const uint16_t copy_ordinal = DT_SUITE_FORMAT_COUNT + DT_SUITE_SMOKE_COUNT + DT_SUITE_ISOLATION_COUNT + source;
+    memset(mock_ram + diag_target_mailbox_address(), 0, TARGET_DIAG_MAILBOX_SIZE);
     diag_target_begin_cycle(1u);
-    memset(mock_ram + TARGET_DIAG_MAILBOX_ADDR, 0, TARGET_DIAG_MAILBOX_SIZE);
-    mock_ram[TARGET_DIAG_ADDR(TARGET_DIAG_OFF_MAGIC0)] = TARGET_DIAG_MAGIC_0;
-    mock_ram[TARGET_DIAG_ADDR(TARGET_DIAG_OFF_MAGIC1)] = TARGET_DIAG_MAGIC_1;
-    mock_ram[TARGET_DIAG_ADDR(TARGET_DIAG_OFF_STATE)] =
-        scenario == 1 ? TARGET_DIAG_STATE_RUNNING : TARGET_DIAG_STATE_FAILED;
     const uint16_t completed = copy_ordinal + (scenario == 1 ? 1u : 0u);
-    mock_ram[TARGET_DIAG_ADDR(TARGET_DIAG_OFF_COMPLETED_LO)] = (uint8_t)completed;
-    mock_ram[TARGET_DIAG_ADDR(TARGET_DIAG_OFF_COMPLETED_HI)] = (uint8_t)(completed >> 8);
-    mock_ram[TARGET_DIAG_ADDR(TARGET_DIAG_OFF_PHASE)] = scenario == 3 ? DT_PHASE_CROSS_CONCAT : DT_PHASE_CROSS_COPY;
-    mock_ram[TARGET_DIAG_ADDR(TARGET_DIAG_OFF_SLOT)] = scenario == 2 ? 2u : (uint8_t)source;
-    mock_ram[TARGET_DIAG_ADDR(TARGET_DIAG_OFF_DETAIL_ID)] = DT_ERR_COPY_SOURCE;
-    mock_ram[TARGET_DIAG_ADDR(TARGET_DIAG_OFF_EXPECTED)] = 0x55u;
-    mock_ram[TARGET_DIAG_ADDR(TARGET_DIAG_OFF_ACTUAL)] = 0x54u;
+    publish_target(1u, completed,
+                   scenario == 1 ? TARGET_DIAG_STATE_RUNNING : TARGET_DIAG_STATE_FAILED,
+                   scenario == 3 ? DT_PHASE_CROSS_CONCAT : DT_PHASE_CROSS_COPY,
+                   scenario == 2 ? 2u : (uint8_t)source);
+    mock_ram[address(TARGET_DIAG_OFF_DETAIL_ID)] = DT_ERR_COPY_SOURCE;
+    mock_ram[address(TARGET_DIAG_OFF_EXPECTED)] = 0x55u;
+    mock_ram[address(TARGET_DIAG_OFF_ACTUAL)] = 0x54u;
 
     const diag_plan_t copy_plan = {
         .name = "drive",
@@ -1604,9 +1794,10 @@ static const struct {
     uint8_t phase;
     uint8_t slot;
 } suite_first_cases[] = {
-    {0, DT_PHASE_FULL_FORMAT, 0},  {8, DT_PHASE_EMPTY_DIR, 0},      {144, DT_PHASE_UNIT_ISO, 0},
-    {164, DT_PHASE_CROSS_COPY, 1}, {208, DT_PHASE_MULTI_SEQ, 0},    {216, DT_PHASE_REL_2B, 0},
-    {273, DT_PHASE_RAW_BLOCK, 0},  {281, DT_PHASE_SEQ_BOUNDARY, 0}, {444, DT_PHASE_DUP_SEED, 0},
+    {0, DT_PHASE_FULL_FORMAT, 0},     {8, DT_PHASE_EMPTY_DIR, 0},      {144, DT_PHASE_UNIT_ISO, 0},
+    {164, DT_PHASE_CROSS_COPY, 1},    {208, DT_PHASE_MULTI_SEQ, 0},    {216, DT_PHASE_REL_2B, 0},
+    {273, DT_PHASE_RAW_BLOCK, 0},     {281, DT_PHASE_SEQ_BOUNDARY, 0}, {444, DT_PHASE_PARSER_SYNTAX, 0},
+    {515, DT_PHASE_REL_STREAM, 0},    {533, DT_PHASE_DUP_SEED, 0},
 };
 
 static size_t boundary_suite_index;
@@ -1614,41 +1805,36 @@ static unsigned boundary_reads;
 
 /** Hold the target at a suite boundary for one poll, then complete its first check. */
 static void advance_suite_boundary(uint32_t addr) {
-    if (addr != TARGET_DIAG_MAILBOX_ADDR) {
+    if (addr != address(TARGET_DIAG_OFF_PUBLISHED)) {
         return;
     }
     ++boundary_reads;
-    ck_assert_uint_le(boundary_reads, 4u);
-    if (boundary_reads <= 2u) {
+    ck_assert_uint_le(boundary_reads, 2u);
+    if (boundary_reads == 1u) {
         return;
     }
     const uint16_t completed = suite_first_cases[boundary_suite_index].ordinal + 1u;
-    mock_ram[TARGET_DIAG_ADDR(TARGET_DIAG_OFF_COMPLETED_LO)] = (uint8_t)completed;
-    mock_ram[TARGET_DIAG_ADDR(TARGET_DIAG_OFF_COMPLETED_HI)] = (uint8_t)(completed >> 8);
-    mock_ram[TARGET_DIAG_ADDR(TARGET_DIAG_OFF_PHASE)] = suite_first_cases[boundary_suite_index].phase;
-    mock_ram[TARGET_DIAG_ADDR(TARGET_DIAG_OFF_SLOT)] = suite_first_cases[boundary_suite_index].slot;
+    publish_target(1u, completed, TARGET_DIAG_STATE_RUNNING,
+                   suite_first_cases[boundary_suite_index].phase,
+                   suite_first_cases[boundary_suite_index].slot);
 }
 
 /** Derived offsets wait for the exact target check and decode every first/preceding-last boundary. */
 START_TEST(test_drive_suite_boundaries) {
     boundary_suite_index = (size_t)_i;
     boundary_reads = 0;
+    memset(mock_ram + diag_target_mailbox_address(), 0, TARGET_DIAG_MAILBOX_SIZE);
     diag_target_begin_cycle(1u);
-    memset(mock_ram + TARGET_DIAG_MAILBOX_ADDR, 0, TARGET_DIAG_MAILBOX_SIZE);
-    mock_ram[TARGET_DIAG_ADDR(TARGET_DIAG_OFF_MAGIC0)] = TARGET_DIAG_MAGIC_0;
-    mock_ram[TARGET_DIAG_ADDR(TARGET_DIAG_OFF_MAGIC1)] = TARGET_DIAG_MAGIC_1;
-    mock_ram[TARGET_DIAG_ADDR(TARGET_DIAG_OFF_STATE)] = TARGET_DIAG_STATE_RUNNING;
     const uint16_t completed = suite_first_cases[boundary_suite_index].ordinal;
-    mock_ram[TARGET_DIAG_ADDR(TARGET_DIAG_OFF_COMPLETED_LO)] = (uint8_t)completed;
-    mock_ram[TARGET_DIAG_ADDR(TARGET_DIAG_OFF_COMPLETED_HI)] = (uint8_t)(completed >> 8);
     // Last case coordinates are independent of the decoder and suite counts under test.
     static const uint8_t preceding_phases[] = {
-        TARGET_DIAG_PHASE_NONE, DT_PHASE_FULL_FORMAT,   DT_PHASE_USR_STREAM, DT_PHASE_DRIVE_ISO, DT_PHASE_CONCAT_PEER,
-        DT_PHASE_MULTI_SEQ,     DT_PHASE_REL_SIDE_NEXT, DT_PHASE_RAW_BLOCK,  DT_PHASE_GEOM_RET,
+        TARGET_DIAG_PHASE_NONE, DT_PHASE_FULL_FORMAT,   DT_PHASE_USR_STREAM,    DT_PHASE_DRIVE_ISO,
+        DT_PHASE_CONCAT_PEER,   DT_PHASE_MULTI_SEQ,     DT_PHASE_REL_SIDE_NEXT, DT_PHASE_RAW_BLOCK,
+        DT_PHASE_GEOM_RET,      DT_PHASE_PEER_DESTRUCT, DT_PHASE_KERNAL_IO,
     };
-    static const uint8_t preceding_slots[] = {TARGET_DIAG_SLOT_NONE, 7, 7, 7, 7, 7, 4, 7, 4};
-    mock_ram[TARGET_DIAG_ADDR(TARGET_DIAG_OFF_PHASE)] = preceding_phases[boundary_suite_index];
-    mock_ram[TARGET_DIAG_ADDR(TARGET_DIAG_OFF_SLOT)] = preceding_slots[boundary_suite_index];
+    static const uint8_t preceding_slots[] = {TARGET_DIAG_SLOT_NONE, 7, 7, 7, 7, 7, 4, 7, 4, 4, 4};
+    publish_target(1u, completed, TARGET_DIAG_STATE_RUNNING,
+                   preceding_phases[boundary_suite_index], preceding_slots[boundary_suite_index]);
     diag_suite_t boundary_suite = diag_plan_drive.suites[boundary_suite_index];
     boundary_suite.case_count = 1;
     const diag_plan_t boundary_plan = {
@@ -1660,52 +1846,42 @@ START_TEST(test_drive_suite_boundaries) {
     mock_spi_read_set_observer(advance_suite_boundary);
     ck_assert(diag_run_iteration(&session));
     mock_spi_read_set_observer(NULL);
-    ck_assert_uint_eq(boundary_reads, 4u);
+    ck_assert_uint_eq(boundary_reads, 2u);
 }
 END_TEST
 
 /** Simulate a 60-second duplicate step completing well past 30s, then stalling past 240s. */
 static void advance_slow_d82_duplicate(uint32_t addr) {
-    if (addr != TARGET_DIAG_MAILBOX_ADDR) {
+    if (addr != address(TARGET_DIAG_OFF_PUBLISHED)) {
         return;
     }
     ++slow_duplicate_reads;
+    ck_assert_uint_le(slow_duplicate_reads, TEST_DRIVE_POLL_LIMIT);
 
-    // Advance 20s per 2-burst mailbox poll, completing the first duplicate case at 60s.
-    if ((slow_duplicate_reads % 2u) == 0u) {
-        mock_clock_advance(UINT64_C(20000000));
-        if (slow_duplicate_reads == 6u) {
-            const uint16_t dup_first = (uint16_t)(DT_TOTAL_CASES - DT_SUITE_DUPLICATE_COUNT + 1u);
-            diag_drive_case_t dup0_desc;
-            diag_drive_resolve_case(8, 0, &dup0_desc);
-            mock_ram[TARGET_DIAG_ADDR(TARGET_DIAG_OFF_PHASE)] = dup0_desc.phase;
-            mock_ram[TARGET_DIAG_ADDR(TARGET_DIAG_OFF_SLOT)] = dup0_desc.slot;
-            mock_ram[TARGET_DIAG_ADDR(TARGET_DIAG_OFF_COMPLETED_LO)] = (uint8_t)(dup_first & 0xffu);
-            mock_ram[TARGET_DIAG_ADDR(TARGET_DIAG_OFF_COMPLETED_HI)] = (uint8_t)(dup_first >> 8);
-        }
+    // Advance 20s per publication sample, completing the first duplicate case at 60s.
+    mock_clock_advance(UINT64_C(20000000));
+    if (slow_duplicate_reads == 3u) {
+        const uint16_t dup_first = (uint16_t)(DT_TOTAL_CASES - DT_SUITE_DUPLICATE_COUNT + 1u);
+        diag_drive_case_t dup0_desc;
+        diag_drive_resolve_case(10, 0, &dup0_desc);
+        publish_target(1u, dup_first, TARGET_DIAG_STATE_RUNNING, dup0_desc.phase, dup0_desc.slot);
     }
 }
 
 /** Long-running 8250 D82 duplicate cases (>30s) succeed within the 240s backstop, while >240s stalls fail. */
 START_TEST(test_drive_d82_duplicate_timeout_budget) {
-    // Seed the mailbox at the end of suite 7 so suite 8 begins waiting on the first duplicate step.
+    // Seed the mailbox at the end of suite 9 so suite 10 begins waiting on the first duplicate step.
     const uint16_t dup_base = (uint16_t)(DT_TOTAL_CASES - DT_SUITE_DUPLICATE_COUNT);
     diag_drive_case_t prev_desc;
-    diag_drive_resolve_case(7, DT_SUITE_MAINT_COUNT - 1u, &prev_desc);
-    diag_target_begin_cycle(1u);
+    diag_drive_resolve_case(9, DT_SUITE_REL_KERNAL_COUNT - 1u, &prev_desc);
     slow_duplicate_reads = 0;
-    mock_ram[TARGET_DIAG_ADDR(TARGET_DIAG_OFF_MAGIC0)] = TARGET_DIAG_MAGIC_0;
-    mock_ram[TARGET_DIAG_ADDR(TARGET_DIAG_OFF_MAGIC1)] = TARGET_DIAG_MAGIC_1;
-    mock_ram[TARGET_DIAG_ADDR(TARGET_DIAG_OFF_STATE)] = TARGET_DIAG_STATE_RUNNING;
-    mock_ram[TARGET_DIAG_ADDR(TARGET_DIAG_OFF_COMPLETED_LO)] = (uint8_t)(dup_base & 0xffu);
-    mock_ram[TARGET_DIAG_ADDR(TARGET_DIAG_OFF_COMPLETED_HI)] = (uint8_t)(dup_base >> 8);
-    mock_ram[TARGET_DIAG_ADDR(TARGET_DIAG_OFF_PHASE)] = prev_desc.phase;
-    mock_ram[TARGET_DIAG_ADDR(TARGET_DIAG_OFF_SLOT)] = prev_desc.slot;
-    mock_ram[TARGET_DIAG_ADDR(TARGET_DIAG_OFF_SEQ)] = 0u;
+    memset(mock_ram + diag_target_mailbox_address(), 0, TARGET_DIAG_MAILBOX_SIZE);
+    diag_target_begin_cycle(1u);
+    publish_target(1u, dup_base, TARGET_DIAG_STATE_RUNNING, prev_desc.phase, prev_desc.slot);
 
     // Confirm case 0 passes after 60s and case 1 ("Duplicate Disk") times out only after 240s.
     mock_spi_read_set_observer(advance_slow_d82_duplicate);
-    const diag_suite_t* const dup_suite = &diag_plan_drive.suites[8];
+    const diag_suite_t* const dup_suite = &diag_plan_drive.suites[10];
     const diag_plan_t dup_only_plan = {
         .name = "drive",
         .description = diag_plan_drive.description,
@@ -1717,33 +1893,31 @@ START_TEST(test_drive_d82_duplicate_timeout_budget) {
     ck_assert(!diag_run_iteration(&session));
     mock_spi_read_set_observer(NULL);
     ck_assert_uint_ge(time_us_64() - started, DRIVE_TEST_MIN_TIMEOUT_ELAPSED_US);
-    ck_assert_uint_gt(slow_duplicate_reads, 6u);
+    ck_assert_uint_gt(slow_duplicate_reads, 3u);
     ck_assert_ptr_nonnull(strstr(session.failure_summary, "Duplicate Disk"));
     ck_assert_ptr_nonnull(strstr(session.failure_detail, "target timeout waiting for case"));
 }
 END_TEST
 
-/** Verify the failure screen and cleanup hook run before the terminal fatal boundary. */
+/** Verify a case failure reaches fatal without running cleanup. */
 static void check_terminal_failure(void) {
-    char context[32];
-    snprintf(context, sizeof(context), "Cycle 1 of %u, Suite A", session.max_cycles != 0 ? session.max_cycles : 1u);
     ck_assert_int_eq(system_mode(), system_operation_diagnostic);
-    ck_assert_uint_eq(custom_cleanup_calls, 1);
+    ck_assert(!test_fatal_halt_called());
+    ck_assert_uint_eq(custom_cleanup_calls, 0);
     ck_assert_uint_eq(system_state.video_char_buffer[VIDEO_COLOR_OFFSET],
                       DISPLAY_ATTR(DISPLAY_COLOR_LIGHT_GRAY, DISPLAY_COLOR_BLACK));
-    check_text(74, 19, "FAIL");
-    check_failure(context, "expected $55, got $54");
+    check_text(75, 19, "RUN");
 }
 
-/** Verify cleanup failure is visible on the terminal failure screen. */
+/** Verify cleanup failure reaches fatal after the cleanup hook. */
 static void check_terminal_cleanup_failure(void) {
     ck_assert_int_eq(system_mode(), system_operation_diagnostic);
+    ck_assert(!test_fatal_halt_called());
     ck_assert_uint_eq(custom_cleanup_calls, 1);
     check_text(76, 19, "OK");
-    check_failure("Cleanup", "fixture cleanup failed");
 }
 
-/** The unwrapped loop runs cleanup before reaching the display-independent fatal endpoint. */
+/** The unwrapped loop routes case failures to the shared fatal endpoint. */
 START_TEST(test_terminal_loop_halts) {
     custom_cleanup_calls = 0;
     inject_failure = true;
@@ -1841,15 +2015,8 @@ Suite* diag_suite(void) {
     tcase_add_loop_test(tests, test_bup_boot_routing, 0, 2);
     tcase_add_test(tests, test_cli_usage_preserves_ownership);
     tcase_add_test(tests, test_cli_bup_launch);
-    tcase_add_loop_test(tests, test_cli_cycle_counts, 0, 6);
+    tcase_add_loop_test(tests, test_cli_cycle_counts, 0, 5);
     tcase_add_test(tests, test_finite_loop_and_generated_callbacks);
-    tcase_add_loop_test(tests, test_mailbox_seqlock_retries_until_even_match, 0, 2);
-    tcase_add_loop_test(tests, test_mailbox_retry_exhaustion_preserves_output, 0, 2);
-    tcase_add_test(tests, test_target_poll_rejects_unverified_completion);
-    tcase_add_test(tests, test_drive_catalog_and_target_mailbox);
-    tcase_add_loop_test(tests, test_drive_cross_copy_source_failure, 0, 8);
-    tcase_add_loop_test(tests, test_drive_suite_boundaries, 0, count_of(suite_first_cases));
-    tcase_add_test(tests, test_drive_d82_duplicate_timeout_budget);
     tcase_add_test(tests, test_cli_sd_prompt_cancel);
     tcase_add_test(tests, test_cli_sd_escape_aborts);
     tcase_add_test(tests, test_cli_sd_countdown_abort);
@@ -1861,10 +2028,29 @@ Suite* diag_suite(void) {
     tcase_add_loop_test(tests, test_memory_and_bup_plans_pass, 0, 2);
     tcase_add_loop_test(tests, test_memory_plan_detects_faults, 0, 2);
     tcase_add_loop_test(tests, test_bup_plan_detects_memory_faults, 0, 2);
-    tcase_add_test(tests, test_target_poll_rejects_regressing_progress);
-    tcase_add_loop_test(tests, test_target_poll_retains_progress_between_cases, 0, 2);
-    tcase_add_loop_test(tests, test_target_failure_attribution_and_catalog_validation, 0, 5);
     suite_add_tcase(suite, tests);
+
+    TCase* const mailbox = tcase_create("mailbox");
+    tcase_add_checked_fixture(mailbox, setup, teardown);
+    tcase_add_loop_test(mailbox, test_mailbox_immutable_read_ack_and_cache, 0, 2);
+    tcase_add_test(mailbox, test_target_mailbox_survives_local_display_width);
+    tcase_add_loop_test(mailbox, test_mailbox_empty_or_invalid_preserves_output, 0, 4);
+    tcase_add_test(mailbox, test_mailbox_publication_wrap);
+    tcase_add_test(mailbox, test_target_poll_rejects_unverified_completion);
+    tcase_add_test(mailbox, test_drive_catalog_and_target_mailbox);
+    tcase_add_loop_test(mailbox, test_drive_cross_copy_source_failure, 0, 8);
+    tcase_add_test(mailbox, test_target_poll_rejects_regressing_progress);
+    tcase_add_loop_test(mailbox, test_target_max_cycle_255_validation, 0, 2);
+    tcase_add_test(mailbox, test_target_waits_for_current_command_ack);
+    tcase_add_loop_test(mailbox, test_target_poll_retains_progress_between_cases, 0, 2);
+    tcase_add_loop_test(mailbox, test_target_failure_attribution_and_catalog_validation, 0, 5);
+    suite_add_tcase(suite, mailbox);
+
+    TCase* const scripted = tcase_create("mailbox-scripted");
+    tcase_add_checked_fixture(scripted, setup, teardown);
+    tcase_add_loop_test(scripted, test_drive_suite_boundaries, 0, count_of(suite_first_cases));
+    tcase_add_test(scripted, test_drive_d82_duplicate_timeout_budget);
+    suite_add_tcase(suite, scripted);
     return suite;
 }
 
@@ -1880,5 +2066,9 @@ Suite* diag_fatal_suite(void) {
     tcase_add_test_raise_signal(tests, test_cli_sd_prepare_failure, SIGABRT);
     tcase_add_loop_test_raise_signal(tests, test_invalid_plan_structure, SIGABRT, 0, 3);
     suite_add_tcase(suite, tests);
+    TCase* const contracts = tcase_create("mailbox-contract");
+    tcase_add_checked_fixture(contracts, setup, teardown);
+    tcase_add_test_raise_signal(contracts, test_target_rejects_pending_cycle_command, SIGABRT);
+    suite_add_tcase(suite, contracts);
     return suite;
 }

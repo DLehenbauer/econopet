@@ -107,8 +107,9 @@ bool diskimage_sector_offset(diskimage_type_t type, unsigned int track, unsigned
     if (offset == NULL || !diskimage_track_sectors(type, track, &sectors) || sector >= sectors) {
         return false;
     }
-    // Raw images concatenate complete tracks in order, then sectors in order.
-    // Keep the original D82 track so side two follows all 77 side-one tracks.
+    // Raw images concatenate complete tracks in order, then sectors in order
+    // (track 78 starts side two of a D82 at byte 533248). Keep the original
+    // D82 track so side two follows all 77 side-one tracks.
     uint32_t preceding = sector;
     for (unsigned int current = 1; current < track; ++current) {
         if (!diskimage_track_sectors(type, current, &sectors)) {

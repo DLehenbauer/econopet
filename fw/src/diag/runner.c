@@ -37,14 +37,16 @@ void diag_run_plan(const diag_plan_t* plan, uint8_t max_cycles) {
     vet(system_mode() == system_operation_diagnostic,
         "diagnostic preparation left diagnostic mode");
 
+    if (!prepared) {
+        errno = 0;
+        fatal("DIAG FAIL [%s] preparation: %s", plan->name,
+              prepare_error[0] != '\0' ? prepare_error : "diagnostic preparation failed");
+    }
+
     // Initialize the diagnostic session with the requested cycle budget and enter the loop.
     diag_session_init(&session, plan, max_cycles);
-    if (!prepared) {
-        diag_report_prepare_failure(&session, prepare_error);
-    } else {
-        printf("DIAG: starting plan '%s' (%zu suite(s), %u cycle(s))\r\n", plan->name, plan->suite_count,
-               (unsigned)max_cycles);
-        fflush(stdout);
-    }
+    printf("DIAG: starting plan '%s' (%zu suite(s), %u cycle(s))\r\n", plan->name, plan->suite_count,
+           (unsigned)max_cycles);
+    fflush(stdout);
     diag_loop(&session);
 }

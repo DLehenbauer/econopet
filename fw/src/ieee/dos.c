@@ -46,12 +46,16 @@
 // ROM correspondence uses mist64/cbmsrc at commit
 // 01bd60f162ef92212ef0cb67546ae8f42be34168. The 4040 target is DOS 2.0
 // revision 2 (901468-14/-15/-16), with the approved source overlays recorded
-// in docs/dev/drive-emulation.md, not the unmodified older source. The
-// 8050/8250 target is shared DOS 2.7 (901887-01/901888-01), with single- or
-// double-sided behavior selected by the media model. Each function's first
-// implementation comment links its relevant pinned ROM source units.
-// Byte-reader helpers come from tst2 in both builds, not the duplicate
-// listing after the archived 4040 opchnl unit's first .END.
+// in tools/drive-roms/drive-emulation-roms.json rather than the unmodified
+// revision-1 source (notably tst2's 59-byte receive limit, tst3:GETBUF's
+// previous-job wait, block:BW20's LINDX reload before RNGET2, opchnl:OW20's
+// MAPOUT call before OROW, and record:POSBUF/P80's DBLBUF swap before STRDBL).
+// The 8050/8250 target is shared full-size MPI DOS 2.7 (901887-01/901888-01),
+// with single- or double-sided behavior selected by the media model (excluding
+// earlier DOS 2.5 and 8250LP ROMs). Each function's first implementation
+// comment links its relevant pinned ROM source units. Byte-reader helpers come
+// from tst2 in both builds, not the duplicate listing after the archived 4040
+// opchnl unit's first .END.
 //
 // This is not complete ROM compatibility. Native REL and REL-dependent commands
 // are implemented, but full controller-error translation and physical timing
@@ -126,7 +130,15 @@ _Static_assert(DOS_FILE_CHANNEL_COUNT + 2 == DOS_CHANNEL_COUNT, "command and err
 #define DOS_DIRECTORY_PREFILL_FLAG 0x80u
 #define DOS_DIRECTORY_PREFILL_COUNT_MASK 0x0fu
 #define DOS_DIRECTORY_NAME_SIZE 27u
-#define DOS_DIRECTORY_PATTERN_SIZE (DISKIMAGE_FILENAME_SIZE + 1u)
+#define DOS_DIRECTORY_PATTERN_DRIVE_OFFSET DISKIMAGE_FILENAME_SIZE
+#define DOS_DIRECTORY_PATTERN_LENGTH_OFFSET (DISKIMAGE_FILENAME_SIZE + 1u)
+#define DOS_DIRECTORY_PATTERN_FLAGS_OFFSET (DISKIMAGE_FILENAME_SIZE + 2u)
+#define DOS_DIRECTORY_PATTERN_SIZE (DISKIMAGE_FILENAME_SIZE + 3u)
+#define DOS_DIRECTORY_PATTERN_OMITTED 0x01u
+#define DOS_DIRECTORY_PATTERN_WILDCARD 0x02u
+#define DOS_DIRECTORY_MATCHED_OFFSET (DOS_FILENAME_COUNT * DOS_DIRECTORY_PATTERN_SIZE)
+#define DOS_DIRECTORY_SCANS_OFFSET (DOS_DIRECTORY_MATCHED_OFFSET + 1u)
+#define DOS_DIRECTORY_WILDCARDS_OFFSET (DOS_DIRECTORY_MATCHED_OFFSET + 2u)
 #define DOS_HEADER_NAME_4040 144u
 #define DOS_HEADER_NAME_8050 6u
 #define DOS_USER_SELECTOR_MASK 0x0fu
@@ -170,6 +182,7 @@ typedef enum {
     DOS_COPY_ALL_NEXT,
     DOS_COPY_REL_CREATE,
     DOS_COPY_REL_FIRST,
+    DOS_COPY_REL_FIRST_PEEK,
     DOS_COPY_REL_GET,
     DOS_COPY_REL_PEEK,
     DOS_COPY_REL_PUT,
@@ -199,12 +212,12 @@ typedef enum {
 
 typedef enum {
     DOS_FORMAT_INITIALIZE,
-    DOS_FORMAT_HEADER,
     DOS_FORMAT_START,
     DOS_FORMAT_ERASE,
     DOS_FORMAT_MAP,
     DOS_FORMAT_DIRECTORY,
     DOS_FORMAT_DISK_HEADER,
+    DOS_FORMAT_NEW_CHAIN,
     DOS_FORMAT_RESERVE,
     DOS_FORMAT_RELOAD,
     DOS_FORMAT_COPY_READ,
@@ -266,10 +279,22 @@ static bool free_blocks(dos_unit_t* unit, dos_media_bank_t* media, dos_media_ref
 static bool valid_bitmap(dos_unit_t* unit, dos_media_bank_t* media, dos_media_ref_t reference, uint8_t track,
                          const uint8_t* entry);
 
+// Force native 4040 direct CLOSE to validate and write even an unchanged BAM.
+static bool prepare_mapout_4040(dos_unit_t* unit, dos_media_bank_t* media, const dos_channel_t* channel);
+
+// Release one logical channel and its owned buffers without executing CLOSE.
+static void free_channel(dos_unit_t* unit, uint8_t channel);
+
+// Complete ordinary or direct CLOSE persistence without releasing channel ownership on failure.
+static bool finish_channel(dos_unit_t* unit, dos_media_bank_t* media, dos_channel_t* channel);
+
+// Advance one cooperative CLSREL persistence step on channel index.
+static void rel_close_work(dos_unit_t* unit, dos_media_bank_t* media, uint8_t index);
+
 // Select the cached native BAM part containing a requested track.
 static uint8_t* bam_entry(dos_unit_t* unit, dos_media_bank_t* media, dos_media_ref_t reference, uint8_t track);
 
-// Select expanded ROM status text for the codes implemented by this slice.
+// Select expanded ROM status text for supported DOS status codes.
 static const char* status_text(const dos_status_code_t code, const dos_model_t model) {
     // ROM sources:
     // https://github.com/mist64/cbmsrc/blob/01bd60f162ef92212ef0cb67546ae8f42be34168/DOS_4040/erproc
@@ -303,7 +328,7 @@ static const char* status_text(const dos_status_code_t code, const dos_model_t m
     case DOS_STATUS_RECORD_OVERFLOW:
         return "OVERFLOW IN RECORD";
     case DOS_STATUS_FILE_TOO_LARGE:
-        return "FILE TOO LARGE";
+        return " FILE TOO LARGE";
     case DOS_STATUS_FILE_OPEN:
         return " WRITE FILE OPEN";
     case DOS_STATUS_NOT_FOUND:
@@ -327,7 +352,7 @@ static const char* status_text(const dos_status_code_t code, const dos_model_t m
     case DOS_STATUS_POWER_ON:
         return model == DOS_MODEL_4040 ? "CBM DOS V2" : "CBM DOS V2.7";
     // Code 74 exists in DOS 2.7 ERRTAB, not the pinned 4040 table. Using
-    // it for an absent 4040 image is M2 policy, not native-ROM behavior.
+    // it for an absent 4040 image is host policy, not native-ROM behavior.
     case DOS_STATUS_NOT_READY:
         return "DRIVE NOT READY";
     }
@@ -351,11 +376,10 @@ void dos_status(dos_unit_t* const unit, const dos_model_t model, const dos_statu
     // BCDDEC/HEXDEC convert numbers. DOS 2.7 appends DRVNUM masked to one bit,
     // whereas 4040 ends after the sector. tst4:GETERC supplies CR and EOI.
     // Here snprintf combines formatting and that eventual CR in one record,
-    // preserving the model-specific drive field and using expanded status_text.
-    // This handles M2's bounded fields, not all out-of-range conversion quirks.
+    // preserving the model-specific drive field and 4040's two-digit BCD wrap.
     const int length = model == DOS_MODEL_4040
                            ? snprintf(unit->status, sizeof(unit->status), "%02u,%s,%02u,%02u\r", code,
-                                      status_text(code, model), track, sector)
+                                      status_text(code, model), track % 100u, sector % 100u)
                            : snprintf(unit->status, sizeof(unit->status), "%02u,%s,%02u,%02u,%u\r", code,
                                       status_text(code, model), track, sector, unit->selected_drive);
     // Detect internal overflow rather than publishing a truncated status.
@@ -388,6 +412,27 @@ static void command_end(dos_unit_t* const unit, const dos_model_t model) {
     // Replace the retained response with model-specific OK and zero
     // track/sector, restarting its unread cursor without consuming bus data.
     dos_status(unit, model, DOS_STATUS_OK, 0, 0);
+}
+
+// Retire a failed command without changing its last-successful drive.
+static void command_error(dos_unit_t* const unit, const dos_model_t model, const uint8_t secondary,
+                          const dos_status_code_t code) {
+    // ROM sources:
+    // https://github.com/mist64/cbmsrc/blob/01bd60f162ef92212ef0cb67546ae8f42be34168/DOS_4040/erproc
+    // https://github.com/mist64/cbmsrc/blob/01bd60f162ef92212ef0cb67546ae8f42be34168/DOS_8250/erproc
+    //
+    // DOS 2.7 CMDER3 -> TLERR frees this SA's ordinary non-REL owner even
+    // with no active bus role. DIRTYP exempts direct pages, and 4040's
+    // idle-role path retains all owners.
+    dos_status(unit, model, code, 0, 0);
+    memset(unit->input.bytes, 0, DOS_COMMAND_LIMIT);
+    if ((model == DOS_MODEL_8050 || model == DOS_MODEL_8250) && secondary != IEEE_COMMAND_CHANNEL) {
+        const uint8_t channel = dos_find_channel(unit, secondary);
+        if (channel != DOS_UNUSED && unit->channels[channel].access != DOS_ACCESS_DIRECT &&
+            unit->channels[channel].file_type != DISKIMAGE_FTYPE_REL) {
+            free_channel(unit, channel);
+        }
+    }
 }
 
 // Reset this unit's DOS resources and expose its power-on status.
@@ -430,15 +475,17 @@ void dos_input_address(dos_unit_t* const unit, dos_media_bank_t* const media, co
     // Primary roles and the required pause/GET fence stay in ieee_drive.c.
     dos_input_t* const input = &unit->input;
     input->secondary = command;
+    input->collecting = false;
+    input->complete = false;
     if (IEEE_CMD_CLASS(command) == IEEE_CMD_CLOSE_BASE) {
         vet(listening, "native OPEN/CLOSE requires a routed listener");
         if (IEEE_CMD_IS_OPEN(command)) {
             // A new OPEN replaces the collection record, not its DOS channel.
             // Resource allocation remains deferred until EOI and dispatch.
             input->collecting = true;
-            input->complete = false;
             input->length = 0;
         } else {
+            input->length = 0;
             dos_close(unit, media, model, IEEE_CMD_CHANNEL(command));
         }
     } else {
@@ -485,7 +532,7 @@ bool dos_input_ready(const dos_unit_t* const unit) {
     return unit->input.complete;
 }
 
-// Execute the supported request slice and retire its receive record.
+// Execute a completed OPEN or command request and retire its receive record.
 void dos_input_dispatch(dos_unit_t* const unit, dos_media_bank_t* const media, const unsigned int index) {
     // ROM sources:
     // https://github.com/mist64/cbmsrc/blob/01bd60f162ef92212ef0cb67546ae8f42be34168/DOS_4040/tst2
@@ -508,9 +555,9 @@ void dos_input_dispatch(dos_unit_t* const unit, dos_media_bank_t* const media, c
         clear = command_start(unit, media, index);
     }
     // U0 returns without CLRCB. Preserve that bounded stale-selector behavior,
-    // while ordinary completions/errors clear the native command storage.
+    // while ordinary completions/errors clear the 58-byte CLRCB command storage.
     if (clear) {
-        memset(input->bytes, 0, sizeof(input->bytes));
+        memset(input->bytes, 0, DOS_COMMAND_LIMIT);
     }
     input->complete = false;
     input->collecting = false;
@@ -552,6 +599,19 @@ static bool rel_close_pending(const dos_channel_t* const channel) {
     // No direct ROM entry: CLSREL's blocking operations become retained
     // close phases, including an additional host flush before release.
     return channel->closing >= DOS_CLOSE_REL_SCRUB && channel->closing <= DOS_CLOSE_REL_FLUSH;
+}
+
+// Retire a clean ADDR1 status-52 preflight rejection before subsequent RECORD/CLOSE/OPEN.
+static void clear_rel_preflight(dos_channel_t* const channel) {
+    // Capacity rejection in DOS_GROW_REL_START allocates no blocks and mutates
+    // no pages, so later positioning, CLOSE, or re-OPEN may resume the ready cursor.
+    if (channel->failed && channel->closing == DOS_GROW_REL_START &&
+        channel->rel.record.lookup.media_result == DOS_MEDIA_OK) {
+        channel->failed = false;
+        channel->closing = DOS_CLOSE_DATA;
+        channel->rel.input_phase = DOS_REL_INPUT_IDLE;
+        channel->rel.record.result = DOS_REL_RECORD_READY;
+    }
 }
 
 // Creation owns its allocations even when a failed job is not runnable.
@@ -658,6 +718,7 @@ static void free_channel(dos_unit_t* const unit, const uint8_t channel) {
     // ROM tst3:FRECHN invalidates LINTAB, RELBUF returns BUF0/BUF1 (and SS for
     // REL files) through FREBUF, and RELINX frees LINDX.
     dos_channel_t* const state = &unit->channels[channel];
+    vet(channel < DOS_CHANNEL_COUNT && state->allocated, "free_channel requires an allocated channel");
 
     if (unit->directory_work.phase != DOS_DIRECTORY_WORK_IDLE && unit->directory_work.channel == channel) {
         unit->directory_work = (dos_directory_work_t){0};
@@ -737,6 +798,74 @@ static uint8_t close_channel(const dos_unit_t* const unit, const uint8_t seconda
     return DOS_UNUSED;
 }
 
+// Advance ordered CLOSE/CLSALL across remaining channels until completion, yield, or failure.
+static bool close_step(dos_unit_t* const unit, dos_media_bank_t* const media, const dos_model_t model,
+                       const uint8_t secondary) {
+    uint8_t channel;
+    while ((channel = close_channel(unit, secondary)) != DOS_UNUSED) {
+        dos_channel_t* const state = &unit->channels[channel];
+        if (state->file_type == DISKIMAGE_FTYPE_REL) {
+            if (unit->command == DOS_COMMAND_CLOSE && unit->close.channel == channel) {
+                if (state->failed) {
+                    unit->command = DOS_COMMAND_IDLE;
+                    return false;
+                }
+                rel_close_work(unit, media, channel);
+                return false;
+            }
+            if (!finish_public_rel_open(unit, media, channel)) {
+                unit->command = DOS_COMMAND_IDLE;
+                return false;
+            }
+            clear_rel_preflight(state);
+            if (state->rel.input_phase != DOS_REL_INPUT_IDLE ||
+                (rel_owned_job_pending(state) && !(rel_close_pending(state) && state->failed))) {
+                unit->command = DOS_COMMAND_IDLE;
+                return false;
+            }
+            // Explicit CLOSE 0 is FRECHN, not CLSCHN. CLSALL still uses
+            // CLSCHN for its final secondary zero.
+            if (secondary != IEEE_LOAD_CHANNEL && state->rel.record.result != DOS_REL_RECORD_IDLE) {
+                if (!(state->failed ? dos_rel_channel_retry_close(unit, channel)
+                                    : dos_rel_channel_close(unit, channel))) {
+                    unit->command = DOS_COMMAND_IDLE;
+                    return false;
+                }
+                const bool continuing = unit->command == DOS_COMMAND_CLOSE;
+                unit->close.secondary = secondary;
+                unit->close.model = model;
+                unit->close.channel = channel;
+                unit->command = DOS_COMMAND_CLOSE;
+                if (continuing) {
+                    rel_close_work(unit, media, channel);
+                }
+                return false;
+            }
+        } else {
+            // Explicit CLOSE 0 enters FRECHN directly, unlike a CLSALL visit.
+            if (secondary != IEEE_LOAD_CHANNEL && state->access == DOS_ACCESS_DIRECT && model == DOS_MODEL_4040 &&
+                state->closing == DOS_CLOSE_DATA && !prepare_mapout_4040(unit, media, state)) {
+                unit->command = DOS_COMMAND_IDLE;
+                return false;
+            }
+            if (secondary != IEEE_LOAD_CHANNEL && state->access != DOS_ACCESS_READ &&
+                !finish_channel(unit, media, state)) {
+                unit->command = DOS_COMMAND_IDLE;
+                return false;
+            }
+        }
+        free_channel(unit, channel);
+    }
+
+    // CLOSE 0/1 bypass ENDCMD, so a SAVE warning survives its CLOSE.
+    if (secondary > IEEE_SAVE_CHANNEL) {
+        command_end(unit, model);
+        memset(unit->input.bytes, 0, DOS_COMMAND_LIMIT);
+    }
+    unit->command = DOS_COMMAND_IDLE;
+    return true;
+}
+
 // Close one secondary or continue CLSALL in native descending-SA order.
 bool dos_close(dos_unit_t* const unit, dos_media_bank_t* const media, const dos_model_t model,
                const uint8_t secondary) {
@@ -753,41 +882,7 @@ bool dos_close(dos_unit_t* const unit, dos_media_bank_t* const media, const dos_
     if (unit->command != DOS_COMMAND_IDLE) {
         return false;
     }
-    uint8_t channel;
-    while ((channel = close_channel(unit, secondary)) != DOS_UNUSED) {
-        dos_channel_t* const state = &unit->channels[channel];
-        if (state->file_type == DISKIMAGE_FTYPE_REL) {
-            if (!finish_public_rel_open(unit, media, channel)) {
-                return false;
-            }
-            if (state->rel.input_phase != DOS_REL_INPUT_IDLE ||
-                (rel_owned_job_pending(state) && !(rel_close_pending(state) && state->failed))) {
-                return false;
-            }
-            // Explicit CLOSE 0 is FRECHN, not CLSCHN. CLSALL still uses
-            // CLSCHN for its final secondary zero.
-            if (secondary != IEEE_LOAD_CHANNEL && state->rel.record.result != DOS_REL_RECORD_IDLE) {
-                if (!(state->failed ? dos_rel_channel_retry_close(unit, channel)
-                                    : dos_rel_channel_close(unit, channel))) {
-                    return false;
-                }
-                unit->close.secondary = secondary;
-                unit->close.model = model;
-                unit->command = DOS_COMMAND_CLOSE;
-                return false;
-            }
-        } else if (state->access != DOS_ACCESS_READ && !finish_channel(unit, media, state)) {
-            return false;
-        }
-        free_channel(unit, channel);
-    }
-
-    // CLOSE 0/1 bypass ENDCMD, so a SAVE warning survives its CLOSE.
-    if (secondary > IEEE_SAVE_CHANNEL) {
-        command_end(unit, model);
-        memset(unit->input.bytes, 0, DOS_COMMAND_LIMIT);
-    }
-    return true;
+    return close_step(unit, media, model, secondary);
 }
 
 // Claim the highest-numbered free data buffer from the shared unit pool.
@@ -1242,6 +1337,12 @@ static bool allocate_sector(dos_unit_t* const unit, dos_media_bank_t* const medi
             } else {
                 candidate = directory + distance;
                 if (candidate > tracks) {
+                    if (model != DOS_MODEL_4040) {
+                        // JINTTS/ITS2 reaches MAXTRK through CMDER2, retaining
+                        // the lookup sector instead of CMDERR's zero fields.
+                        dos_status(unit, model, DOS_STATUS_ILLEGAL_SYSTEM_TRACK_SECTOR, (uint8_t)candidate, *sector);
+                        return false;
+                    }
                     continue;
                 }
             }
@@ -1294,29 +1395,27 @@ static bool allocate_sector(dos_unit_t* const unit, dos_media_bank_t* const medi
 }
 
 // COMPAR treats '*' as an immediate suffix match and '?' as one filename byte.
-static bool name_matches(const uint8_t* const pattern, const uint8_t* const name) {
+static bool name_matches(const uint8_t* const pattern, const unsigned int pattern_length, const uint8_t* const name) {
     // ROM sources:
     // https://github.com/mist64/cbmsrc/blob/01bd60f162ef92212ef0cb67546ae8f42be34168/DOS_4040/lookup
     // https://github.com/mist64/cbmsrc/blob/01bd60f162ef92212ef0cb67546ae8f42be34168/DOS_8250/lookup
     //
-    // COMPAR operates on fixed-width PETSCII names without case folding.
-    // '*' accepts the remaining suffix, while '?' cannot extend past $A0.
-    for (unsigned int index = 0; index < DISKIMAGE_FILENAME_SIZE; ++index) {
+    // COMPAR/FNDLMT compare exact PETSCII bytes up to LIMIT (<= 16), then CP34
+    // requires the next directory byte to be $A0 when LIMIT < 16.
+    vet(pattern_length <= DISKIMAGE_FILENAME_SIZE, "invalid DOS pattern length");
+    for (unsigned int index = 0; index < pattern_length; ++index) {
         if (pattern[index] == '*') {
             return true;
+        }
+        if (pattern[index] == name[index]) {
+            continue;
         }
         if (pattern[index] == '?' && name[index] != DISKIMAGE_FILENAME_PADDING) {
             continue;
         }
-        if (pattern[index] != name[index]) {
-            return false;
-        }
-        // Equal padding terminates an exact match before the 16-byte limit.
-        if (name[index] == DISKIMAGE_FILENAME_PADDING) {
-            return true;
-        }
+        return false;
     }
-    return true;
+    return pattern_length == DISKIMAGE_FILENAME_SIZE || name[pattern_length] == DISKIMAGE_FILENAME_PADDING;
 }
 
 // NUMFRE totals native data-track counts, excluding the directory track only.
@@ -1391,6 +1490,30 @@ static uint8_t initialize_drive(const uint8_t* const bytes, const unsigned int l
     return first == '0' || first == '1' ? first - '0' : last == '0' || last == '1' ? last - '0' : last_drive;
 }
 
+// Advance past SETDRV's '<x>:' (SD40) or ':' prefix, updating drive on '0:'/'1:'
+// and returning true when an explicit colon prefix cleared default-drive bit 7.
+static bool set_drive(const uint8_t* const bytes, const unsigned int length, unsigned int* const start,
+                      uint8_t* const drive) {
+    // ROM sources:
+    // https://github.com/mist64/cbmsrc/blob/01bd60f162ef92212ef0cb67546ae8f42be34168/DOS_4040/setdrv
+    // https://github.com/mist64/cbmsrc/blob/01bd60f162ef92212ef0cb67546ae8f42be34168/DOS_8250/setdrv
+    //
+    // SETDRV tests CMDBUF+1,X (SD40) before CMDBUF,X, so '::FILE' consumes both
+    // colons and retains the inherited drive without setting bit 7.
+    if (*start + 1u < length && bytes[*start + 1u] == ':') {
+        if (bytes[*start] == '0' || bytes[*start] == '1') {
+            *drive = bytes[*start] - '0';
+        }
+        *start += 2u;
+        return true;
+    }
+    if (*start < length && bytes[*start] == ':') {
+        ++*start;
+        return true;
+    }
+    return false;
+}
+
 // Copy a command name into a sixteen-byte, $A0-padded field and return its length.
 // The caller must provide readable retained storage at start, even at logical EOF.
 static unsigned int command_name(const uint8_t* const bytes, const unsigned int length, unsigned int start,
@@ -1402,6 +1525,7 @@ static unsigned int command_name(const uint8_t* const bytes, const unsigned int 
     // FNDLMT/FL05 scan until comma, equals, sixteen bytes, or CMDSIZ.
     // TRNAME/TRCMBF copy the bounded name and pad its remaining field with $A0.
     // C combines scanning/copying and initializes padding before the scan.
+    vet(start < DOS_COMMAND_RECEIVE_CAPACITY, "command_name start exceeds retained command storage");
     memset(name, DISKIMAGE_FILENAME_PADDING, DISKIMAGE_FILENAME_SIZE);
     unsigned int used = 0;
 
@@ -1467,20 +1591,13 @@ static void rename_start(dos_unit_t* const unit, dos_media_bank_t* const media, 
             return;
         }
     }
-    // ALLDRS inherits LSTDRV for the target. SETDRV consumes ':' or a
-    // one-byte selector plus ':', retaining that drive for invalid selectors.
+    // ALLDRS inherits LSTDRV for the target. SETDRV consumes a two-byte
+    // selector plus ':' (SD40) or a single ':', retaining inherited drive.
     const uint8_t selector = bytes[colon - 1u];
     const uint8_t target = selector == '0' || selector == '1' ? selector - '0' : unit->last_drive;
     uint8_t source = target;
     unsigned int start = equals + 1u;
-    if (start < length && bytes[start] == ':') {
-        ++start;
-    } else if (start + 1u < length && bytes[start + 1u] == ':') {
-        if (bytes[start] == '0' || bytes[start] == '1') {
-            source = bytes[start] - '0';
-        }
-        start += 2u;
-    }
+    (void)set_drive(bytes, length, &start, &source);
     // RENAME binds the source disk, with differing prefixes widening target
     // collision checks rather than moving the file to the destination disk.
     dos_rename_work_t work = {
@@ -1492,8 +1609,9 @@ static void rename_start(dos_unit_t* const unit, dos_media_bank_t* const media, 
     };
     // Retain the zero-length target marker so rename_work can reproduce
     // TRNAME's native empty-target spill instead of sanitizing the request.
-    work.empty_target = command_name(bytes, length, colon + 1u, work.names[DOS_RENAME_TARGET]) == 0;
-    command_name(bytes, length, start, work.names[DOS_RENAME_SOURCE]);
+    work.lengths[DOS_RENAME_TARGET] = (uint8_t)command_name(bytes, length, colon + 1u, work.names[DOS_RENAME_TARGET]);
+    work.empty_target = work.lengths[DOS_RENAME_TARGET] == 0;
+    work.lengths[DOS_RENAME_SOURCE] = (uint8_t)command_name(bytes, length, start, work.names[DOS_RENAME_SOURCE]);
     unit->selected_drive = source;
     if (dos_media_reference(media, index, source, &work.media[source]) != DOS_MEDIA_OK) {
         dos_status(unit, model, DOS_STATUS_NOT_READY, 0, 0);
@@ -1606,18 +1724,9 @@ static void scratch_start(dos_unit_t* const unit, dos_media_bank_t* const media,
     for (unsigned int pattern = 0; pattern < work.names; ++pattern) {
         unsigned int start = work.starts[pattern];
         bool omitted = false;
-        if (pattern != 0) {
-            if (bytes[start] == ':') {
-                ++start;
-            } else if (start + 1u < length && bytes[start + 1u] == ':') {
-                if (bytes[start] == '0' || bytes[start] == '1') {
-                    drive = bytes[start] - '0';
-                }
-                start += 2u;
-            } else {
-                omitted = true;
-                work.defaults |= 1u << pattern;
-            }
+        if (pattern != 0 && !set_drive(bytes, length, &start, &drive)) {
+            omitted = true;
+            work.defaults |= 1u << pattern;
         }
         work.starts[pattern] = start;
         work.drives[pattern] = drive;
@@ -1784,6 +1893,7 @@ static void copy_start(dos_unit_t* const unit, dos_media_bank_t* const media, co
         work.files[1].drive = work.drive;
         memset(work.files[DOS_COPY_PATTERN_INDEX].name, DISKIMAGE_FILENAME_PADDING, DISKIMAGE_FILENAME_SIZE);
         work.files[DOS_COPY_PATTERN_INDEX].name[0] = '*';
+        work.files[DOS_COPY_PATTERN_INDEX].length = 1;
         copy_queue(unit, media, index, &work);
         return;
     }
@@ -1839,25 +1949,15 @@ static void copy_start(dos_unit_t* const unit, dos_media_bank_t* const media, co
     const uint8_t selector = bytes[colon - 1u];
     uint8_t drive = selector == '0' || selector == '1' ? selector - '0' : unit->last_drive;
     work.files[0].drive = drive;
-    work.empty_target = command_name(bytes, length, colon + 1u, work.files[0].name) == 0;
+    work.files[0].length = (uint8_t)command_name(bytes, length, colon + 1u, work.files[0].name);
+    work.empty_target = work.files[0].length == 0;
     unsigned int mask = 1u << drive;
     unsigned int start = equals + 1u;
     do {
         dos_copy_file_t* const file = &work.files[work.count++];
-        bool omitted = false;
-        // SETDRV consumes ':' or a one-byte selector plus ':'. Invalid
-        // explicit selectors retain the inherited drive, whereas no prefix
-        // sets the native default-drive flag used by LOOKUP's fallback.
-        if (start < length && bytes[start] == ':') {
-            ++start;
-        } else if (start + 1u < length && bytes[start + 1u] == ':') {
-            if (bytes[start] == '0' || bytes[start] == '1') {
-                drive = bytes[start] - '0';
-            }
-            start += 2u;
-        } else {
-            omitted = true;
-        }
+        // SETDRV consumes '<x>:' (SD40) or ':', retaining the inherited drive
+        // on invalid selectors, whereas no prefix sets the default-drive flag.
+        const bool omitted = !set_drive(bytes, length, &start, &drive);
         // Empty or overlapping CPYDTD relocation corrupts native command RAM.
         // Reject these unaccepted cases instead of silently normalizing them.
         if (pattern_copy && (start >= length || length - start > DOS_COPY_PATTERN_TEXT_LIMIT)) {
@@ -1865,9 +1965,9 @@ static void copy_start(dos_unit_t* const unit, dos_media_bank_t* const media, co
             return;
         }
         file->drive = drive | (omitted ? DOS_COPY_DEFAULT_DRIVE : 0);
-        command_name(bytes, length, start, file->name);
+        file->length = (uint8_t)command_name(bytes, length, start, file->name);
         mask |= 1u << (drive + (omitted ? 2u : 0u));
-        while (start < length && bytes[start] != ',' && bytes[start] != '=' && bytes[start] != 0x8d) {
+        while (start < length && bytes[start] != ',' && bytes[start] != 0x8d) {
             ++start;
         }
         if (start == length || bytes[start] != ',') {
@@ -1883,6 +1983,7 @@ static void copy_start(dos_unit_t* const unit, dos_media_bank_t* const media, co
             return;
         }
         memcpy(work.files[DOS_COPY_PATTERN_INDEX].name, work.files[1].name, DISKIMAGE_FILENAME_SIZE);
+        work.files[DOS_COPY_PATTERN_INDEX].length = work.files[1].length;
         work.files[DOS_COPY_PATTERN_INDEX].type = DOS_COPY_PATTERN_FLAG;
         work.files[1].drive &= 1u;
         work.drive = work.files[1].drive;
@@ -2040,9 +2141,10 @@ static void block_start(dos_unit_t* const unit, dos_media_bank_t* const media, c
             return;
         }
         state = &unit->channels[channel];
-        if (state->file_type != DISKIMAGE_FTYPE_REL && state->access != DOS_ACCESS_DIRECT && operation != 'P' &&
-            state->directory != DOS_DIRECTORY_NONE) {
-            // Formatted LOAD listings remain an explicit host-policy exclusion.
+        if (state->file_type == DISKIMAGE_FTYPE_REL ||
+            (state->access != DOS_ACCESS_DIRECT && operation != 'P' && state->directory != DOS_DIRECTORY_NONE)) {
+            // Formatted LOAD listings and open REL channels remain explicit
+            // host-policy exclusions because their cursors are not raw pages.
             dos_status(unit, model, DOS_STATUS_SYNTAX, 0, 0);
             return;
         }
@@ -2182,7 +2284,7 @@ static void format_start(dos_unit_t* const unit, dos_media_bank_t* const media, 
     // https://github.com/mist64/cbmsrc/blob/01bd60f162ef92212ef0cb67546ae8f42be34168/DOS_4040/copysetup
     const dos_model_t model = media->units[index].model;
     const uint8_t* const bytes = unit->input.bytes;
-    dos_format_work_t work = {.duplicate = duplicate, .phase = DOS_FORMAT_INITIALIZE};
+    dos_format_work_t work = {.duplicate = duplicate, .phase = DOS_FORMAT_INITIALIZE, .reader = DOS_UNUSED};
     uint8_t drive = unit->last_drive;
     unsigned int commas;
     if (duplicate) {
@@ -2202,27 +2304,43 @@ static void format_start(dos_unit_t* const unit, dos_media_bank_t* const media, 
             dos_status(unit, model, DOS_STATUS_NO_FILE, 0, 0);
             return;
         }
-        for (unsigned int position = after; position < length; ++position) {
+        for (unsigned int prefix = 0; prefix + 2u < after; ++prefix) {
+            if (bytes[prefix] == '*' || bytes[prefix] == '?') {
+                dos_status(unit, model, DOS_STATUS_SYNTAX, 0, 0);
+                return;
+            }
+        }
+        // TAGCMD backs Y up to ':'-1 before TC35 scans for '=' and wildcards,
+        // stopping at the fourth comma (MXFILS-1).
+        unsigned int parse_commas = 0, first_comma = length;
+        for (unsigned int position = after - 2u; position < length; ++position) {
             if (bytes[position] == '*' || bytes[position] == '?' || bytes[position] == '=') {
                 dos_status(unit, model, DOS_STATUS_SYNTAX, 0, 0);
                 return;
+            }
+            if (bytes[position] == ',') {
+                if (parse_commas == 0) {
+                    first_comma = position;
+                }
+                if (++parse_commas == DOS_FILENAME_COUNT - 1u) {
+                    break;
+                }
             }
         }
         const uint8_t selector = bytes[after - 2u];
         if (selector == '0' || selector == '1') {
             drive = selector - '0';
         }
-        command_name(bytes, length, after, work.name);
-        unsigned int comma = after;
-        while (comma < length && bytes[comma] != ',') {
-            ++comma;
+        work.empty_label = command_name(bytes, length, after, work.name) == 0;
+        if (work.empty_label) {
+            work.name[0] = bytes[after];
         }
-        work.full = comma + 1u < length;
+        work.full = first_comma + 1u < length;
         if (work.full) {
             // TRNAME truncates the name, but FILTBL+1 still addresses the
             // original ID. Its second byte can be retained command storage.
-            work.id[0] = bytes[comma + 1u];
-            work.id[1] = bytes[comma + 2u];
+            work.id[0] = bytes[first_comma + 1u];
+            work.id[1] = bytes[first_comma + 2u];
             work.phase = DOS_FORMAT_START;
         }
     }
@@ -2300,7 +2418,8 @@ static void format_label(dos_unit_t* const unit, const dos_model_t model) {
     const dos_format_work_t* const work = &unit->format;
     uint8_t* const bytes = unit->bam[work->media.slot].buffer.bytes;
     const unsigned int name = model == DOS_MODEL_4040 ? DOS_HEADER_NAME_4040 : DOS_HEADER_NAME_8050;
-    memset(bytes + name, DISKIMAGE_FILENAME_PADDING, DOS_DIRECTORY_NAME_SIZE);
+    // TRCMBF copies the delimiter once when STRSIZ=0, then TRNAME pads 27 $A0 bytes.
+    memset(bytes + name, DISKIMAGE_FILENAME_PADDING, DOS_DIRECTORY_NAME_SIZE + (work->empty_label ? 1u : 0u));
     memcpy(bytes + name, work->name, DISKIMAGE_FILENAME_SIZE);
     memcpy(bytes + name + DOS_DISK_ID_OFFSET, work->id, sizeof(work->id));
     bytes[name + DOS_DISK_VERSION_OFFSET] = '2';
@@ -2332,9 +2451,11 @@ static void format_work(dos_unit_t* const unit, dos_media_bank_t* const media) {
     // https://github.com/mist64/cbmsrc/blob/01bd60f162ef92212ef0cb67546ae8f42be34168/DOS_8250/duplct
     //
     // Raw images expose formatter data bytes, not magnetic headers/gaps.
-    // Both pinned formatter payloads write zero-filled sector data. Their
-    // physical retries, parallel controller jobs and RAM code echo are not
-    // modeled here. Captured identities and one-sector turns bound host work.
+    // Both pinned formatter payloads write zero-filled sector data (the 4040
+    // $064B loop and DOS 2.7 $063B loop with FMTDAT=0 in
+    // tools/drive-roms/drive-emulation-roms.json). Their physical retries,
+    // parallel controller jobs, and RAM code echo are not modeled here.
+    // Captured identities and one-sector turns bound host work.
     dos_format_work_t* const work = &unit->format;
     const dos_media_ref_t reference = work->media;
     const dos_model_t model = media->units[reference.unit].model;
@@ -2351,7 +2472,7 @@ static void format_work(dos_unit_t* const unit, dos_media_bank_t* const media) {
             initialize_work(unit, media);
             return;
         }
-        if (unit->status_code != DOS_STATUS_OK) {
+        if (unit->initialize.failed) {
             if (work->phase == DOS_FORMAT_COPY_FINISH) {
                 unit->buffer_use &= (uint16_t)~((1u << (DOS_DUPLICATE_LAST_BUFFER + 1u)) - 1u);
             }
@@ -2360,6 +2481,7 @@ static void format_work(dos_unit_t* const unit, dos_media_bank_t* const media) {
         }
         if (work->phase == DOS_FORMAT_COPY_FINISH) {
             unit->buffer_use &= (uint16_t)~((1u << (DOS_DUPLICATE_LAST_BUFFER + 1u)) - 1u);
+            unit->selected_drive = reference.slot;
             unit->command = DOS_COMMAND_IDLE;
             command_end(unit, model);
             return;
@@ -2367,17 +2489,20 @@ static void format_work(dos_unit_t* const unit, dos_media_bank_t* const media) {
         const dos_media_ref_t initialized = work->duplicate ? work->source : reference;
         const dos_bam_t* const initialized_bam = &unit->bam[initialized.slot];
         if (initialized_bam->buffer.bytes[DOS_BAM_VERSION_OFFSET] != version) {
+            unit->selected_drive = initialized.slot;
             dos_status(unit, model, DOS_STATUS_POWER_ON, initialized_bam->buffer.track, initialized_bam->buffer.sector);
             unit->command = DOS_COMMAND_IDLE;
             return;
         }
         unit->selected_drive = reference.slot;
-        work->phase = work->duplicate ? DOS_FORMAT_START : DOS_FORMAT_HEADER;
+        work->phase = DOS_FORMAT_START;
         return;
     }
+    unit->selected_drive = work->phase == DOS_FORMAT_COPY_READ ? work->source.slot : reference.slot;
     dos_media_ref_t current;
     if (dos_media_reference(media, reference.unit, reference.slot, &current) != DOS_MEDIA_OK ||
         current.identity != reference.identity) {
+        unit->selected_drive = reference.slot;
         storage_error(unit, media, reference, reference.identity == 0 ? DOS_MEDIA_ABSENT : DOS_MEDIA_STALE, true,
                       work->track, work->sector);
         goto failed;
@@ -2385,30 +2510,22 @@ static void format_work(dos_unit_t* const unit, dos_media_bank_t* const media) {
     if (work->duplicate &&
         (dos_media_reference(media, work->source.unit, work->source.slot, &current) != DOS_MEDIA_OK ||
          current.identity != work->source.identity)) {
+        unit->selected_drive = work->source.slot;
         storage_error(unit, media, work->source, DOS_MEDIA_STALE, false, work->track, work->sector);
         goto failed;
-    }
-    if (work->phase == DOS_FORMAT_HEADER) {
-        if (!storage_error(unit, media, reference,
-                           read_sector(unit, media, reference, directory_track(model), 0, bytes), false,
-                           directory_track(model), 0)) {
-            goto failed;
-        }
-        const unsigned int name = model == DOS_MODEL_4040 ? DOS_HEADER_NAME_4040 : DOS_HEADER_NAME_8050;
-        memcpy(work->id, bytes + name + DOS_DISK_ID_OFFSET, sizeof(work->id));
-        work->phase = DOS_FORMAT_START;
-        return;
     }
     if (work->phase == DOS_FORMAT_START) {
         if (work->full) {
             // DOS 2.7 NEW calls CLRCHN (SA 14..1, on either disk).
-            // DUPLICATE calls CLDCHN for each disk. Neither path CLOSEs writers.
-            for (uint8_t channel = 0; channel < DOS_FILE_CHANNEL_COUNT; ++channel) {
-                const dos_channel_t* const file = &unit->channels[channel];
-                if (file->allocated &&
-                    (work->duplicate ? file->media.slot == reference.slot
-                                     : model != DOS_MODEL_4040 && file->secondary != IEEE_LOAD_CHANNEL)) {
-                    free_channel(unit, channel);
+            // DUPLICATE calls CLDCHN for the destination disk's active LSTJOB pages.
+            if (work->duplicate) {
+                free_drive_channels(unit, reference.slot);
+            } else if (model != DOS_MODEL_4040) {
+                for (uint8_t channel = 0; channel < DOS_FILE_CHANNEL_COUNT; ++channel) {
+                    const dos_channel_t* const file = &unit->channels[channel];
+                    if (file->allocated && file->secondary != IEEE_LOAD_CHANNEL) {
+                        free_channel(unit, channel);
+                    }
                 }
             }
             // Never overwrite live pages with formatter/copy scratch. This is
@@ -2493,19 +2610,13 @@ static void format_work(dos_unit_t* const unit, dos_media_bank_t* const media) {
         }
         return;
     }
-    if (work->phase == DOS_FORMAT_MAP || work->phase == DOS_FORMAT_RESERVE) {
-        format_map(unit, media, work->phase == DOS_FORMAT_RESERVE);
-        const uint8_t track = model == DOS_MODEL_4040 ? DOS_DIRECTORY_TRACK_4040 : DOS_BAM_TRACK_8050;
+    if (work->phase == DOS_FORMAT_MAP) {
+        format_map(unit, media, false);
         const uint8_t sector = work->part * DOS_BAM_PART_INTERLEAVE;
-        if (model == DOS_MODEL_4040) {
-            format_label(unit, model);
-        }
-        if (!write_sector(unit, media, reference, track, sector, bytes)) {
+        if (!write_sector(unit, media, reference, DOS_BAM_TRACK_8050, sector, bytes)) {
             goto failed;
         }
-        if (work->phase == DOS_FORMAT_RESERVE) {
-            work->phase = DOS_FORMAT_RELOAD;
-        } else if (++work->part == parts) {
+        if (++work->part == parts) {
             work->part = 0;
             work->phase = DOS_FORMAT_DIRECTORY;
         }
@@ -2526,37 +2637,158 @@ static void format_work(dos_unit_t* const unit, dos_media_bank_t* const media) {
         if (!write_sector(unit, media, reference, directory_track(model), sector, bytes)) {
             goto failed;
         }
-        work->phase = sector == DOS_DIRECTORY_FIRST_SECTOR && model != DOS_MODEL_4040 ? DOS_FORMAT_DISK_HEADER
-                                                                                      : DOS_FORMAT_RESERVE;
+        if (sector == DOS_DIRECTORY_FIRST_SECTOR && model != DOS_MODEL_4040) {
+            work->phase = DOS_FORMAT_DISK_HEADER;
+        } else if (model == DOS_MODEL_4040) {
+            work->phase = DOS_FORMAT_RESERVE;
+        } else {
+            bam->buffer.resident = false;
+            work->phase = DOS_FORMAT_NEW_CHAIN;
+        }
+        return;
+    }
+    if (work->phase == DOS_FORMAT_NEW_CHAIN) {
+        // DOS 2.7 NEW3/N150 marks (DIRTRK,0) used, opens IRSA at (DIRTRK,0),
+        // and follows links through BAM parts and (DIRTRK,1) marking each used.
+        if (work->reader == DOS_UNUSED) {
+            if (!mark_sector(unit, media, reference, directory_track(model), 0, false)) {
+                goto failed;
+            }
+            work->reader = allocate_channel(unit, reference, DOS_INTERNAL_READ_SECONDARY, 2);
+            if (work->reader == DOS_UNUSED) {
+                dos_status(unit, model, DOS_STATUS_NO_CHANNEL, 0, 0);
+                goto failed;
+            }
+            dos_channel_t* const reader = &unit->channels[work->reader];
+            reader->ready = false;
+            if (!load_buffer(unit, media, reader, directory_track(model), 0)) {
+                dos_status(unit, model, DOS_STATUS_READ_ERROR, directory_track(model), 0);
+                goto failed;
+            }
+            const uint8_t* const first = unit->buffers[reader->buffers[0]].bytes;
+            if (first[0] != 0) {
+                dos_buffer_t* const alternate = &unit->buffers[reader->buffers[1]];
+                alternate->track = first[0];
+                alternate->sector = first[1];
+                alternate->failed =
+                    read_sector(unit, media, reference, first[0], first[1], alternate->bytes) != DOS_MEDIA_OK;
+                alternate->resident = true;
+            }
+            work->visited = 0;
+            return;
+        }
+        dos_channel_t* const reader = &unit->channels[work->reader];
+        const uint8_t* const current_page = unit->buffers[reader->buffers[reader->active]].bytes;
+        const uint8_t next_track = current_page[0], next_sector = current_page[1];
+        if (next_track == 0) {
+            work->phase = DOS_FORMAT_RESERVE;
+            return;
+        }
+        if (++work->visited > image->size / DISKIMAGE_SECTOR_SIZE) {
+            dos_status(unit, model, DOS_STATUS_DIRECTORY_ERROR, next_track, next_sector);
+            goto failed;
+        }
+        unsigned int next_sectors;
+        if (!diskimage_track_sectors(image->type, next_track, &next_sectors) || next_sector >= next_sectors) {
+            dos_status(unit, model, DOS_STATUS_ILLEGAL_TRACK_SECTOR, next_track, next_sector);
+            goto failed;
+        }
+        if (!mark_sector(unit, media, reference, next_track, next_sector, false)) {
+            goto failed;
+        }
+        reader->active ^= 1u;
+        if (!load_buffer(unit, media, reader, next_track, next_sector)) {
+            dos_status(unit, model, DOS_STATUS_READ_ERROR, next_track, next_sector);
+            goto failed;
+        }
+        const uint8_t* const loaded = unit->buffers[reader->buffers[reader->active]].bytes;
+        if (loaded[0] != 0) {
+            dos_buffer_t* const alternate = &unit->buffers[reader->buffers[reader->active ^ 1u]];
+            alternate->track = loaded[0];
+            alternate->sector = loaded[1];
+            alternate->failed =
+                read_sector(unit, media, reference, loaded[0], loaded[1], alternate->bytes) != DOS_MEDIA_OK;
+            alternate->resident = true;
+        }
+        return;
+    }
+    if (work->phase == DOS_FORMAT_RESERVE) {
+        if (model == DOS_MODEL_4040) {
+            // DOS_4040/new writes (18,0) via DRTWRT and finishes at ENDCMD without rereading.
+            format_map(unit, media, true);
+            format_label(unit, model);
+            if (!write_sector(unit, media, reference, DOS_DIRECTORY_TRACK_4040, 0, bytes)) {
+                goto failed;
+            }
+            bam->buffer.track = DOS_DIRECTORY_TRACK_4040;
+            bam->buffer.sector = 0;
+            bam->buffer.resident = true;
+            bam->buffer.failed = false;
+            bam->dirty = false;
+            unsigned int free_total = 0;
+            for (unsigned int current_track = 1; current_track <= tracks; ++current_track) {
+                if (current_track != DOS_DIRECTORY_TRACK_4040) {
+                    free_total += bytes[current_track * 4u];
+                }
+            }
+            unit->free_blocks[reference.slot] = (uint16_t)free_total;
+            unit->free_blocks_valid[reference.slot] = true;
+            unit->selected_drive = reference.slot;
+            unit->command = DOS_COMMAND_IDLE;
+            command_end(unit, model);
+            return;
+        }
+        // DOS 2.7 N160 calls SCRBAM before NF05 walks all BAM parts.
+        if (!flush_bam(unit, media, bam)) {
+            goto failed;
+        }
+        work->track = 1;
+        unit->free_blocks[reference.slot] = 0;
+        unit->free_blocks_valid[reference.slot] = false;
+        work->phase = DOS_FORMAT_RELOAD;
         return;
     }
     vet(work->phase == DOS_FORMAT_RELOAD, "invalid format phase %u", work->phase);
-    // NF05 leaves the final map range cached. Do not call INITDR here: NEW
-    // does not abandon the additional channels that a fresh INITDR would.
-    const uint8_t track = model == DOS_MODEL_4040 ? DOS_DIRECTORY_TRACK_4040 : DOS_BAM_TRACK_8050;
-    const uint8_t sector = (parts - 1u) * DOS_BAM_PART_INTERLEAVE;
-    if (!storage_error(unit, media, reference, read_sector(unit, media, reference, track, sector, bytes), false, track,
-                       sector)) {
+    // DOS 2.7 NF05 sums free counts across all BAM parts via SETMAP, leaving
+    // the final BAM part resident before ENDCMD/FREICH.
+    const uint8_t* entry = bam_entry(unit, media, reference, work->track);
+    if (entry == NULL) {
         goto failed;
     }
-    bam->buffer.track = track;
-    bam->buffer.sector = sector;
-    bam->buffer.resident = true;
-    unsigned int free_blocks = 0;
-    for (unsigned int current_track = 1; current_track <= tracks; ++current_track) {
-        unsigned int sectors;
-        vet(diskimage_track_sectors(image->type, current_track, &sectors), "invalid format track");
-        if (current_track != directory_track(model)) {
-            free_blocks += sectors;
-        }
+    const unsigned int high = bam->buffer.bytes[5];
+    if (high <= work->track) {
+        dos_status(unit, model, DOS_STATUS_DIRECTORY_ERROR, bam->buffer.track, bam->buffer.sector);
+        goto failed;
     }
-    unit->free_blocks[reference.slot] = free_blocks - (model == DOS_MODEL_4040 ? 0u : parts);
+    while (work->track < high && work->track <= tracks) {
+        if (work->track != directory_track(model)) {
+            unit->free_blocks[reference.slot] += entry[0];
+        }
+        ++work->track;
+        entry += 5u;
+    }
+    if (work->track <= tracks) {
+        return;
+    }
     unit->free_blocks_valid[reference.slot] = true;
+    if (work->reader != DOS_UNUSED && unit->channels[work->reader].allocated) {
+        free_channel(unit, work->reader);
+        work->reader = DOS_UNUSED;
+    }
+    unit->selected_drive = reference.slot;
     unit->command = DOS_COMMAND_IDLE;
     command_end(unit, model);
     return;
 
 failed:
+    if (work->reader != DOS_UNUSED && unit->channels[work->reader].allocated) {
+        free_channel(unit, work->reader);
+        work->reader = DOS_UNUSED;
+    }
+    if (bam->buffer.resident && bam->buffer.track == 0) {
+        *bam = (dos_bam_t){0};
+        unit->free_blocks_valid[reference.slot] = false;
+    }
     if (work->duplicate && work->phase >= DOS_FORMAT_ERASE) {
         unit->buffer_use &= (uint16_t)~((1u << (DOS_DUPLICATE_LAST_BUFFER + 1u)) - 1u);
     }
@@ -2700,7 +2932,9 @@ static bool command_start(dos_unit_t* const unit, dos_media_bank_t* const media,
             return false;
         }
         // USREXC folds (selector - 1) to a four-bit table index, so alphabetic
-        // and numeric aliases share vectors. U1/U2 select raw block transfers.
+        // and numeric aliases share vectors (U1/UA -> UBLKRD, U2/UB -> UBLKWT,
+        // U9/UI -> warm NMI, U:/UJ -> cold DSKINT, U;/UK -> ATNIRQ, while
+        // buffer-execution entries U3..U8/UC..UH fall through to syntax 30).
         if (((selector - 1u) & DOS_USER_SELECTOR_MASK) == DOS_USER_BLOCK_READ_INDEX) {
             block_start(unit, media, index, length, 'R');
             return true;
@@ -2717,6 +2951,20 @@ static bool command_start(dos_unit_t* const unit, dos_media_bank_t* const media,
         if (((selector - 1u) & DOS_USER_SELECTOR_MASK) == DOS_USER_RESET_INDEX) {
             // U:/UJ enters DSKINT, abandoning DOS state without host CLOSE.
             dos_reset(unit, model);
+            if (model == DOS_MODEL_4040) {
+                // 4040 DSKINT/RAMTST zeroes pages $41/$42 (BAM0/BAM1) in RAM
+                // without WPSW/AUTOI, leaving zeroed maps until INITDR runs.
+                for (unsigned int slot = 0; slot < DOS_MEDIA_SLOTS_PER_UNIT; ++slot) {
+                    dos_media_ref_t reference = {.unit = index, .slot = slot};
+                    if (dos_media_reference(media, index, slot, &reference) == DOS_MEDIA_OK) {
+                        unit->bam[slot].media = reference;
+                        unit->bam[slot].buffer.track = DOS_DIRECTORY_TRACK_4040;
+                        unit->bam[slot].buffer.sector = 0;
+                        unit->bam[slot].buffer.resident = true;
+                        unit->free_blocks_valid[slot] = true;
+                    }
+                }
+            }
             return true;
         }
         if (((selector - 1u) & DOS_USER_SELECTOR_MASK) == DOS_USER_INTERRUPT_INDEX) {
@@ -2840,14 +3088,16 @@ static void rename_work(dos_unit_t* const unit, dos_media_bank_t* const media) {
             continue;
         }
         if (drive == work->source_drive && !(work->found & DOS_RENAME_SOURCE_FOUND) &&
-            name_matches(work->names[DOS_RENAME_SOURCE], entry + DOS_DIRECTORY_NAME_OFFSET)) {
+            name_matches(work->names[DOS_RENAME_SOURCE], work->lengths[DOS_RENAME_SOURCE],
+                         entry + DOS_DIRECTORY_NAME_OFFSET)) {
             work->found |= DOS_RENAME_SOURCE_FOUND;
             work->source_track = work->track;
             work->source_sector = work->sector;
             work->source_entry = (uint8_t)offset;
         }
         if (!(work->found & DOS_RENAME_TARGET_FOUND) &&
-            name_matches(work->names[DOS_RENAME_TARGET], entry + DOS_DIRECTORY_NAME_OFFSET)) {
+            name_matches(work->names[DOS_RENAME_TARGET], work->lengths[DOS_RENAME_TARGET],
+                         entry + DOS_DIRECTORY_NAME_OFFSET)) {
             work->found |= DOS_RENAME_TARGET_FOUND;
         }
         if (work->found == DOS_RENAME_ALL_FOUND) {
@@ -2912,9 +3162,13 @@ static bool scratch_active(const dos_unit_t* const unit, const dos_media_ref_t r
     // Track and host media generation additionally qualify the stored location.
     for (unsigned int index = 0; index < DOS_FILE_CHANNEL_COUNT; ++index) {
         const dos_channel_t* const channel = &unit->channels[index];
-        if (channel->allocated && channel->media.identity == reference.identity &&
-            channel->media.slot == reference.slot && channel->directory_track == track &&
-            channel->directory_sector == sector && channel->directory_entry == entry) {
+        if (!channel->allocated ||
+            (channel->file_type != DISKIMAGE_FTYPE_REL && channel->directory != DOS_DIRECTORY_NONE)) {
+            continue;
+        }
+        if (channel->media.identity == reference.identity && channel->media.slot == reference.slot &&
+            channel->directory_track == track && channel->directory_sector == sector &&
+            channel->directory_entry == entry) {
             return true;
         }
     }
@@ -2937,9 +3191,15 @@ static void scratch_work(dos_unit_t* const unit, dos_media_bank_t* const media) 
     auto_initialize(unit, work->drive);
     uint8_t* const bytes = unit->buffers[work->buffers[0]].bytes;
     if (work->phase == DOS_SCRATCH_CHAIN) {
+        unsigned int sectors;
         // FRETS precedes the read, so a failed read may leave a dirty BAM.
         if (work->chain_visited++ >= limit) {
             dos_status(unit, model, DOS_STATUS_DIRECTORY_ERROR, work->chain_track, work->chain_sector);
+        } else if (!diskimage_track_sectors(media->units[reference.unit].slots[reference.slot].io.image.type,
+                                            work->chain_track, &sectors) ||
+                   work->chain_sector >= sectors) {
+            // Both SETJOB paths report BADTS (66) before unchecked BAM indexing.
+            dos_status(unit, model, DOS_STATUS_ILLEGAL_TRACK_SECTOR, work->chain_track, work->chain_sector);
         } else if (mark_sector(unit, media, reference, work->chain_track, work->chain_sector, true)) {
             if (storage_error(unit, media, reference,
                               read_sector(unit, media, reference, work->chain_track, work->chain_sector, bytes), false,
@@ -2962,10 +3222,11 @@ static void scratch_work(dos_unit_t* const unit, dos_media_bank_t* const media) 
             scratch_finish(unit);
             return;
         }
-        if (work->next_chain_track != 0) {
+        if (work->data_pending) {
             work->chain_track = work->next_chain_track;
             work->chain_sector = work->next_chain_sector;
             work->next_chain_track = 0;
+            work->data_pending = false;
             work->chain_visited = 0;
             work->phase = DOS_SCRATCH_CHAIN;
         } else {
@@ -3021,8 +3282,8 @@ static void scratch_work(dos_unit_t* const unit, dos_media_bank_t* const media) 
                 continue;
             }
             uint8_t name[DISKIMAGE_FILENAME_SIZE];
-            command_name(work->command, work->length, work->starts[pattern], name);
-            if (name_matches(name, entry + DOS_DIRECTORY_NAME_OFFSET)) {
+            const unsigned int name_length = command_name(work->command, work->length, work->starts[pattern], name);
+            if (name_matches(name, name_length, entry + DOS_DIRECTORY_NAME_OFFSET)) {
                 work->matched |= bit;
                 matched = true;
                 break;
@@ -3032,30 +3293,31 @@ static void scratch_work(dos_unit_t* const unit, dos_media_bank_t* const media) 
             (type & DOS_FILE_LOCKED_MASK) || scratch_active(unit, reference, work->track, work->sector, offset)) {
             continue;
         }
+        // SC15/DELDIR persists the zeroed type byte before DELFIL frees blocks
+        // (deletions are nontransactional if a later link read or flush fails).
         entry[DOS_DIRECTORY_TYPE_OFFSET] = 0;
         if (!write_sector(unit, media, reference, work->track, work->sector, bytes)) {
             scratch_finish(unit);
             return;
         }
-        const uint8_t data_track = type & DOS_FILE_CLOSED_MASK
-                                       ? entry[DOS_DIRECTORY_TRACK_OFFSET] & (model == DOS_MODEL_4040 ? 0x7fu : 0xffu)
-                                       : 0;
-        if ((type & DOS_FILE_CLOSED_MASK) && data_track == 0) {
-            // Native DELFIL would reject this invalid first link. Keep the
-            // existing raw-image error mapping rather than report success.
-            dos_status(unit, model, DOS_STATUS_READ_ERROR, 0, entry[DOS_DIRECTORY_SECTOR_OFFSET]);
-            scratch_finish(unit);
-            return;
-        }
-        work->chain_track = entry[DOS_DIRECTORY_SIDE_TRACK] != 0 ? entry[DOS_DIRECTORY_SIDE_TRACK] : data_track;
-        work->chain_sector = entry[DOS_DIRECTORY_SIDE_TRACK] != 0 ? entry[DOS_DIRECTORY_SIDE_SECTOR]
-                                                                  : entry[DOS_DIRECTORY_SECTOR_OFFSET];
-        work->next_chain_track = entry[DOS_DIRECTORY_SIDE_TRACK] != 0 ? data_track : 0;
+
+        // Release any side chain (including an 8250 super-side root linked into
+        // side sectors by NEWSS:NS20) and flush its BAM before SC17 visits a
+        // closed file's data chain. Unclosed entries skip data-chain release,
+        // and SC20's eight-bit file count wraps modulo 256.
+        const bool closed = (type & DOS_FILE_CLOSED_MASK) != 0;
+        const uint8_t data_track =
+            closed ? entry[DOS_DIRECTORY_TRACK_OFFSET] & (model == DOS_MODEL_4040 ? 0x7fu : 0xffu) : 0;
+        const bool has_side = entry[DOS_DIRECTORY_SIDE_TRACK] != 0;
+        work->chain_track = has_side ? entry[DOS_DIRECTORY_SIDE_TRACK] : data_track;
+        work->chain_sector = has_side ? entry[DOS_DIRECTORY_SIDE_SECTOR] : entry[DOS_DIRECTORY_SECTOR_OFFSET];
+        work->next_chain_track = has_side ? data_track : 0;
         work->next_chain_sector = entry[DOS_DIRECTORY_SECTOR_OFFSET];
+        work->data_pending = has_side && closed;
         work->chain_visited = 0;
-        work->phase = work->chain_track != 0 ? DOS_SCRATCH_CHAIN : DOS_SCRATCH_SEARCH;
+        work->phase = (has_side || closed) ? DOS_SCRATCH_CHAIN : DOS_SCRATCH_SEARCH;
         ++work->entry;
-        if (work->chain_track == 0) {
+        if (!has_side && !closed) {
             ++work->count;
         }
         return;
@@ -3090,14 +3352,9 @@ static void initialize_work(dos_unit_t* const unit, dos_media_bank_t* const medi
     dos_bam_t* const bam = &unit->bam[drive];
     unit->selected_drive = drive;
     if (!work->started) {
-        // CLDCHN tests the active page's LSTJOB drive bit. C uses the channel's
-        // bound slot and leaves peer channels intact. Abandoned writers do not
-        // acquire final links, closed entries, or a BAM flush through CLOSE.
-        for (uint8_t channel = 0; channel < DOS_FILE_CHANNEL_COUNT; ++channel) {
-            if (unit->channels[channel].allocated && unit->channels[channel].media.slot == drive) {
-                free_channel(unit, channel);
-            }
-        }
+        // CLDCHN tests the active page's LSTJOB drive bit and leaves peer
+        // channels intact. Abandoned writers do not run CLOSE.
+        free_drive_channels(unit, drive);
         // Discard dirty cached allocation state instead of persisting it.
         // The free-block total stays invalid until every map range is counted.
         *bam = (dos_bam_t){0};
@@ -3109,6 +3366,7 @@ static void initialize_work(dos_unit_t* const unit, dos_media_bank_t* const medi
     if (reference.identity == 0) {
         // Retain the approved absent-image policy, not physical seek errors.
         dos_status(unit, model, DOS_STATUS_NOT_READY, 0, 0);
+        work->failed = true;
         work->pending = false;
         return;
     }
@@ -3118,8 +3376,13 @@ static void initialize_work(dos_unit_t* const unit, dos_media_bank_t* const medi
         const uint8_t track = directory_track(model);
         if (!storage_error(unit, media, reference, read_sector(unit, media, reference, track, 0, bam->buffer.bytes),
                            false, track, 0)) {
+            work->failed = true;
             work->pending = false;
             return;
+        }
+        if (unit->command == DOS_COMMAND_FORMAT && !unit->format.duplicate && drive == unit->format.media.slot) {
+            const unsigned int header_name = model == DOS_MODEL_4040 ? DOS_HEADER_NAME_4040 : DOS_HEADER_NAME_8050;
+            memcpy(unit->format.id, bam->buffer.bytes + header_name + DOS_DISK_ID_OFFSET, sizeof(unit->format.id));
         }
         bam->media = reference;
         bam->buffer.track = track;
@@ -3137,6 +3400,7 @@ static void initialize_work(dos_unit_t* const unit, dos_media_bank_t* const medi
     // the model's four-part limit, never by an arbitrary directory chain.
     const uint8_t* entry = bam_entry(unit, media, reference, (uint8_t)work->next_track);
     if (entry == NULL) {
+        work->failed = true;
         work->pending = false;
         return;
     }
@@ -3272,8 +3536,8 @@ static bool validate_used(dos_unit_t* const unit, const dos_media_bank_t* const 
     unsigned int sectors;
     if (!diskimage_track_sectors(media->units[reference.unit].slots[reference.slot].io.image.type, track, &sectors) ||
         sector >= sectors) {
-        // Retain bounded raw-image corruption policy instead of indexing beyond RAM.
-        dos_status(unit, model, DOS_STATUS_READ_ERROR, track, sector);
+        // TSCHK (VMKBAM / MRKBAM->OPNIRD->SETJOB) aborts via CMDER2 with 66.
+        dos_status(unit, model, DOS_STATUS_ILLEGAL_TRACK_SECTOR, track, sector);
         return false;
     }
     // Inspect rebuilt state rather than mutating the persisted map's cache.
@@ -3340,7 +3604,7 @@ static void validate_work(dos_unit_t* const unit, dos_media_bank_t* const media)
         if (unit->initialize.pending) {
             return;
         }
-        if (unit->status_code != DOS_STATUS_OK) {
+        if (unit->initialize.failed) {
             validate_finish(unit);
             return;
         }
@@ -3478,7 +3742,8 @@ static void validate_work(dos_unit_t* const unit, dos_media_bank_t* const media)
         work->chain_sector = entry[DOS_DIRECTORY_SECTOR_OFFSET];
         if (entry[DOS_DIRECTORY_SIDE_TRACK] != 0) {
             // VD15 saves the data start and marks a nonzero side chain first.
-            // This also applies to side-link bytes in otherwise ordinary files.
+            // VD17 unconditionally pops and validates the data start afterwards.
+            work->data_pending = true;
             work->next_track = work->chain_track;
             work->next_sector = work->chain_sector;
             work->chain_track = entry[DOS_DIRECTORY_SIDE_TRACK];
@@ -3499,12 +3764,8 @@ static void validate_work(dos_unit_t* const unit, dos_media_bank_t* const media)
         // MRKBAM/VMKBAM mark the current sector before reading its link.
         // validate_used preserves 4040 duplicate tolerance versus DOS 2.7 VUSED.
         if (!validate_used(unit, media, track, sector)) {
-            // NO BLOCK is a command error, not the controller-error INITDR path.
-            if (unit->status_code == DOS_STATUS_NO_BLOCK) {
-                validate_finish(unit);
-            } else {
-                validate_recover(unit, model, track, sector);
-            }
+            // BADTS (66) and NOBLK (65) enter CMDER2 directly, not ERROR/INITDR.
+            validate_finish(unit);
             return;
         }
         if (!storage_error(unit, media, reference, read_sector(unit, media, reference, track, sector, bytes), false,
@@ -3517,7 +3778,8 @@ static void validate_work(dos_unit_t* const unit, dos_media_bank_t* const media)
         if (work->chain_track == 0) {
             // A zero track terminates the chain. Resume saved data after a
             // side chain, otherwise scan more entries or publish the final maps.
-            if (work->next_track != 0) {
+            if (work->data_pending) {
+                work->data_pending = false;
                 work->chain_track = work->next_track;
                 work->chain_sector = work->next_sector;
                 work->next_track = 0;
@@ -3837,6 +4099,7 @@ static bool rel_position_start(dos_unit_t* const unit, const uint8_t channel, co
         "REL positioning requires an owned channel");
     dos_channel_t* const state = &unit->channels[channel];
     dos_rel_record_t* const record = &state->rel.record;
+    clear_rel_preflight(state);
     if (state->failed || rel_owned_job_pending(state) || state->rel.input_phase != DOS_REL_INPUT_IDLE ||
         (state->access != DOS_ACCESS_READ && state->access != DOS_ACCESS_MODIFY) ||
         (state->rel_write & (DOS_REL_WRITE_PADDING | DOS_REL_WRITE_READBACK | DOS_REL_WRITE_EOI)) ||
@@ -3938,6 +4201,7 @@ bool dos_rel_channel_close(dos_unit_t* const unit, const uint8_t channel) {
             unit->channels[channel].file_type == DISKIMAGE_FTYPE_REL,
         "REL CLOSE requires an owned channel");
     dos_channel_t* const state = &unit->channels[channel];
+    clear_rel_preflight(state);
     if (state->failed || rel_create_pending(state) || rel_growth_pending(state) ||
         (unit->command == DOS_COMMAND_RECORD && unit->record_channel == channel) ||
         state->rel.input_phase != DOS_REL_INPUT_IDLE ||
@@ -4777,9 +5041,10 @@ static void rel_position_work(dos_unit_t* const unit, dos_media_bank_t* const me
     // https://github.com/mist64/cbmsrc/blob/01bd60f162ef92212ef0cb67546ae8f42be34168/DOS_4040/record
     // https://github.com/mist64/cbmsrc/blob/01bd60f162ef92212ef0cb67546ae8f42be34168/DOS_8250/record
     //
-    // The selected 4040 revision-2 record overlay, like DOS 2.7, swaps at
-    // P80 before STRDBL. Unmodified 4040 source describes revision 1 instead.
-    // Host phases retain SCRUB, selected-page wait and refill boundaries so
+    // The selected 4040 revision-2 record overlay (record:124-126, 135, 149 in
+    // tools/drive-roms/drive-emulation-roms.json), like DOS 2.7, swaps at P80
+    // before STRDBL. Unmodified 4040 source describes revision 1 instead.
+    // Host phases retain SCRUB, selected-page wait, and refill boundaries so
     // retries cannot swap twice or replace dirty data with a speculative read.
     dos_channel_t* const state = &unit->channels[channel];
     dos_rel_record_t* const record = &state->rel.record;
@@ -4890,10 +5155,18 @@ static void rel_read_state(dos_unit_t* const unit, dos_channel_t* const channel)
     channel->failed =
         result == DOS_REL_RECORD_FAILED || result == DOS_REL_RECORD_NO_INDEX || result == DOS_REL_RECORD_NEEDS_LINK;
     if (result == DOS_REL_RECORD_FAILED) {
-        // Host read/lifetime policy, not native FDC error decoding. Keep the
-        // captured model even after removing the unit's last mounted image.
+        // SETJOB reports 66 for out-of-range links; host I/O/lifetime faults use 23.
         unit->selected_drive = channel->media.slot;
-        dos_status(unit, channel->rel_model, DOS_STATUS_READ_ERROR, 0, 0);
+        if (channel->rel.record.lookup.media_result == DOS_MEDIA_RANGE) {
+            const dos_buffer_t* bad = &unit->buffers[channel->buffers[channel->rel.record.active]];
+            if (!bad->failed) {
+                const dos_buffer_t* const alt = &unit->buffers[channel->buffers[channel->rel.record.active ^ 1u]];
+                bad = alt->failed ? alt : &unit->buffers[channel->buffers[2]];
+            }
+            dos_status(unit, channel->rel_model, DOS_STATUS_ILLEGAL_TRACK_SECTOR, bad->track, bad->sector);
+        } else {
+            dos_status(unit, channel->rel_model, DOS_STATUS_READ_ERROR, 0, 0);
+        }
     } else if (result == DOS_REL_RECORD_NO_INDEX || result == DOS_REL_RECORD_NEEDS_LINK) {
         // Unsupported index traversal or unowned NRBUF is a host boundary.
         // Do not turn either into an invented native missing-record error.
@@ -5040,6 +5313,8 @@ static void rel_create_work(dos_unit_t* const unit, dos_media_bank_t* const medi
         data->failed = false;
         record->phase = DOS_REL_RECORD_CREATE_MAP;
     } else if (record->phase == DOS_REL_RECORD_CREATE_MAP) {
+        // Both DOS 2.7 opchnl:OW21 and the 4040 revision-2 opchnl:185 overlay
+        // invoke MAPOUT before OROW (unlike the unmodified 4040r1 listing).
         if (!flush_bam(unit, media, &unit->bam[state->media.slot])) {
             state->failed = true;
             return;
@@ -5133,10 +5408,12 @@ static void rel_growth_step(dos_unit_t* const unit, dos_media_bank_t* const medi
                                       last.index);
         uint16_t available;
         if (!free_blocks(unit, media, state->media, &available)) {
+            record->lookup.media_result = DOS_MEDIA_IO_ERROR;
             state->failed = true;
             return;
         }
         if (plan.too_large || plan.blocks > available) {
+            state->rel.input_phase = DOS_REL_INPUT_IDLE;
             state->failed = true;
             dos_status(unit, state->rel_model, DOS_STATUS_FILE_TOO_LARGE, 0, 0);
             return;
@@ -5630,33 +5907,7 @@ static void close_work(dos_unit_t* const unit, dos_media_bank_t* const media) {
     // CLOSE/CLSALL visits one SA or all in descending order. SA 0/1 skips
     // ENDCMD, higher SAs finish with it. No direct ROM entry for this host
     // continuation around CLSREL, whose failed owner must remain allocated.
-    const uint8_t secondary = unit->close.secondary;
-    uint8_t index;
-    while ((index = close_channel(unit, secondary)) != DOS_UNUSED) {
-        dos_channel_t* const state = &unit->channels[index];
-        if (state->file_type == DISKIMAGE_FTYPE_REL) {
-            if (!finish_public_rel_open(unit, media, index)) {
-                unit->command = DOS_COMMAND_IDLE;
-                return;
-            }
-            if (state->failed || (!rel_close_pending(state) && !dos_rel_channel_close(unit, index))) {
-                unit->command = DOS_COMMAND_IDLE;
-                return;
-            }
-            rel_close_work(unit, media, index);
-            return;
-        }
-        if (state->access != DOS_ACCESS_READ && !finish_channel(unit, media, state)) {
-            unit->command = DOS_COMMAND_IDLE;
-            return;
-        }
-        free_channel(unit, index);
-    }
-    if (secondary > IEEE_SAVE_CHANNEL) {
-        command_end(unit, unit->close.model);
-        memset(unit->input.bytes, 0, DOS_COMMAND_LIMIT);
-    }
-    unit->command = DOS_COMMAND_IDLE;
+    (void)close_step(unit, media, unit->close.model, unit->close.secondary);
 }
 
 // Retain WRTREL's received byte until growth, page jobs and EOI complete.
@@ -5820,25 +6071,29 @@ static bool update_directory(dos_unit_t* const unit, dos_media_bank_t* const med
     uint8_t* const entry = bytes + channel->directory_entry;
     if (channel->access == DOS_ACCESS_WRITE && !channel->replaced && !channel->directory_published) {
         memset(entry + DOS_DIRECTORY_TYPE_OFFSET, 0, DISKIMAGE_DIRECTORY_ENTRY_SIZE - DOS_DIRECTORY_TYPE_OFFSET);
-        entry[DOS_DIRECTORY_TYPE_OFFSET] = channel->file_type;
+        entry[DOS_DIRECTORY_TYPE_OFFSET] = channel->file_type | (closed ? DOS_FILE_CLOSED_MASK : 0u);
         entry[DOS_DIRECTORY_TRACK_OFFSET] = channel->first_track;
         entry[DOS_DIRECTORY_SECTOR_OFFSET] = channel->first_sector;
         memcpy(entry + DOS_DIRECTORY_NAME_OFFSET, channel->pattern, sizeof(channel->pattern));
-    } else if (channel->replaced) {
+    } else if (!closed && channel->replaced) {
         // Keep the original chain visible until CLOSE commits the alternate.
         entry[DOS_DIRECTORY_TYPE_OFFSET] |= DOS_FILE_REPLACED_MASK;
         entry[DOS_DIRECTORY_REPLACE_TRACK] = channel->first_track;
         entry[DOS_DIRECTORY_REPLACE_SECTOR] = channel->first_sector;
-    } else if (channel->access != DOS_ACCESS_WRITE) {
+    } else if (!closed && channel->access != DOS_ACCESS_WRITE) {
         entry[DOS_DIRECTORY_TYPE_OFFSET] &= DOS_FILE_LOCKED_MASK | DOS_FILE_TYPE_MASK;
-    }
-    if (closed) {
-        // Commit the new link/count and clear the temporary replacement link.
-        entry[DOS_DIRECTORY_TYPE_OFFSET] = channel->file_type | DOS_FILE_CLOSED_MASK;
+    } else if (closed && channel->replaced) {
+        // CLSDIR CLSD4 promotes the validated replacement link and clears $20.
+        entry[DOS_DIRECTORY_TYPE_OFFSET] &= 0x8fu;
         entry[DOS_DIRECTORY_TRACK_OFFSET] = channel->first_track;
         entry[DOS_DIRECTORY_SECTOR_OFFSET] = channel->first_sector;
         entry[DOS_DIRECTORY_REPLACE_TRACK] = 0;
         entry[DOS_DIRECTORY_REPLACE_SECTOR] = 0;
+    } else if (closed) {
+        // CLSDIR CLSD5 sets the closed flag without overwriting the existing link.
+        entry[DOS_DIRECTORY_TYPE_OFFSET] = (entry[DOS_DIRECTORY_TYPE_OFFSET] & 0x0fu) | DOS_FILE_CLOSED_MASK;
+    }
+    if (closed) {
         entry[DOS_DIRECTORY_BLOCKS_LOW] = (uint8_t)channel->blocks;
         entry[DOS_DIRECTORY_BLOCKS_HIGH] = (uint8_t)(channel->blocks >> 8u);
     }
@@ -5856,8 +6111,9 @@ static bool advance_write(dos_unit_t* const unit, dos_media_bank_t* const media,
     // https://github.com/mist64/cbmsrc/blob/01bd60f162ef92212ef0cb67546ae8f42be34168/DOS_4040/tst2
     // https://github.com/mist64/cbmsrc/blob/01bd60f162ef92212ef0cb67546ae8f42be34168/DOS_8250/tst2
     //
-    // WRT0 calls NXTTS, writes the successor link, then WRTBUF/DBLBUF
-    // switches to the new block with its payload pointer set to 2.
+    // WRT0 starts with SETDRN, then NXTTS, writes the successor link, and
+    // WRTBUF/DBLBUF switches to the new block with its payload pointer set to 2.
+    unit->selected_drive = channel->media.slot;
     dos_buffer_t* const buffer = &unit->buffers[channel->buffers[channel->active]];
     if (channel->next_track == 0) {
         // Retain the allocation across failed writes to avoid claiming a
@@ -5967,6 +6223,29 @@ void dos_listen_put(dos_unit_t* const unit, dos_media_bank_t* const media, const
     }
 }
 
+// Force native 4040 direct CLOSE to validate and write even an unchanged BAM.
+static bool prepare_mapout_4040(dos_unit_t* const unit, dos_media_bank_t* const media,
+                                const dos_channel_t* const channel) {
+    // ROM source:
+    // https://github.com/mist64/cbmsrc/blob/01bd60f162ef92212ef0cb67546ae8f42be34168/DOS_4040/close
+    //
+    // MAPOUT/MAPCHK always run AVCK and submit WRITE. The dirty-only cache
+    // helper must therefore include a clean native CLOSE, unlike DOS 2.7.
+    const dos_media_ref_t reference = channel->media;
+    dos_media_ref_t current = {0};
+    if (dos_media_reference(media, reference.unit, reference.slot, &current) != DOS_MEDIA_OK ||
+        current.identity != reference.identity) {
+        return storage_error(unit, media, reference, DOS_MEDIA_STALE, true, 0, 0);
+    }
+
+    // Lazy host initialization may not have loaded this drive's fixed BAM yet.
+    if (bam_entry(unit, media, reference, 1) == NULL) {
+        return false;
+    }
+    unit->bam[reference.slot].dirty = true;
+    return true;
+}
+
 // CLSWRT/CLSDIR/MAPOUT finish data, replacement deletion, directory, then BAM.
 static bool finish_channel(dos_unit_t* const unit, dos_media_bank_t* const media, dos_channel_t* const channel) {
     // ROM sources:
@@ -5978,28 +6257,38 @@ static bool finish_channel(dos_unit_t* const unit, dos_media_bank_t* const media
     // allocation changes. C records persistence phases so a host I/O failure
     // can be retried without repeating block counts or losing owned buffers.
     const dos_model_t model = media->units[channel->media.unit].model;
-    unit->selected_drive = channel->media.slot;
     if (channel->file_type == DISKIMAGE_FTYPE_REL && channel->access == DOS_ACCESS_MODIFY) {
         // Never reinterpret REL ownership as ordinary file-close metadata.
         dos_status(unit, channel->rel_model, DOS_STATUS_SYNTAX, 0, 0);
         return false;
     }
+
+    // 4040 MAPOUT uses LSTJOB without changing DRVNUM. DOS 2.7 MO10 sets it.
+    if (channel->access != DOS_ACCESS_DIRECT || model != DOS_MODEL_4040) {
+        unit->selected_drive = channel->media.slot;
+    }
     if (channel->access == DOS_ACCESS_DIRECT) {
-        // CLSCHN skips file finalization but still reaches MAPOUT.
-        if (channel->closing == DOS_CLOSE_DATA) {
-            if (!unit->bam[channel->media.slot].dirty) {
-                return true;
-            }
-            if (!flush_bam(unit, media, &unit->bam[channel->media.slot])) {
-                return false;
-            }
-            channel->closing = DOS_CLOSE_FLUSH;
-        }
+        // CLSCHN skips file finalization but still reaches MAPOUT. A clean
+        // DOS 2.7 '#' channel performs no disk I/O even if the slot changed.
         dos_media_ref_t current = {0};
-        if (dos_media_reference(media, channel->media.unit, channel->media.slot, &current) != DOS_MEDIA_OK ||
-            current.identity != channel->media.identity) {
+        const bool same_media =
+            dos_media_reference(media, channel->media.unit, channel->media.slot, &current) == DOS_MEDIA_OK &&
+            current.identity == channel->media.identity;
+        if (channel->closing == DOS_CLOSE_DATA && !unit->bam[channel->media.slot].dirty &&
+            !(same_media && media->units[channel->media.unit].slots[channel->media.slot].dirty)) {
+            return true;
+        }
+
+        // Validate the owner before MAPOUT can write a newer cache generation.
+        if (!same_media) {
             return storage_error(unit, media, channel->media, DOS_MEDIA_STALE, true, 0, 0);
         }
+
+        // B-A/B-F can dirty the map again while a backing flush is pending.
+        if (!flush_bam(unit, media, &unit->bam[channel->media.slot])) {
+            return false;
+        }
+        channel->closing = DOS_CLOSE_FLUSH;
         return storage_error(unit, media, channel->media, dos_media_flush_unit(media, channel->media.unit), true, 0, 0);
     }
     // No directory coordinates were published if growth allocation failed.
@@ -6043,36 +6332,79 @@ static bool finish_channel(dos_unit_t* const unit, dos_media_bank_t* const media
         buffer->bytes[0] = 0;
         buffer->bytes[1] = (uint8_t)(channel->position - 1u);
         // Cursor changes above must not be repeated if this write needs a retry.
-        channel->closing = DOS_CLOSE_OLD_CHAIN;
+        channel->closing = DOS_CLOSE_DATA_WRITE;
         channel->directory_dirty = true;
     }
-    if (channel->closing == DOS_CLOSE_OLD_CHAIN) {
+    if (channel->closing == DOS_CLOSE_DATA_WRITE) {
         dos_buffer_t* const buffer = &unit->buffers[channel->buffers[channel->active]];
         if (!write_sector(unit, media, channel->media, buffer->track, buffer->sector, buffer->bytes)) {
             return false;
         }
-        channel->closing = DOS_CLOSE_DIRECTORY;
+        channel->closing = channel->directory_published ? DOS_CLOSE_DIRECTORY : DOS_CLOSE_DIRECTORY_WRITE;
     }
     if (channel->closing == DOS_CLOSE_DIRECTORY) {
-        // DELFIL follows and releases the old replacement chain before CLSDIR writes.
+        // CLSDIR inspects the current directory entry before reclaiming any old
+        // chain. Only bit $20 promotes the saved replacement link and deletes
+        // the entry's current original chain; a zero replacement track reports 67.
+        uint8_t local[DISKIMAGE_SECTOR_SIZE];
+        uint8_t* const dir_bytes = channel->secondary == DOS_INTERNAL_WRITE_SECONDARY
+                                       ? unit->buffers[channel->buffers[channel->active ^ 1u]].bytes
+                                       : local;
+        if (!storage_error(unit, media, channel->media,
+                           read_sector(unit, media, channel->media, channel->directory_track, channel->directory_sector,
+                                       dir_bytes),
+                           false, channel->directory_track, channel->directory_sector)) {
+            return false;
+        }
+        const uint8_t* const entry = dir_bytes + channel->directory_entry;
+        if ((entry[DOS_DIRECTORY_TYPE_OFFSET] & DOS_FILE_REPLACED_MASK) != 0) {
+            const uint8_t repl_track = entry[DOS_DIRECTORY_REPLACE_TRACK];
+            const uint8_t repl_sector = entry[DOS_DIRECTORY_REPLACE_SECTOR];
+            if (repl_track == 0) {
+                dos_status(unit, model, DOS_STATUS_ILLEGAL_SYSTEM_TRACK_SECTOR, 0, repl_sector);
+                return false;
+            }
+            channel->old_track = entry[DOS_DIRECTORY_TRACK_OFFSET];
+            channel->old_sector = entry[DOS_DIRECTORY_SECTOR_OFFSET];
+            channel->first_track = repl_track;
+            channel->first_sector = repl_sector;
+            channel->replaced = true;
+        } else {
+            channel->old_track = 0;
+            channel->old_sector = 0;
+            channel->replaced = false;
+        }
+        channel->closing = DOS_CLOSE_OLD_CHAIN;
+    }
+    if (channel->closing == DOS_CLOSE_OLD_CHAIN) {
+        // DELFIL follows and releases the entry's original chain before CLSDIR writes.
         // Bound chain traversal as a corrupt-image safeguard, not a ROM retry.
+        const diskimage_type_t image_type = media->units[channel->media.unit].slots[channel->media.slot].io.image.type;
         unsigned int visited = 0;
         while (channel->old_track != 0) {
             uint8_t bytes[DISKIMAGE_SECTOR_SIZE];
+            unsigned int sectors;
             if (++visited >
                 media->units[channel->media.unit].slots[channel->media.slot].io.image.size / DISKIMAGE_SECTOR_SIZE) {
                 dos_status(unit, model, DOS_STATUS_DIRECTORY_ERROR, channel->old_track, channel->old_sector);
                 return false;
             }
-            if (!storage_error(unit, media, channel->media,
+            if (!diskimage_track_sectors(image_type, channel->old_track, &sectors) || channel->old_sector >= sectors) {
+                dos_status(unit, model, DOS_STATUS_ILLEGAL_TRACK_SECTOR, channel->old_track, channel->old_sector);
+                return false;
+            }
+            if (!mark_sector(unit, media, channel->media, channel->old_track, channel->old_sector, true) ||
+                !storage_error(unit, media, channel->media,
                                read_sector(unit, media, channel->media, channel->old_track, channel->old_sector, bytes),
-                               false, channel->old_track, channel->old_sector) ||
-                !mark_sector(unit, media, channel->media, channel->old_track, channel->old_sector, true)) {
+                               false, channel->old_track, channel->old_sector)) {
                 return false;
             }
             channel->old_track = bytes[0];
             channel->old_sector = bytes[1];
         }
+        channel->closing = DOS_CLOSE_DIRECTORY_WRITE;
+    }
+    if (channel->closing == DOS_CLOSE_DIRECTORY_WRITE) {
         if (!update_directory(unit, media, channel, true)) {
             return false;
         }
@@ -6119,6 +6451,9 @@ bool dos_finalize(dos_unit_t* const unit, dos_media_bank_t* const media) {
         dos_channel_t* const channel = &unit->channels[index];
         if (channel->allocated && channel->file_type == DISKIMAGE_FTYPE_REL && unit->command != DOS_COMMAND_IDLE) {
             return false;
+        }
+        if (channel->allocated && channel->file_type == DISKIMAGE_FTYPE_REL) {
+            clear_rel_preflight(channel);
         }
         if (channel->allocated && channel->file_type == DISKIMAGE_FTYPE_REL &&
             (rel_owned_job_pending(channel) || channel->rel.input_phase != DOS_REL_INPUT_IDLE)) {
@@ -6187,10 +6522,22 @@ bool dos_open_parse(const uint8_t input[DOS_COMMAND_RECEIVE_CAPACITY], const uns
     vet(length <= DOS_COMMAND_LIMIT, "OPEN parser requires bounded command input");
     unsigned int cursor = 0;
     work->replace = length != 0 && input[0] == '@';
+    work->wildcard = false;
     work->default_drive = true;
     unsigned int commas = 0;
+
+    // PRSCLN leaves its low PATFLG count for OP20's second PARSE. A comma
+    // records that field's flag and clears the count, not the earlier flags.
+    bool first_wildcard = false, scanned_wildcard = false;
     for (unsigned int index = 0; index < length && commas < DOS_FILENAME_COUNT - 1u; ++index) {
-        commas += input[index] == ',';
+        scanned_wildcard |= input[index] == '*' || input[index] == '?';
+        if (input[index] == ',') {
+            if (commas == 0) {
+                first_wildcard = scanned_wildcard;
+            }
+            scanned_wildcard = false;
+            ++commas;
+        }
         if (input[index] == ':') {
             if (commas != 0) {
                 return false;
@@ -6203,17 +6550,20 @@ bool dos_open_parse(const uint8_t input[DOS_COMMAND_RECEIVE_CAPACITY], const uns
             break;
         }
     }
+    work->wildcard = first_wildcard || scanned_wildcard;
 
     // ROM lookup:COMPAR compares up to 16 name bytes and accepts $A0 as the
     // directory terminator. Pad the C name with $A0 and copy exact input bytes,
-    // with no case folding or PETSCII conversion, up to the first comma.
+    // with no case folding or PETSCII conversion. trnsfr:FNDLMT ends the
+    // compared name at comma or equals, independently of parameter scanning.
     memset(work->name, DISKIMAGE_FILENAME_PADDING, sizeof(work->name));
     unsigned int used = 0;
-    while (cursor < length && input[cursor] != ',') {
+    while (cursor < length && input[cursor] != ',' && input[cursor] != '=') {
         const uint8_t byte = input[cursor++];
         if (byte == 0x8d) {
             return false;
         }
+        work->wildcard |= byte == '*' || byte == '?';
         if (used < DISKIMAGE_FILENAME_SIZE) {
             work->name[used++] = byte;
         }
@@ -6221,12 +6571,19 @@ bool dos_open_parse(const uint8_t input[DOS_COMMAND_RECEIVE_CAPACITY], const uns
     if (used == 0) {
         return false;
     }
+    work->name_length = (uint8_t)used;
+
+    // PARSE still finds comma-separated fields after an ignored equals suffix.
+    while (cursor < length && input[cursor] != ',' && input[cursor] != 0x8d) {
+        work->wildcard |= input[cursor] == '*' || input[cursor] == '?';
+        ++cursor;
+    }
 
     // PARSE counts empty fields too. OP60 reads the original byte even when
     // CMDSET trimmed a CR or the field begins in bounded stale command RAM.
     unsigned int parameter = 0;
     bool relative = false;
-    while (cursor < length && parameter < 2u) {
+    while (cursor < length && input[cursor] != 0x8d && parameter < 2u) {
         ++cursor;
         const unsigned int start = cursor;
         while (cursor < length && input[cursor] != ',' && input[cursor] != 0x8d) {
@@ -6249,6 +6606,11 @@ bool dos_open_parse(const uint8_t input[DOS_COMMAND_RECEIVE_CAPACITY], const uns
             break;
         case 'M':
             work->access = DOS_ACCESS_MODIFY;
+            break;
+        // CKTM scans romtbl:TPLST (DSPUL) down to index 0, so a later 'D'
+        // clears an earlier explicit type and restores directory-type inference.
+        case 'D':
+            work->type = 0;
             break;
         case 'P':
             work->type = DISKIMAGE_FTYPE_PRG;
@@ -6275,7 +6637,7 @@ bool dos_open_parse(const uint8_t input[DOS_COMMAND_RECEIVE_CAPACITY], const uns
 }
 
 // Start a raw header chain or native BASIC directory without a filename lookup.
-static bool open_directory(dos_unit_t* const unit, dos_media_bank_t* const media, const dos_media_ref_t reference,
+static void open_directory(dos_unit_t* const unit, dos_media_bank_t* const media, const unsigned int unit_index,
                            const uint8_t secondary, const uint8_t* const input, const unsigned int length) {
     // ROM sources:
     // https://github.com/mist64/cbmsrc/blob/01bd60f162ef92212ef0cb67546ae8f42be34168/DOS_4040/open
@@ -6283,29 +6645,224 @@ static bool open_directory(dos_unit_t* const unit, dos_media_bank_t* const media
     // https://github.com/mist64/cbmsrc/blob/01bd60f162ef92212ef0cb67546ae8f42be34168/DOS_4040/lstdir
     // https://github.com/mist64/cbmsrc/blob/01bd60f162ef92212ef0cb67546ae8f42be34168/DOS_8250/lstdir
     //
-    // OPEN distinguishes LOAD's BASIC listing from a nonzero secondary's
-    // raw directory chain. LOADIR parses patterns and STDIR starts listing
-    // output, with directory search retaining an internal channel.
-    const dos_model_t model = media->units[reference.unit].model;
+    // OPEN distinguishes LOAD's BASIC listing (LOADIR) from a nonzero SA's raw
+    // directory chain (OP04/SIMPRS). LOADIR runs TC35/FS1SET/ALLDRS/OPTSCH
+    // before STDIR allocates the public listing channel.
+    const dos_model_t model = media->units[unit_index].model;
+    if (secondary != IEEE_LOAD_CHANNEL) {
+        bool both;
+        const uint8_t drive = initialize_drive(input, length, unit->last_drive, &both);
+        unit->selected_drive = drive;
+        dos_media_ref_t reference;
+        if (dos_media_reference(media, unit_index, drive, &reference) != DOS_MEDIA_OK) {
+            command_error(unit, model, secondary, DOS_STATUS_NOT_READY);
+            return;
+        }
+        const uint8_t previous = dos_find_channel(unit, secondary);
+        if (previous != DOS_UNUSED) {
+            // OPNRCH -> GETRCH -> FRECHN abandons REL, direct, and read channels.
+            if (unit->channels[previous].file_type != DISKIMAGE_FTYPE_REL &&
+                unit->channels[previous].access != DOS_ACCESS_READ &&
+                unit->channels[previous].access != DOS_ACCESS_DIRECT &&
+                !finish_channel(unit, media, &unit->channels[previous])) {
+                return;
+            }
+            free_channel(unit, previous);
+        }
+        const uint8_t index = allocate_channel(unit, reference, secondary, 2);
+        if (index == DOS_UNUSED) {
+            command_error(unit, model, secondary, DOS_STATUS_NO_CHANNEL);
+            return;
+        }
+        dos_channel_t* const channel = &unit->channels[index];
+        // Raw directory reads start at the header, not directory sector 1.
+        if (!load_buffer(unit, media, channel, directory_track(model), 0)) {
+            free_channel(unit, index);
+            command_error(unit, model, secondary, DOS_STATUS_READ_ERROR);
+            return;
+        }
+        command_end(unit, model);
+        return;
+    }
+
+    uint8_t starts[DOS_FILENAME_COUNT + 1u] = {0};
+    uint8_t parsed_drives[DOS_FILENAME_COUNT] = {0};
+    uint8_t parsed_flags[DOS_FILENAME_COUNT] = {0};
+    uint8_t wildcard_mask = 0;
+    uint8_t dir_type = 0;
+    unsigned int pattern_count = 1;
+    unsigned int mask = 0;
+    const bool exact_drive_shorthand = length == 2 && (input[1] == '0' || input[1] == '1');
+    if (length == 1 || exact_drive_shorthand) {
+        const uint8_t drive = exact_drive_shorthand ? (uint8_t)(input[1] - '0') : unit->last_drive;
+        if (exact_drive_shorthand && model == DOS_MODEL_4040) {
+            // Only 4040 LOADIR/LD02 runs INITDR for exact $0/$1 shorthand.
+            unit->selected_drive = drive;
+            free_drive_channels(unit, drive);
+            unit->bam[drive] = (dos_bam_t){0};
+            unit->free_blocks[drive] = 0;
+            unit->free_blocks_valid[drive] = false;
+        }
+        parsed_drives[0] = drive;
+        parsed_flags[0] =
+            (length == 1 ? DOS_DIRECTORY_PATTERN_OMITTED : 0u) | DOS_DIRECTORY_PATTERN_WILDCARD;
+        wildcard_mask = 1u;
+        mask = length == 1 ? (1u << (drive + 2u)) : (1u << drive);
+    } else {
+        uint8_t patflg = 0;
+        unsigned int x = 0, y = 0;
+        bool found_colon = false;
+        while (y < length) {
+            const uint8_t byte = input[y++];
+            if (byte == ':') {
+                starts[x + 1u] = (uint8_t)length;
+                if (patflg & 0x7fu) {
+                    wildcard_mask |= (uint8_t)(1u << x);
+                }
+                found_colon = true;
+                break;
+            }
+            if (byte == '*' || byte == '?') {
+                ++patflg;
+            }
+            if (byte == ',') {
+                starts[x + 1u] = (uint8_t)y;
+                if (patflg & 0x7fu) {
+                    wildcard_mask |= (uint8_t)(1u << x);
+                    patflg = 0x80u;
+                }
+                if (++x == DOS_FILENAME_COUNT - 1u) {
+                    y = 0;
+                    break;
+                }
+            }
+        }
+        if (!found_colon) {
+            memset(starts, 0, sizeof(starts));
+            wildcard_mask = 0;
+            patflg = 0;
+            x = 0;
+            y = 3u;
+        }
+        y -= 2u;
+        starts[0] = (uint8_t)y;
+        bool found_equals = false;
+        while (y < length) {
+            const uint8_t byte = input[y++];
+            if (byte == '=') {
+                starts[x + 1u] = (uint8_t)length;
+                if (patflg & 0x7fu) {
+                    wildcard_mask |= (uint8_t)(1u << x);
+                }
+                found_equals = true;
+                break;
+            }
+            if (byte == '*' || byte == '?') {
+                ++patflg;
+            }
+            if (byte == ',') {
+                starts[x + 1u] = (uint8_t)y;
+                if (patflg & 0x7fu) {
+                    wildcard_mask |= (uint8_t)(1u << x);
+                    patflg = 0x80u;
+                }
+                if (++x == DOS_FILENAME_COUNT - 1u) {
+                    y = 0;
+                    break;
+                }
+            }
+        }
+        if (!found_equals && (patflg & 0x7fu)) {
+            wildcard_mask |= (uint8_t)(1u << x);
+        }
+        pattern_count = x + 1u;
+        if (found_equals) {
+            const unsigned int fs2_start = y;
+            while (y < length && input[y] != 0x8d) {
+                if (input[y] == ',' || input[y] == '*' || input[y] == '?') {
+                    command_error(unit, model, secondary, DOS_STATUS_SYNTAX);
+                    return;
+                }
+                ++y;
+            }
+            switch (input[fs2_start]) {
+            case 'P':
+                dir_type = DISKIMAGE_FTYPE_PRG;
+                break;
+            case 'S':
+                dir_type = DISKIMAGE_FTYPE_SEQ;
+                break;
+            case 'U':
+                dir_type = DISKIMAGE_FTYPE_USR;
+                break;
+            case 'R':
+                dir_type = DISKIMAGE_FTYPE_REL;
+                break;
+            default:
+                break;
+            }
+        }
+        uint8_t drive = unit->last_drive;
+        for (unsigned int p = 0; p < pattern_count; ++p) {
+            unsigned int s = starts[p];
+            const bool omitted = !set_drive(input, length, &s, &drive);
+            starts[p] = (uint8_t)s;
+            parsed_drives[p] = drive;
+            parsed_flags[p] = (omitted ? DOS_DIRECTORY_PATTERN_OMITTED : 0u) |
+                              ((wildcard_mask & (1u << p)) ? DOS_DIRECTORY_PATTERN_WILDCARD : 0u);
+            mask |= 1u << (drive + (omitted ? 2u : 0u));
+        }
+    }
+
+    uint8_t start_drive = mask < 4u    ? (mask == 3u ? parsed_drives[0] : (uint8_t)(mask - 1u))
+                          : mask < 8u  ? 0u
+                          : mask < 12u ? 1u
+                                       : parsed_drives[0];
+    uint8_t drv_cnt = mask < 3u ? 0u : mask < 12u ? 1u : 2u;
+    unit->selected_drive = start_drive;
+    dos_media_ref_t reference;
+    if (dos_media_reference(media, unit_index, start_drive, &reference) != DOS_MEDIA_OK) {
+        if (drv_cnt == 0 ||
+            dos_media_reference(media, unit_index, start_drive ^ 1u, &reference) != DOS_MEDIA_OK) {
+            command_error(unit, model, secondary, DOS_STATUS_NOT_READY);
+            return;
+        }
+        start_drive ^= 1u;
+        drv_cnt = 0;
+        unit->selected_drive = start_drive;
+        if (model != DOS_MODEL_4040) {
+            auto_initialize(unit, start_drive);
+        }
+    } else {
+        if (model != DOS_MODEL_4040) {
+            auto_initialize(unit, start_drive);
+        }
+        if (drv_cnt != 0) {
+            dos_media_ref_t peer;
+            if (dos_media_reference(media, unit_index, start_drive ^ 1u, &peer) != DOS_MEDIA_OK) {
+                drv_cnt = 0;
+            } else if (model != DOS_MODEL_4040) {
+                auto_initialize(unit, start_drive ^ 1u);
+            }
+        }
+    }
+
     const uint8_t previous = dos_find_channel(unit, secondary);
-    if (previous != DOS_UNUSED && !dos_close(unit, media, model, secondary)) {
-        return false;
+    if (previous != DOS_UNUSED) {
+        if (unit->channels[previous].file_type != DISKIMAGE_FTYPE_REL &&
+            unit->channels[previous].access != DOS_ACCESS_READ &&
+            unit->channels[previous].access != DOS_ACCESS_DIRECT &&
+            !finish_channel(unit, media, &unit->channels[previous])) {
+            return;
+        }
+        free_channel(unit, previous);
     }
     const uint8_t index = allocate_channel(unit, reference, secondary, 2);
     if (index == DOS_UNUSED) {
         dos_status(unit, model, DOS_STATUS_NO_CHANNEL, 0, 0);
-        return false;
+        return;
     }
     dos_channel_t* const channel = &unit->channels[index];
-    if (secondary != IEEE_LOAD_CHANNEL) {
-        // Raw directory reads start at the header, not directory sector 1.
-        if (!load_buffer(unit, media, channel, directory_track(model), 0)) {
-            free_channel(unit, index);
-            dos_status(unit, model, DOS_STATUS_READ_ERROR, 0, 0);
-            return false;
-        }
-        return true;
-    }
     // Reserve the internal search index separately from the public channel.
     // C uses two row/source buffers plus one bounded pattern buffer.
     uint8_t internal = 0;
@@ -6320,83 +6877,39 @@ static bool open_directory(dos_unit_t* const unit, dos_media_bank_t* const media
         }
         free_channel(unit, index);
         dos_status(unit, model, DOS_STATUS_NO_CHANNEL, 0, 0);
-        return false;
+        return;
     }
     unit->directory_internal = internal + 1u;
     channel->buffers[2] = extra;
     channel->directory = DOS_DIRECTORY_HEADER;
     channel->directory_track = directory_track(model);
     channel->directory_sector = DOS_DIRECTORY_FIRST_SECTOR;
+    channel->directory_file_type = dir_type;
     channel->position = 0;
     channel->singleton = 0;
-    // LOADIR/TC35/ALLDRS retain bounded comma-separated patterns and '=type'.
+    channel->pattern_count = (uint8_t)pattern_count;
+    channel->both_drives = drv_cnt != 0;
     uint8_t* const patterns = unit->buffers[extra].bytes;
     memset(patterns, DISKIMAGE_FILENAME_PADDING, DOS_FILENAME_COUNT * DOS_DIRECTORY_PATTERN_SIZE);
-    unsigned int cursor = 1, drive_mask = 0;
-    if (length == 1 || (length == 2 && (input[1] == '0' || input[1] == '1'))) {
-        patterns[0] = '*';
-        patterns[DISKIMAGE_FILENAME_SIZE] = length == 1 ? DOS_UNUSED : reference.slot;
-        channel->pattern_count = 1;
-        drive_mask = length == 1 ? 3u : 1u << reference.slot;
-        cursor = length;
+    for (unsigned int p = 0; p < pattern_count; ++p) {
+        uint8_t* const pattern = patterns + p * DOS_DIRECTORY_PATTERN_SIZE;
+        if (length == 1 || exact_drive_shorthand) {
+            pattern[0] = '*';
+            pattern[DOS_DIRECTORY_PATTERN_LENGTH_OFFSET] = 1;
+        } else {
+            pattern[DOS_DIRECTORY_PATTERN_LENGTH_OFFSET] =
+                (uint8_t)command_name(input, length, starts[p], pattern);
+        }
+        pattern[DOS_DIRECTORY_PATTERN_DRIVE_OFFSET] = parsed_drives[p];
+        pattern[DOS_DIRECTORY_PATTERN_FLAGS_OFFSET] = parsed_flags[p];
     }
-    while (cursor < length && input[cursor] != '=' && channel->pattern_count < DOS_FILENAME_COUNT) {
-        uint8_t drive = DOS_UNUSED;
-        if (input[cursor] == ':') {
-            drive = reference.slot;
-            ++cursor;
-        } else if (cursor + 1u < length && input[cursor + 1u] == ':') {
-            drive = input[cursor] == '0' || input[cursor] == '1' ? input[cursor] - '0' : reference.slot;
-            cursor += 2u;
-        }
-        uint8_t* const pattern = patterns + channel->pattern_count++ * DOS_DIRECTORY_PATTERN_SIZE;
-        pattern[DISKIMAGE_FILENAME_SIZE] = drive;
-        unsigned int used = 0;
-        while (cursor < length && input[cursor] != ',' && input[cursor] != '=') {
-            if (used < DISKIMAGE_FILENAME_SIZE) {
-                pattern[used++] = input[cursor];
-            }
-            ++cursor;
-        }
-        drive_mask |= drive == DOS_UNUSED ? 3u : 1u << drive;
-        if (cursor < length && input[cursor] == ',') {
-            ++cursor;
-        }
-    }
-    // An omitted drive permits the later footer to continue on the peer.
-    channel->both_drives = drive_mask == 3u;
-    if (cursor < length && input[cursor] == '=') {
-        ++cursor;
-        // FS1SET selects the final file-type field by its first character.
-        for (unsigned int offset = cursor; offset < length; ++offset) {
-            if (input[offset] == ',') {
-                cursor = offset + 1u;
-            }
-        }
-        if (cursor < length) {
-            switch (input[cursor]) {
-            case 'P':
-                channel->directory_file_type = DISKIMAGE_FTYPE_PRG;
-                break;
-            case 'S':
-                channel->directory_file_type = DISKIMAGE_FTYPE_SEQ;
-                break;
-            case 'U':
-                channel->directory_file_type = DISKIMAGE_FTYPE_USR;
-                break;
-            case 'L':
-                channel->directory_file_type = DISKIMAGE_FTYPE_REL;
-                break;
-            default:
-                break;
-            }
-        }
-    }
+    patterns[DOS_DIRECTORY_MATCHED_OFFSET] = 0;
+    patterns[DOS_DIRECTORY_SCANS_OFFSET] = drv_cnt;
+    patterns[DOS_DIRECTORY_WILDCARDS_OFFSET] = wildcard_mask;
     unit->directory_work = (dos_directory_work_t){
         .phase = DOS_DIRECTORY_WORK_FILL,
         .channel = index,
     };
-    return true;
 }
 
 // Open a direct channel on one automatic or explicitly requested raw data page.
@@ -6422,14 +6935,14 @@ static void open_direct(dos_unit_t* const unit, dos_media_bank_t* const media, c
     const bool automatic = length == 1;
     uint8_t buffer = DOS_UNUSED;
     if (!automatic && !block_parameters(input, length, 1, &buffer, 1)) {
-        dos_status(unit, model, DOS_STATUS_SYNTAX, 0, 0);
+        command_error(unit, model, secondary, DOS_STATUS_SYNTAX);
         return;
     }
     if (!automatic) {
         // Test ownership before freeing this secondary's old channel, so an
         // explicitly requested page already owned by that channel is rejected.
         if (buffer >= DOS_BUFFER_COUNT || (unit->buffer_use & (1u << buffer))) {
-            dos_status(unit, model, DOS_STATUS_NO_CHANNEL, 0, 0);
+            command_error(unit, model, secondary, DOS_STATUS_NO_CHANNEL);
             return;
         }
         // Native explicit reservation precedes GETRCH's channel search.
@@ -6452,7 +6965,7 @@ static void open_direct(dos_unit_t* const unit, dos_media_bank_t* const media, c
     if (channel == DOS_UNUSED) {
         // Match OB10's ordering: an explicit page reservation can survive
         // logical-channel exhaustion even though no channel was published.
-        dos_status(unit, model, DOS_STATUS_NO_CHANNEL, 0, 0);
+        command_error(unit, model, secondary, DOS_STATUS_NO_CHANNEL);
         return;
     }
     dos_channel_t* const state = &unit->channels[channel];
@@ -6510,6 +7023,9 @@ void dos_open(dos_unit_t* const unit, dos_media_bank_t* const media, const unsig
         return;
     }
     const uint8_t retained = dos_find_channel(unit, secondary);
+    if (retained != DOS_UNUSED && unit->channels[retained].file_type == DISKIMAGE_FTYPE_REL) {
+        clear_rel_preflight(&unit->channels[retained]);
+    }
     if (retained != DOS_UNUSED && unit->channels[retained].file_type == DISKIMAGE_FTYPE_REL &&
         (rel_owned_job_pending(&unit->channels[retained]) ||
          unit->channels[retained].rel.input_phase != DOS_REL_INPUT_IDLE)) {
@@ -6520,10 +7036,10 @@ void dos_open(dos_unit_t* const unit, dos_media_bank_t* const media, const unsig
     }
 
     // ROM tst2:L42 collects bounded input. The approved 4040 revision-2 pointer
-    // limit is 59, matching DOS 2.7, not the older source's 41. Check the C
-    // 58-byte limit before removing trailing CRs.
-    if (length > DOS_COMMAND_LIMIT) {
-        dos_status(unit, model, DOS_STATUS_COMMAND_TOO_LONG, 0, 0);
+    // limit is 59, matching DOS 2.7, not the older source's 41. CMDSET applies
+    // the logical 58-byte limit after removing a trailing CR or CR-plus-one.
+    if (length > DOS_COMMAND_RECEIVE_CAPACITY) {
+        command_error(unit, model, secondary, DOS_STATUS_COMMAND_TOO_LONG);
         return;
     }
     uint8_t command[DOS_COMMAND_RECEIVE_CAPACITY];
@@ -6537,6 +7053,10 @@ void dos_open(dos_unit_t* const unit, dos_media_bank_t* const media, const unsig
             length -= 2u;
         }
     }
+    if (length > DOS_COMMAND_LIMIT) {
+        command_error(unit, model, secondary, DOS_STATUS_COMMAND_TOO_LONG);
+        return;
+    }
     if (length != 0 && input[0] == '#') {
         open_direct(unit, media, index, secondary, input, length);
         return;
@@ -6546,6 +7066,10 @@ void dos_open(dos_unit_t* const unit, dos_media_bank_t* const media, const unsig
     // LOADIR (SA 0 '$') returns via RTS without ENDCMD, leaving that status
     // until GETERC's terminal CR formats ERRTS0 with the newly selected DRVNUM.
     dos_status(unit, model, DOS_STATUS_OK, 0, 0);
+    if (length != 0 && input[0] == '$') {
+        open_directory(unit, media, index, secondary, input, length);
+        return;
+    }
 
     // ROM open:OP02 reloads the retained program link before PRSCLN/CKTM
     // inspect any suffix. When PRGTRK is zero, OP0415 instead resets DRVNUM
@@ -6576,32 +7100,24 @@ void dos_open(dos_unit_t* const unit, dos_media_bank_t* const media, const unsig
         while (unit->initialize.pending) {
             initialize_work(unit, media);
         }
-        if (unit->status_code != DOS_STATUS_OK) {
+        if (unit->initialize.failed) {
             return;
         }
     }
 
     // ROM open:OP40 makes SA 0/1 LOAD/SAVE with a PRG default. Omitted drives
-    // in ONEDRV/ALLDRS, OP04/SIMPRS, and LOADIR default from LSTDRV.
+    // in ONEDRV/ALLDRS default from LSTDRV.
     uint8_t drive = unit->last_drive;
     dos_open_work_t parsed = {.first_program = first_program};
-    const bool directory = length != 0 && input[0] == '$';
-    if (directory) {
-        parsed.default_drive = secondary == IEEE_LOAD_CHANNEL &&
-                               (length == 1 || (input[1] != '0' && input[1] != '1' && input[1] != ':'));
-    }
-    if (!directory && !last_program && (length == 0 || !dos_open_parse(input, length, &drive, &parsed))) {
-        dos_status(unit, model, length == 0 ? DOS_STATUS_INVALID_NAME : DOS_STATUS_SYNTAX, 0, 0);
+    if (!last_program && (length == 0 || !dos_open_parse(input, length, &drive, &parsed))) {
+        command_error(unit, model, secondary, length == 0 ? DOS_STATUS_INVALID_NAME : DOS_STATUS_SYNTAX);
         return;
     }
-    if (secondary < 2 && !directory) {
+    if (secondary < 2) {
         parsed.access = secondary == IEEE_SAVE_CHANNEL ? DOS_ACCESS_WRITE : DOS_ACCESS_READ;
         if (parsed.type == 0) {
             parsed.type = DISKIMAGE_FTYPE_PRG;
         }
-    }
-    if (directory && length > 1 && (input[1] == '0' || input[1] == '1')) {
-        drive = input[1] - '0';
     }
     if (last_program) {
         drive = unit->last_program_drive;
@@ -6609,41 +7125,37 @@ void dos_open(dos_unit_t* const unit, dos_media_bank_t* const media, const unsig
 
     // ROM lookup works against DRVNUM. Save that selection and capture the
     // host media identity so deferred work cannot read a replacement image.
-    // M2 reports absent media immediately through its NOT_READY policy.
+    // Host policy reports absent media immediately as NOT_READY (74).
     unit->selected_drive = drive;
     dos_media_ref_t reference;
     if (dos_media_reference(media, index, drive, &reference) != DOS_MEDIA_OK) {
         if (!parsed.default_drive || parsed.access == DOS_ACCESS_WRITE || last_program ||
             dos_media_reference(media, index, drive ^ 1u, &reference) != DOS_MEDIA_OK) {
-            dos_status(unit, model, DOS_STATUS_NOT_READY, 0, 0);
+            command_error(unit, model, secondary, DOS_STATUS_NOT_READY);
             return;
         }
         drive ^= 1u;
         unit->selected_drive = drive;
         parsed.default_drive = false;
     }
-    if (directory) {
-        if (open_directory(unit, media, reference, secondary, input, length)) {
-            // LOADIR updates LSTDRV after its initial fill/lookahead work,
-            // then returns via RTS without ENDCMD.
-            if (secondary != IEEE_LOAD_CHANNEL) {
-                command_end(unit, model);
-            }
-        }
-        return;
-    }
     if (last_program) {
         const uint8_t previous = dos_find_channel(unit, secondary);
-        if (previous != DOS_UNUSED && !dos_close(unit, media, model, secondary)) {
-            return;
+        if (previous != DOS_UNUSED) {
+            if (unit->channels[previous].file_type != DISKIMAGE_FTYPE_REL &&
+                unit->channels[previous].access != DOS_ACCESS_READ &&
+                unit->channels[previous].access != DOS_ACCESS_DIRECT &&
+                !finish_channel(unit, media, &unit->channels[previous])) {
+                return;
+            }
+            free_channel(unit, previous);
         }
         const uint8_t channel = allocate_channel(unit, reference, secondary, 2);
         if (channel == DOS_UNUSED) {
-            dos_status(unit, model, DOS_STATUS_NO_CHANNEL, 0, 0);
+            command_error(unit, model, secondary, DOS_STATUS_NO_CHANNEL);
         } else if (!load_buffer(unit, media, &unit->channels[channel], unit->last_program_track,
                                 unit->last_program_sector)) {
             free_channel(unit, channel);
-            dos_status(unit, model, DOS_STATUS_READ_ERROR, 0, 0);
+            command_error(unit, model, secondary, DOS_STATUS_READ_ERROR);
         } else {
             const uint8_t* const bytes = unit->buffers[unit->channels[channel].buffers[0]].bytes;
             if (bytes[0] == 0 && bytes[1] == DISKIMAGE_SECTOR_LINK_SIZE) {
@@ -6662,7 +7174,7 @@ void dos_open(dos_unit_t* const unit, dos_media_bank_t* const media, const unsig
         if (scratch != DOS_UNUSED) {
             unit->buffer_use &= (uint16_t)~(1u << scratch);
         }
-        dos_status(unit, model, DOS_STATUS_NO_CHANNEL, 0, 0);
+        command_error(unit, model, secondary, DOS_STATUS_NO_CHANNEL);
         return;
     }
 
@@ -6790,7 +7302,7 @@ static bool open_write(dos_unit_t* const unit, dos_media_bank_t* const media, do
     channel->file_type = work->type != 0 ? work->type : existing ? channel->file_type : DISKIMAGE_FTYPE_SEQ;
     channel->replaced = existing;
     memcpy(channel->pattern, work->name, sizeof(channel->pattern));
-    uint8_t track = 0, sector = 0;
+    uint8_t track = 0, sector = work->last_sector;
     channel->first_track = 0;
     if (!allocate_sector(unit, media, channel->media, &track, &sector, true)) {
         return false;
@@ -6896,6 +7408,9 @@ static void public_rel_open_work(dos_unit_t* const unit, dos_media_bank_t* const
                 work->empty_track = track;
                 work->empty_entry = 0;
                 work->last_track = 0;
+                state->directory_track = track;
+                state->directory_sector = work->empty_sector;
+                state->directory_entry = 0;
                 work->rel_phase = DOS_OPEN_REL_GROW_LINK;
             }
         } else {
@@ -7052,11 +7567,13 @@ static bool copy_read_start(dos_unit_t* const unit, dos_media_bank_t* const medi
     // Bind the matched disk/entry and restart traversal without reallocating
     // the two pages, preserving the ROM's allocation-visible page contents.
     channel->media = work->media[file->drive & 1u];
+    const dos_model_t model = media->units[channel->media.unit].model;
+    const uint8_t first_track = model == DOS_MODEL_4040 ? (uint8_t)(file->track & 0x3fu) : file->track;
     channel->active = 0;
     channel->traversed = 1;
     channel->blocks = 0;
     channel->file_type = file->type & DOS_FILE_TYPE_MASK;
-    channel->first_track = file->track;
+    channel->first_track = first_track;
     channel->first_sector = file->sector;
     channel->directory_track = file->directory_track;
     channel->directory_sector = file->directory_sector;
@@ -7088,41 +7605,45 @@ static bool copy_read_start(dos_unit_t* const unit, dos_media_bank_t* const medi
     const uint8_t record_size = initial->bytes[file->directory_entry + DOS_DIRECTORY_RECORD_SIZE];
     // OPNRCH/STRDBL replace the first page with file data, then prefetch its
     // successor when linked. A terminal first block leaves alternate residue.
-    if (!load_buffer(unit, media, channel, file->track, file->sector)) {
-        dos_status(unit, media->units[channel->media.unit].model, DOS_STATUS_READ_ERROR, file->track, file->sector);
+    if (!load_buffer(unit, media, channel, first_track, file->sector)) {
+        dos_status(unit, model, DOS_STATUS_READ_ERROR, first_track, file->sector);
         return false;
     }
+    dos_media_result_t prefetch_result = DOS_MEDIA_OK;
     if (initial->bytes[0] != 0) {
         alternate->track = initial->bytes[0];
         alternate->sector = initial->bytes[1];
-        const dos_media_result_t result =
+        prefetch_result =
             read_sector(unit, media, channel->media, alternate->track, alternate->sector, alternate->bytes);
-        alternate->failed = result != DOS_MEDIA_OK;
+        alternate->failed = prefetch_result != DOS_MEDIA_OK;
         alternate->resident = !alternate->failed;
         // STRDBL submits REL prefetch without waiting. SETLST/NRBUF must
         // observe its failure only when that following page is needed.
         if (channel->file_type != DISKIMAGE_FTYPE_REL &&
-            !storage_error(unit, media, channel->media, result, false, alternate->track, alternate->sector)) {
+            !storage_error(unit, media, channel->media, prefetch_result, false, alternate->track, alternate->sector)) {
             return false;
         }
     }
     if (channel->file_type == DISKIMAGE_FTYPE_REL) {
         channel->buffers[2] = get_buffer(unit);
         if (channel->buffers[2] == DOS_UNUSED) {
-            dos_status(unit, media->units[channel->media.unit].model, DOS_STATUS_NO_CHANNEL, 0, 0);
+            dos_status(unit, model, DOS_STATUS_NO_CHANNEL, 0, 0);
             return false;
         }
         if (record_size == 0) {
-            dos_status(unit, media->units[channel->media.unit].model, DOS_STATUS_DIRECTORY_ERROR, 0, 0);
+            dos_status(unit, model, DOS_STATUS_DIRECTORY_ERROR, 0, 0);
             return false;
         }
         channel->rel = (dos_rel_reader_t){0};
-        dos_rel_channel_prepare_open(unit, index, media->units[channel->media.unit].model, root_track, root_sector,
-                                     file->track, file->sector, record_size);
+        dos_rel_channel_prepare_open(unit, index, model, root_track, root_sector, first_track, file->sector,
+                                     record_size);
         channel->rel.record.phase = DOS_REL_RECORD_OPEN_SIDE;
         if (initial->bytes[0] != 0) {
             channel->rel.record.following = alternate->resident;
             channel->rel.record.following_failed = alternate->failed;
+            if (alternate->failed) {
+                channel->rel.record.lookup.media_result = prefetch_result;
+            }
         }
     }
     return true;
@@ -7152,8 +7673,11 @@ static void copy_lookup_finish(dos_unit_t* const unit, dos_media_bank_t* const m
         return;
     }
     // Preserve missing-source precedence even when the target already exists.
+    // 4040 CHKIN masks FILTRK with $7F, while DOS 2.7 tests all 8 bits.
     for (unsigned int index = work->count - 1u; index != 0; --index) {
-        if (!(work->found & (1u << index)) || work->files[index].track == 0) {
+        const uint8_t valid_track =
+            model == DOS_MODEL_4040 ? (uint8_t)(work->files[index].track & 0x7fu) : work->files[index].track;
+        if (!(work->found & (1u << index)) || valid_track == 0) {
             dos_status(unit, model, DOS_STATUS_NOT_FOUND, 0, 0);
             copy_finish(unit);
             return;
@@ -7189,7 +7713,8 @@ static void copy_lookup_finish(dos_unit_t* const unit, dos_media_bank_t* const m
         work->phase = DOS_COPY_APPEND;
         return;
     }
-    // Without the self-concat exception, an existing target is FILE EXISTS.
+    // CY runs CHKIO before loading the target's DRVNUM, so error 63 retains
+    // LOOKUP's final drive in DOS 2.7's status suffix.
     if (work->found & 1u) {
         dos_status(unit, model, DOS_STATUS_FILE_EXISTS, 0, 0);
         copy_finish(unit);
@@ -7199,7 +7724,7 @@ static void copy_lookup_finish(dos_unit_t* const unit, dos_media_bank_t* const m
     const dos_media_ref_t reference = work->media[target->drive];
     unit->selected_drive = target->drive;
     const bool relative = (first->type & DOS_FILE_TYPE_MASK) == DISKIMAGE_FTYPE_REL;
-    uint8_t initial_track = 0, initial_sector = 0;
+    uint8_t initial_track = 0, initial_sector = work->last_sector;
     if (relative && !allocate_sector(unit, media, reference, &initial_track, &initial_sector, true)) {
         copy_finish(unit);
         return;
@@ -7304,7 +7829,7 @@ static void copy_search(dos_unit_t* const unit, dos_media_bank_t* const media) {
             if ((file->drive & 1u) != work->drive && (!(file->drive & DOS_COPY_DEFAULT_DRIVE) || work->scans == 2u)) {
                 continue;
             }
-            if (memcmp(file->name, entry + DOS_DIRECTORY_NAME_OFFSET, DISKIMAGE_FILENAME_SIZE) != 0) {
+            if (!name_matches(file->name, file->length, entry + DOS_DIRECTORY_NAME_OFFSET)) {
                 continue;
             }
             // Save exact entry coordinates for source reads and self-concat.
@@ -7317,6 +7842,14 @@ static void copy_search(dos_unit_t* const unit, dos_media_bank_t* const media) {
             file->directory_entry = offset;
             if (work->record_size == 0) {
                 work->record_size = entry[DOS_DIRECTORY_RECORD_SIZE];
+            }
+            if (file->track == 0 || (model == DOS_MODEL_4040 && (file->track & 0x80u) != 0) ||
+                (model != DOS_MODEL_4040 && index == 0 && work->all_files &&
+                 work->files[DOS_COPY_PATTERN_INDEX].type == DOS_COPY_PATTERN_FLAG)) {
+                // CMPCHK leaves zero-track, 4040 bit-7 track, and DOS 2.7
+                // pattern entries unresolved, making LK25/LK26 repeat COMPAR.
+                work->phase = DOS_COPY_MATCH_WAIT;
+                return;
             }
             work->found |= 1u << index;
         }
@@ -7395,7 +7928,8 @@ static void copy_all_next(dos_unit_t* const unit, dos_media_bank_t* const media)
         const unsigned int offset = work->all_entry++ * DOS_DIRECTORY_LINE_SIZE;
         const uint8_t* const entry = buffer->bytes + offset;
         if (entry[DOS_DIRECTORY_TYPE_OFFSET] == 0 ||
-            !name_matches(work->files[DOS_COPY_PATTERN_INDEX].name, entry + DOS_DIRECTORY_NAME_OFFSET)) {
+            !name_matches(work->files[DOS_COPY_PATTERN_INDEX].name, work->files[DOS_COPY_PATTERN_INDEX].length,
+                          entry + DOS_DIRECTORY_NAME_OFFSET)) {
             continue;
         }
         dos_copy_file_t* const source = &work->files[1];
@@ -7407,7 +7941,9 @@ static void copy_all_next(dos_unit_t* const unit, dos_media_bank_t* const media)
         source->directory_entry = offset;
         work->record_size = entry[DOS_DIRECTORY_RECORD_SIZE];
         memcpy(source->name, entry + DOS_DIRECTORY_NAME_OFFSET, sizeof(source->name));
-        memcpy(work->files[0].name, source->name, sizeof(source->name));
+        work->files[0].length =
+            (uint8_t)command_name(source->name, DISKIMAGE_FILENAME_SIZE, 0, work->files[0].name);
+        work->empty_target = work->files[0].length == 0;
         // FIXIT's LOOKUP searches only the destination. Preserve the source
         // descriptor obtained by FFST/FFRE and reset per-file creation state.
         work->files[0].track = 0;
@@ -7549,7 +8085,7 @@ static void copy_work(dos_unit_t* const unit, dos_media_bank_t* const media) {
                 writer->rel.record.result = DOS_REL_RECORD_MISSING;
                 writer->rel.no_record = true;
             }
-            work->phase = DOS_COPY_REL_PEEK;
+            work->phase = DOS_COPY_REL_FIRST_PEEK;
         }
         return;
     }
@@ -7564,14 +8100,15 @@ static void copy_work(dos_unit_t* const unit, dos_media_bank_t* const media) {
             rel_work(unit, media);
             return;
         }
-        if (unit->status_code != DOS_STATUS_OK) {
+        if (writer->rel.input_eoi && writer->rel.input_overflow) {
             copy_finish(unit);
             return;
         }
         work->phase = work->resume_phase;
         return;
     }
-    if (work->phase == DOS_COPY_REL_FIRST || work->phase == DOS_COPY_REL_GET || work->phase == DOS_COPY_REL_PEEK) {
+    if (work->phase == DOS_COPY_REL_FIRST || work->phase == DOS_COPY_REL_FIRST_PEEK ||
+        work->phase == DOS_COPY_REL_GET || work->phase == DOS_COPY_REL_PEEK) {
         dos_channel_t* const reader = &unit->channels[work->reader];
         unit->selected_drive = reader->media.slot;
         if (reader->failed) {
@@ -7600,7 +8137,7 @@ static void copy_work(dos_unit_t* const unit, dos_media_bank_t* const media) {
             return;
         }
         if (reader->rel.record.result == DOS_REL_RECORD_MISSING) {
-            if (work->phase == DOS_COPY_REL_FIRST) {
+            if (work->phase == DOS_COPY_REL_FIRST || work->phase == DOS_COPY_REL_FIRST_PEEK) {
                 dos_status(unit, model, DOS_STATUS_NO_RECORD, 0, 0);
                 copy_finish(unit);
             } else {
@@ -7631,7 +8168,7 @@ static void copy_work(dos_unit_t* const unit, dos_media_bank_t* const media) {
         if (append.pending) {
             return;
         }
-        if (unit->status_code != DOS_STATUS_OK || !unit->channels[work->writer].allocated) {
+        if (!unit->channels[work->writer].allocated || unit->channels[work->writer].failed) {
             copy_finish(unit);
             return;
         }
@@ -7682,7 +8219,9 @@ static void copy_work(dos_unit_t* const unit, dos_media_bank_t* const media) {
         }
         // Copy-all retains its reader/iterator but releases each finished writer.
         if (work->all_files) {
-            free_channel(unit, work->writer);
+            if (writer->allocated) {
+                free_channel(unit, work->writer);
+            }
             work->writer = DOS_UNUSED;
             work->phase = DOS_COPY_ALL_NEXT;
             return;
@@ -7704,7 +8243,37 @@ static void copy_work(dos_unit_t* const unit, dos_media_bank_t* const media) {
     }
     if (unit->channels[work->writer].file_type == DISKIMAGE_FTYPE_REL && reader->position < end) {
         const uint8_t byte = buffer->bytes[reader->position++];
-        const bool eoi = buffer->bytes[0] == 0 && reader->position == end;
+        const bool final_sector = buffer->bytes[0] == 0;
+        const bool eoi = final_sector && reader->position == end;
+        if (!final_sector && reader->position == DISKIMAGE_SECTOR_SIZE) {
+            // CY20 -> GIBYTE -> RDBYT switches buffers and checks the successor
+            // read at offset 255 before CY15 -> PIBYTE writes that byte.
+            const unsigned int limit =
+                media->units[reader->media.unit].slots[reader->media.slot].io.image.size / DISKIMAGE_SECTOR_SIZE;
+            if (reader->traversed++ >= limit) {
+                dos_status(unit, model, DOS_STATUS_DIRECTORY_ERROR, buffer->track, buffer->sector);
+                copy_finish(unit);
+                return;
+            }
+            const uint8_t track = buffer->bytes[0], sector = buffer->bytes[1];
+            reader->active ^= 1u;
+            if (!load_buffer(unit, media, reader, track, sector)) {
+                dos_status(unit, model, DOS_STATUS_READ_ERROR, track, sector);
+                copy_finish(unit);
+                return;
+            }
+            const uint8_t* const next_page = unit->buffers[reader->buffers[reader->active]].bytes;
+            if (next_page[0] != 0) {
+                dos_buffer_t* const alt = &unit->buffers[reader->buffers[reader->active ^ 1u]];
+                if (!alt->resident || alt->track != next_page[0] || alt->sector != next_page[1]) {
+                    alt->track = next_page[0];
+                    alt->sector = next_page[1];
+                    alt->failed =
+                        read_sector(unit, media, reader->media, next_page[0], next_page[1], alt->bytes) != DOS_MEDIA_OK;
+                    alt->resident = true;
+                }
+            }
+        }
         if (!copy_put(unit, media, byte, eoi, DOS_COPY_BYTES)) {
             copy_finish(unit);
         }
@@ -7757,8 +8326,10 @@ static bool pointer_next_buffer(dos_unit_t* const unit, dos_media_bank_t* const 
     const uint8_t sector = channel->pointer_mode ? channel->next_sector : bytes[1];
     const unsigned int limit =
         media->units[channel->media.unit].slots[channel->media.slot].io.image.size / DISKIMAGE_SECTOR_SIZE;
-    // A zero link has no successor. The visit bound is a host cycle safeguard.
-    if (track == 0 || channel->traversed >= limit) {
+    // Outside pointer mode a zero link has no successor. In pointer mode RD1
+    // calls DBLBUF even when LSTCHR=0 had no queued prefetch, switching to the
+    // channel's alternate RAM buffer without issuing a disk read.
+    if ((!channel->pointer_mode && track == 0) || channel->traversed >= limit) {
         return false;
     }
     // Read through a tentative cursor so failure does not advance channel
@@ -7770,11 +8341,23 @@ static bool pointer_next_buffer(dos_unit_t* const unit, dos_media_bank_t* const 
     // prefetched alternate or its job drive. DBLBUF selects that old job.
     const uint8_t buffer = next.buffers[next.active];
     const uint8_t drive = (unit->buffer_drives >> buffer) & 1u;
-    if (drive != next.media.slot && dos_media_reference(media, next.media.unit, drive, &next.media) != DOS_MEDIA_OK) {
-        return false;
+    if (drive != next.media.slot) {
+        dos_media_ref_t other;
+        if (dos_media_reference(media, next.media.unit, drive, &other) != DOS_MEDIA_OK ||
+            other.identity != next.media.identity) {
+            return false;
+        }
+        next.media = other;
     }
-    if (!load_buffer(unit, media, &next, track, sector)) {
-        return false;
+    if (track != 0) {
+        if (!load_buffer(unit, media, &next, track, sector)) {
+            return false;
+        }
+    } else {
+        if (unit->buffers[buffer].failed) {
+            return false;
+        }
+        next.position = DISKIMAGE_SECTOR_LINK_SIZE;
     }
     if (next.pointer_mode) {
         const uint8_t* const page = unit->buffers[buffer].bytes;
@@ -7796,6 +8379,8 @@ static bool materialize_reader(dos_unit_t* const unit, dos_media_bank_t* const m
     // observes that advanced pointer, including the singleton OPEN wrap.
     // No direct ROM entry: convert the host's lazy transmit cursor to this
     // prepared-byte representation before B-P or a descriptor-changing edit.
+    vet(channel->allocated && channel->file_type != DISKIMAGE_FTYPE_REL,
+        "ordinary reader materialization cannot access a REL channel");
     if (channel->pointer_mode) {
         return true;
     }
@@ -7888,6 +8473,8 @@ static void block_read_work(dos_unit_t* const unit, dos_media_bank_t* const medi
     const dos_block_work_t work = unit->block;
     const dos_model_t model = media->units[work.media.unit].model;
     dos_channel_t* const channel = &unit->channels[work.channel];
+    vet(channel->allocated && channel->file_type != DISKIMAGE_FTYPE_REL,
+        "block_read_work cannot access a REL channel");
     unit->command = DOS_COMMAND_IDLE;
     if (channel->access != DOS_ACCESS_DIRECT) {
         const dos_channel_t before = *channel;
@@ -7912,6 +8499,9 @@ static void block_read_work(dos_unit_t* const unit, dos_media_bank_t* const medi
     buffer->resident = true;
     buffer->failed = false;
     // Replace, rather than preserve, direct EOI state for the newly read page.
+    // On a pointer-mode ordinary reader, U1 prepares bytes[0] at position 0 and
+    // SEQGET rereads bytes[0] on the first GET (emitting 257 bytes total before
+    // retiring readiness), whereas direct channels stay circular after EOI.
     channel->direct_last = work.raw ? DISKIMAGE_SECTOR_SIZE - 1u : buffer->bytes[0];
     channel->position = work.raw ? 0 : 1;
     channel->direct_byte = buffer->bytes[channel->position];
@@ -7929,13 +8519,16 @@ static void block_write_work(dos_unit_t* const unit, dos_media_bank_t* const med
     // https://github.com/mist64/cbmsrc/blob/01bd60f162ef92212ef0cb67546ae8f42be34168/DOS_8250/block
     //
     // BLKWT/BW10 replace byte 0 with max(1, pointer-1), leaving the pointer
-    // at 1 before DRTWRT. BW20/RNGET2 then refresh CHNDAT. UBLKWT skips
-    // count/pointer changes and writes the page as-is. RNGET2 equality also
-    // restores ordinary readiness, without changing its sequential file type.
-    // Host flushes and media-generation rejection are policy, not ROM fields.
+    // at 1 before DRTWRT. BW20/RNGET2 (including the 4040 revision-2 block:337
+    // LINDX reload overlay) then refresh CHNDAT. UBLKWT skips count/pointer
+    // changes and writes the page as-is. RNGET2 equality also restores ordinary
+    // readiness, without changing its sequential file type. Host flushes and
+    // media-generation rejection are policy, not ROM fields.
     const dos_block_work_t work = unit->block;
     const dos_model_t model = media->units[work.media.unit].model;
     dos_channel_t* const channel = &unit->channels[work.channel];
+    vet(channel->allocated && channel->file_type != DISKIMAGE_FTYPE_REL,
+        "block_write_work cannot access a REL channel");
     unit->command = DOS_COMMAND_IDLE;
     if (channel->access != DOS_ACCESS_DIRECT) {
         const dos_channel_t before = *channel;
@@ -8140,10 +8733,7 @@ void dos_work(dos_unit_t* const unit, dos_media_bank_t* const media) {
     uint8_t found_track = 0, found_sector = 0, found_type = 0, found_entry = 0;
     uint8_t found_root_track = 0, found_root_sector = 0, found_record_size = 0;
     uint16_t found_blocks = 0;
-    bool wildcard = false;
-    for (unsigned int index = 0; index < sizeof(work->name); ++index) {
-        wildcard |= work->name[index] == '*' || work->name[index] == '?';
-    }
+    const bool wildcard = work->wildcard;
     bool matched = work->zero_track_match;
     uint8_t searched_track = work->track, searched_sector = work->sector;
 
@@ -8185,14 +8775,17 @@ void dos_work(dos_unit_t* const unit, dos_media_bank_t* const media) {
                     work->empty_sector = searched_sector;
                     work->empty_entry = (uint8_t)entry;
                 }
-            } else if (!matched && name_matches(work->name, file + DOS_DIRECTORY_NAME_OFFSET)) {
+            } else if (!matched && name_matches(work->name, work->name_length, file + DOS_DIRECTORY_NAME_OFFSET)) {
                 const uint8_t candidate_type = file[DOS_DIRECTORY_TYPE_OFFSET] & DOS_FILE_TYPE_MASK;
+                const uint8_t raw_track = file[DOS_DIRECTORY_TRACK_OFFSET];
+                const uint8_t entry_track =
+                    model == DOS_MODEL_4040 ? (uint8_t)(raw_track & 0x3fu) : raw_track;
                 if (work->first_program && candidate_type != DISKIMAGE_FTYPE_PRG) {
                     dos_open_candidate_t candidate = {0};
                     candidate.media = reference;
                     candidate.blocks = file[DOS_DIRECTORY_BLOCKS_LOW] |
                                        ((uint16_t)file[DOS_DIRECTORY_BLOCKS_HIGH] << 8u);
-                    candidate.track = file[DOS_DIRECTORY_TRACK_OFFSET];
+                    candidate.track = entry_track;
                     candidate.sector = file[DOS_DIRECTORY_SECTOR_OFFSET];
                     candidate.type = file[DOS_DIRECTORY_TYPE_OFFSET];
                     candidate.entry = (uint8_t)entry;
@@ -8208,7 +8801,7 @@ void dos_work(dos_unit_t* const unit, dos_media_bank_t* const media) {
                 work->first_program_candidate = false;
                 // Record the first eligible match and stop scanning.
                 found_type = file[DOS_DIRECTORY_TYPE_OFFSET];
-                found_track = file[DOS_DIRECTORY_TRACK_OFFSET];
+                found_track = entry_track;
                 found_sector = file[DOS_DIRECTORY_SECTOR_OFFSET];
                 found_entry = (uint8_t)entry;
                 found_blocks = file[DOS_DIRECTORY_BLOCKS_LOW] | ((uint16_t)file[DOS_DIRECTORY_BLOCKS_HIGH] << 8u);
@@ -8256,7 +8849,8 @@ void dos_work(dos_unit_t* const unit, dos_media_bank_t* const media) {
             next_drive ^= 1u;
             work->tried_other = true;
             retry = dos_media_reference(media, reference.unit, next_drive, &work->media) == DOS_MEDIA_OK;
-        } else if ((work->access == DOS_ACCESS_WRITE ||
+        } else if (!wildcard &&
+                   (work->access == DOS_ACCESS_WRITE ||
                     (work->type == DISKIMAGE_FTYPE_REL && work->record_parameter && secondary >= 2)) &&
                    reference.slot != work->creation_drive) {
             next_drive = work->creation_drive;
@@ -8297,7 +8891,7 @@ void dos_work(dos_unit_t* const unit, dos_media_bank_t* const media) {
         work->access = DOS_ACCESS_WRITE;
     }
 
-    // ROM open:OP95 reports 62 for a missing file. M2 read failures instead
+    // ROM open:OP95 reports 62 for a missing file. Host read failures instead
     // become generic 23 with zero track/sector, not full controller recovery.
     if (failed) {
         error = DOS_STATUS_READ_ERROR;
@@ -8345,7 +8939,7 @@ void dos_work(dos_unit_t* const unit, dos_media_bank_t* const media) {
     }
     if (error != DOS_STATUS_OK) {
         unit->buffer_use &= (uint16_t)~((1u << work->scratch) | (1u << work->scratch_second));
-        dos_status(unit, model, error, 0, 0);
+        command_error(unit, model, secondary, error);
         return;
     }
     if (using_candidate) {
@@ -8378,7 +8972,7 @@ void dos_work(dos_unit_t* const unit, dos_media_bank_t* const media) {
         dos_status(unit, model, DOS_STATUS_NO_CHANNEL, 0, 0);
         return;
     }
-    uint8_t initial_track = 0, initial_sector = 0;
+    uint8_t initial_track = 0, initial_sector = work->last_sector;
     if (relative && work->access == DOS_ACCESS_WRITE &&
         !allocate_sector(unit, media, reference, &initial_track, &initial_sector, true)) {
         free_channel(unit, internal);
@@ -8394,6 +8988,7 @@ void dos_work(dos_unit_t* const unit, dos_media_bank_t* const media) {
     if (previous != DOS_UNUSED) {
         if (unit->channels[previous].file_type != DISKIMAGE_FTYPE_REL &&
             unit->channels[previous].access != DOS_ACCESS_READ &&
+            unit->channels[previous].access != DOS_ACCESS_DIRECT &&
             !finish_channel(unit, media, &unit->channels[previous])) {
             if (relative) {
                 free_channel(unit, internal);
@@ -8419,9 +9014,15 @@ void dos_work(dos_unit_t* const unit, dos_media_bank_t* const media) {
     // A later writer can expose those bytes in its unused sector tail.
     // Failure of the first read releases this newly allocated channel.
     dos_channel_t* const state = &unit->channels[channel];
-    state->directory_track = searched_track;
-    state->directory_sector = searched_sector;
-    state->directory_entry = found_entry;
+    if (relative && work->access == DOS_ACCESS_WRITE) {
+        state->directory_track = work->empty_track;
+        state->directory_sector = work->empty_sector;
+        state->directory_entry = work->empty_entry;
+    } else {
+        state->directory_track = searched_track;
+        state->directory_sector = searched_sector;
+        state->directory_entry = found_entry;
+    }
     state->file_type = file_type;
     state->first_track = found_track;
     state->first_sector = found_sector;
@@ -8524,9 +9125,10 @@ void dos_work(dos_unit_t* const unit, dos_media_bank_t* const media) {
     // special initial state so next_byte reproduces it rather than "fixing"
     // the ROM. Other files use the ordinary payload cursor.
     if (work->access == DOS_ACCESS_APPEND) {
+        // STRDBL/RDBUF count the initial read before APPEND/CLSWRT add writes.
         state->access = DOS_ACCESS_APPEND;
         state->ready = false;
-        state->blocks = 0;
+        state->blocks = 1;
         work->append_channel = channel + 1u;
         work->pending = true;
         return;
@@ -8583,23 +9185,45 @@ static void directory_name(const uint8_t* const entry, uint8_t* const name) {
     }
 }
 
-// Match one directory entry against the listing's type and drive patterns.
+// Match one directory entry through FNDFIL -> COMPAR/CMPCHK -> FF30.
+// Exact patterns mark matched on their first name match, even if FF30 rejects =type.
 static bool directory_entry_matches(const dos_unit_t* const unit, const dos_channel_t* const channel,
-                                    const uint8_t slot, const uint8_t* const entry) {
+                                    const uint8_t slot, const uint8_t* const entry, uint8_t* const matched,
+                                    const uint8_t scans) {
     const uint8_t type = entry[DOS_DIRECTORY_TYPE_OFFSET] & DOS_FILE_TYPE_MASK;
-    if (type == DISKIMAGE_FTYPE_DEL ||
-        (channel->directory_file_type != 0 && type != channel->directory_file_type)) {
+    if (type == DISKIMAGE_FTYPE_DEL) {
         return false;
     }
-    for (unsigned int index = 0; index < channel->pattern_count; ++index) {
-        const uint8_t* const pattern =
-            unit->buffers[channel->buffers[2]].bytes + index * DOS_DIRECTORY_PATTERN_SIZE;
-        if ((pattern[DISKIMAGE_FILENAME_SIZE] == DOS_UNUSED || pattern[DISKIMAGE_FILENAME_SIZE] == slot) &&
-            name_matches(pattern, entry + DOS_DIRECTORY_NAME_OFFSET)) {
-            return true;
+    const uint8_t* const patterns = unit->buffers[channel->buffers[2]].bytes;
+    bool name_ok = false;
+    for (unsigned int index = channel->pattern_count; index-- != 0;) {
+        const uint8_t bit = (uint8_t)(1u << index);
+        const uint8_t* const pattern = patterns + index * DOS_DIRECTORY_PATTERN_SIZE;
+        const uint8_t flags = pattern[DOS_DIRECTORY_PATTERN_FLAGS_OFFSET];
+        if ((*matched & bit) != 0 && (flags & DOS_DIRECTORY_PATTERN_WILDCARD) == 0) {
+            continue;
+        }
+        const uint8_t drive = pattern[DOS_DIRECTORY_PATTERN_DRIVE_OFFSET];
+        if (slot != drive && ((flags & DOS_DIRECTORY_PATTERN_OMITTED) == 0 || scans == 2u)) {
+            continue;
+        }
+        if (name_matches(pattern, pattern[DOS_DIRECTORY_PATTERN_LENGTH_OFFSET], entry + DOS_DIRECTORY_NAME_OFFSET)) {
+            *matched |= bit;
+            name_ok = true;
+            break;
         }
     }
-    return false;
+    if (!name_ok) {
+        return false;
+    }
+    return channel->directory_file_type == 0 || type == channel->directory_file_type;
+}
+
+static bool directory_patterns_exhausted(const dos_unit_t* const unit, const dos_channel_t* const channel,
+                                         const uint8_t matched) {
+    const uint8_t* const patterns = unit->buffers[channel->buffers[2]].bytes;
+    const uint8_t all_mask = (uint8_t)((1u << channel->pattern_count) - 1u);
+    return patterns[DOS_DIRECTORY_WILDCARDS_OFFSET] == 0 && (matched & all_mask) == all_mask;
 }
 
 // Check whether the channel source page contains a directory sector for one drive.
@@ -8631,6 +9255,10 @@ static bool prepare_directory_line(dos_unit_t* const unit, dos_media_bank_t* con
     unsigned int prefix = 0;
     channel->line_eoi = false;
     if (channel->directory == DOS_DIRECTORY_HEADER) {
+        // DOS 2.7 NEWDIR runs AUTOI before reading each drive's directory header.
+        if (model != DOS_MODEL_4040) {
+            auto_initialize(unit, channel->media.slot);
+        }
         // NEWDIR quotes the disk name and substitutes header $A0 padding.
         // Only the first drive header carries the BASIC load address $0401.
         const uint8_t track = directory_track(model);
@@ -8685,14 +9313,21 @@ static bool prepare_directory_line(dos_unit_t* const unit, dos_media_bank_t* con
             source->sector = channel->directory_sector;
             source->resident = true;
         }
+        uint8_t* const patterns = unit->buffers[channel->buffers[2]].bytes;
         bool found = false;
         while (channel->directory_entry != DOS_UNUSED) {
+            if (directory_patterns_exhausted(unit, channel, patterns[DOS_DIRECTORY_MATCHED_OFFSET])) {
+                channel->directory_entry = DOS_UNUSED;
+                break;
+            }
             const uint8_t* const entry = source->bytes + channel->directory_entry;
             channel->directory_entry =
                 channel->directory_entry == DISKIMAGE_SECTOR_SIZE - DISKIMAGE_DIRECTORY_ENTRY_SIZE
                     ? DOS_UNUSED
                     : channel->directory_entry + DISKIMAGE_DIRECTORY_ENTRY_SIZE;
-            if (directory_entry_matches(unit, channel, channel->media.slot, entry)) {
+            if (directory_entry_matches(unit, channel, channel->media.slot, entry,
+                                        &patterns[DOS_DIRECTORY_MATCHED_OFFSET],
+                                        patterns[DOS_DIRECTORY_SCANS_OFFSET])) {
                 directory_name(entry, name);
                 number = entry[DOS_DIRECTORY_BLOCKS_LOW] | ((uint16_t)entry[DOS_DIRECTORY_BLOCKS_HIGH] << 8u);
                 found = true;
@@ -8701,10 +9336,11 @@ static bool prepare_directory_line(dos_unit_t* const unit, dos_media_bank_t* con
         }
         if (!found) {
             // Yield even at the terminal link. The next call formats MSGFRE.
-            const uint8_t next_track = source->bytes[0];
-            const uint8_t next_sector = source->bytes[1];
+            const bool exhausted = directory_patterns_exhausted(unit, channel, patterns[DOS_DIRECTORY_MATCHED_OFFSET]);
+            const uint8_t next_track = exhausted ? 0 : source->bytes[0];
+            const uint8_t next_sector = exhausted ? 0 : source->bytes[1];
             source->resident = false;
-            if (next_track == channel->directory_track && next_sector == channel->directory_sector) {
+            if (!exhausted && next_track == channel->directory_track && next_sector == channel->directory_sector) {
                 channel->ready = false;
                 dos_status(unit, model, DOS_STATUS_READ_ERROR, next_track, next_sector);
                 return false;
@@ -8713,6 +9349,9 @@ static bool prepare_directory_line(dos_unit_t* const unit, dos_media_bank_t* con
             channel->directory_sector = next_sector;
             channel->directory_entry = 0;
             if (channel->directory_track == 0) {
+                if (exhausted) {
+                    channel->both_drives = false;
+                }
                 channel->directory = DOS_DIRECTORY_FOOTER;
             }
             return false;
@@ -8724,20 +9363,33 @@ static bool prepare_directory_line(dos_unit_t* const unit, dos_media_bank_t* con
         }
         memset(name, ' ', sizeof(name));
         memcpy(name, "BLOCKS FREE.", sizeof("BLOCKS FREE.") - 1u);
-        dos_media_ref_t other;
-        if (channel->both_drives &&
-            dos_media_reference(media, channel->media.unit, channel->media.slot ^ 1u, &other) == DOS_MEDIA_OK) {
+        uint8_t* const patterns = unit->buffers[channel->buffers[2]].bytes;
+        if (directory_patterns_exhausted(unit, channel, patterns[DOS_DIRECTORY_MATCHED_OFFSET])) {
+            channel->both_drives = false;
+        }
+        if (channel->both_drives) {
+            dos_media_ref_t other;
+            if (dos_media_reference(media, channel->media.unit, channel->media.slot ^ 1u, &other) != DOS_MEDIA_OK ||
+                other.identity != channel->media.identity) {
+                channel->ready = false;
+                dos_status(unit, model, DOS_STATUS_READ_ERROR, 0, 0);
+                return false;
+            }
             // Continue with the peer's header after this drive's footer,
             // without repeating the load address or ending the stream.
             channel->media = other;
             unit->selected_drive = other.slot;
             channel->both_drives = false;
+            if (patterns[DOS_DIRECTORY_SCANS_OFFSET] != 0) {
+                --patterns[DOS_DIRECTORY_SCANS_OFFSET];
+            }
             channel->directory = DOS_DIRECTORY_HEADER;
             const dos_directory_cursor_t* const resume = &channel->directory_resume;
             const bool resume_matches =
                 channel->directory_resume_pending && resume->identity == other.identity &&
                 resume->slot == other.slot && resume->phase == DOS_DIRECTORY_ENTRIES;
             if (resume_matches) {
+                patterns[DOS_DIRECTORY_MATCHED_OFFSET] = resume->matched;
                 channel->directory_track = resume->track;
                 channel->directory_sector = resume->sector;
                 channel->directory_entry = resume->entry;
@@ -8779,6 +9431,19 @@ static bool prepare_directory_line(dos_unit_t* const unit, dos_media_bank_t* con
 static bool directory_lookahead_step(dos_unit_t* const unit, dos_media_bank_t* const media,
                                      dos_channel_t* const channel, dos_directory_cursor_t* const cursor,
                                      bool* const complete) {
+    // ROM sources:
+    // https://github.com/mist64/cbmsrc/blob/01bd60f162ef92212ef0cb67546ae8f42be34168/DOS_4040/open
+    // https://github.com/mist64/cbmsrc/blob/01bd60f162ef92212ef0cb67546ae8f42be34168/DOS_8250/open
+    // https://github.com/mist64/cbmsrc/blob/01bd60f162ef92212ef0cb67546ae8f42be34168/DOS_4040/lstdir
+    // https://github.com/mist64/cbmsrc/blob/01bd60f162ef92212ef0cb67546ae8f42be34168/DOS_8250/lstdir
+    // https://github.com/mist64/cbmsrc/blob/01bd60f162ef92212ef0cb67546ae8f42be34168/DOS_4040/trnsfr
+    // https://github.com/mist64/cbmsrc/blob/01bd60f162ef92212ef0cb67546ae8f42be34168/DOS_8250/trnsfr
+    //
+    // LOADIR/STDIR fill the initial 256-byte listing buffer (eight 32-byte
+    // rows) and invoke one trailing GETNAM/FNDFIL search before LOADIR copies
+    // DRVNUM to LSTDRV and returns without ENDCMD. Advance that trailing
+    // search one sector per cooperative pass so DRVNUM/LSTDRV reflect any
+    // peer-drive switch without rendering extra rows prematurely.
     const dos_model_t model = media->units[channel->media.unit].model;
     dos_buffer_t* const source = &unit->buffers[channel->buffers[1]];
     *complete = false;
@@ -8796,14 +9461,21 @@ static bool directory_lookahead_step(dos_unit_t* const unit, dos_media_bank_t* c
         return true;
     }
     if (cursor->track == 0) {
-        dos_media_ref_t other;
-        if (!cursor->both_drives ||
-            dos_media_reference(media, channel->media.unit, cursor->slot ^ 1u, &other) != DOS_MEDIA_OK) {
+        if (directory_patterns_exhausted(unit, channel, cursor->matched)) {
+            cursor->both_drives = false;
+        }
+        if (!cursor->both_drives) {
             *complete = true;
             return true;
         }
+        dos_media_ref_t other;
+        if (dos_media_reference(media, channel->media.unit, cursor->slot ^ 1u, &other) != DOS_MEDIA_OK ||
+            other.identity != cursor->identity) {
+            channel->ready = false;
+            dos_status(unit, model, DOS_STATUS_READ_ERROR, 0, 0);
+            return false;
+        }
         cursor->slot = other.slot;
-        cursor->identity = other.identity;
         cursor->track = directory_track(model);
         cursor->sector = DOS_DIRECTORY_FIRST_SECTOR;
         cursor->entry = 0;
@@ -8840,21 +9512,38 @@ static bool directory_lookahead_step(dos_unit_t* const unit, dos_media_bank_t* c
         source->resident = true;
     }
 
+    const uint8_t* const patterns = unit->buffers[channel->buffers[2]].bytes;
+    const uint8_t base_scans = patterns[DOS_DIRECTORY_SCANS_OFFSET];
+    const uint8_t scans = cursor->slot != channel->media.slot && base_scans != 0 ? (uint8_t)(base_scans - 1u)
+                                                                                 : base_scans;
     while (cursor->entry != DOS_UNUSED) {
+        if (directory_patterns_exhausted(unit, channel, cursor->matched)) {
+            cursor->track = 0;
+            cursor->sector = 0;
+            cursor->entry = 0;
+            if (cursor->slot == channel->media.slot) {
+                cursor->both_drives = false;
+            }
+            *complete = true;
+            return true;
+        }
         const uint8_t* const entry = source->bytes + cursor->entry;
         cursor->entry = cursor->entry == DISKIMAGE_SECTOR_SIZE - DISKIMAGE_DIRECTORY_ENTRY_SIZE
                             ? DOS_UNUSED
                             : cursor->entry + DISKIMAGE_DIRECTORY_ENTRY_SIZE;
-        if (directory_entry_matches(unit, channel, cursor->slot, entry)) {
+        uint8_t candidate_matched = cursor->matched;
+        if (directory_entry_matches(unit, channel, cursor->slot, entry, &candidate_matched, scans)) {
             *complete = true;
             return true;
         }
+        cursor->matched = candidate_matched;
     }
 
-    const uint8_t next_track = source->bytes[0];
-    const uint8_t next_sector = source->bytes[1];
+    const bool exhausted = directory_patterns_exhausted(unit, channel, cursor->matched);
+    const uint8_t next_track = exhausted ? 0 : source->bytes[0];
+    const uint8_t next_sector = exhausted ? 0 : source->bytes[1];
     source->resident = false;
-    if (next_track == cursor->track && next_sector == cursor->sector) {
+    if (!exhausted && next_track == cursor->track && next_sector == cursor->sector) {
         channel->ready = false;
         dos_status(unit, model, DOS_STATUS_READ_ERROR, next_track, next_sector);
         return false;
@@ -8862,6 +9551,9 @@ static bool directory_lookahead_step(dos_unit_t* const unit, dos_media_bank_t* c
     cursor->track = next_track;
     cursor->sector = next_sector;
     cursor->entry = 0;
+    if (exhausted && cursor->slot == channel->media.slot) {
+        cursor->both_drives = false;
+    }
     return true;
 }
 
@@ -8874,6 +9566,7 @@ static bool directory_snapshot_commit_lookahead(dos_unit_t* const unit, dos_chan
 
     if ((channel->directory == DOS_DIRECTORY_ENTRIES || channel->directory == DOS_DIRECTORY_HEADER) &&
         cursor->identity == channel->media.identity && cursor->slot == channel->media.slot) {
+        unit->buffers[channel->buffers[2]].bytes[DOS_DIRECTORY_MATCHED_OFFSET] = cursor->matched;
         channel->directory_track = cursor->track;
         channel->directory_sector = cursor->sector;
         channel->traversed = cursor->traversed;
@@ -8965,6 +9658,7 @@ static void directory_snapshot_work(dos_unit_t* const unit, dos_media_bank_t* co
                 .entry = channel->directory_entry,
                 .phase = channel->directory,
                 .slot = channel->media.slot,
+                .matched = unit->buffers[channel->buffers[2]].bytes[DOS_DIRECTORY_MATCHED_OFFSET],
                 .both_drives = channel->both_drives,
             };
             work->phase = DOS_DIRECTORY_WORK_LOOKAHEAD;
@@ -8995,7 +9689,7 @@ static unsigned int directory_stage(dos_unit_t* const unit, dos_media_bank_t* co
     // GETDIR advances listing bytes as they are consumed. FIFO preview leaves
     // the initial fill and each later row resident across interruptions.
     *eoi = false;
-    if (!channel->ready ||
+    if (capacity == 0 || !channel->ready ||
         (unit->directory_work.phase != DOS_DIRECTORY_WORK_IDLE &&
          unit->directory_work.channel < DOS_FILE_CHANNEL_COUNT &&
          channel == &unit->channels[unit->directory_work.channel])) {
@@ -9119,7 +9813,7 @@ static bool next_byte(dos_unit_t* const unit, dos_media_bank_t* const media, dos
     // RDBYT/DBLBUF switch and refill buffers at a sector boundary. Here
     // position 256 selects the other owned buffer and follows the old link,
     // with load_buffer restarting the payload at 2. The traversed-sector
-    // bound and failed-read returns are M2 safeguards, not retry emulation.
+    // bound and failed-read returns are host safeguards, not retry emulation.
     if (channel->position == DISKIMAGE_SECTOR_SIZE) {
         if (bytes[0] == 0 ||
             channel->traversed++ >=
@@ -9213,10 +9907,15 @@ unsigned int dos_stage(dos_unit_t* const unit, dos_media_bank_t* const media, co
     // progresses. A FIFO burst may contain an unconsumed suffix after TALK
     // interruption, so preview must not commit that suffix as ROM GET progress.
     // The burst limit also bounds preview's use of the two shared buffer caches.
-    vet(channel < DOS_FILE_CHANNEL_COUNT && capacity <= DOS_STAGE_CAPACITY, "invalid native staging window");
+    vet(channel < DOS_FILE_CHANNEL_COUNT && capacity <= DOS_STAGE_CAPACITY && eoi != NULL &&
+            (capacity == 0 || output != NULL),
+        "invalid native staging window");
+    *eoi = false;
+    if (capacity == 0) {
+        return 0;
+    }
     dos_channel_t* const state = &unit->channels[channel];
     if (state->allocated && state->file_type == DISKIMAGE_FTYPE_REL) {
-        *eoi = false;
         if (!state->ready) {
             return 0;
         }
@@ -9247,9 +9946,10 @@ unsigned int dos_stage(dos_unit_t* const unit, dos_media_bank_t* const media, co
         }
     }
 
-    // M2 retires a ready channel and publishes generic 23 if no byte could be
-    // staged. Failure after a nonempty prefix returns that prefix without EOI,
-    // deferring the error until progress reaches it, unlike full ROM ERROR.
+    // Host policy retires a ready channel and publishes generic 23 if no byte
+    // could be staged. Failure after a nonempty prefix returns that prefix
+    // without EOI, deferring the error until progress reaches it, unlike full
+    // ROM ERROR.
     if (length == 0 && unit->channels[channel].ready) {
         unit->channels[channel].ready = false;
         dos_status(unit, media->units[cursor.media.unit].model, DOS_STATUS_READ_ERROR, 0, 0);
@@ -9319,9 +10019,35 @@ void dos_get(dos_unit_t* const unit, dos_media_bank_t* const media, const uint8_
     for (unsigned int index = 0; index < count; ++index) {
         uint8_t byte;
         bool eoi;
+        const uint8_t before_active = state->active;
+        const uint16_t before_pos = state->position;
         // Exceeding the staged prefix violates the transport/core contract.
         // Preparing or cancelling unconsumed FIFO bytes must not commit them.
-        vet(next_byte(unit, media, &unit->channels[channel], &byte, &eoi), "native GET exceeded its staged prefix");
+        vet(next_byte(unit, media, state, &byte, &eoi), "native GET exceeded its staged prefix");
+        if (state->access != DOS_ACCESS_DIRECT) {
+            if (state->pointer_mode) {
+                if (state->active != before_active &&
+                    unit->buffers[state->buffers[state->active]].bytes[0] != 0) {
+                    unit->selected_drive = state->media.slot;
+                }
+            } else if (before_pos == DISKIMAGE_SECTOR_SIZE - 2u &&
+                       state->position == DISKIMAGE_SECTOR_SIZE - 1u) {
+                const uint8_t* const cur = unit->buffers[state->buffers[state->active]].bytes;
+                if (cur[0] != 0) {
+                    dos_buffer_t* const alt = &unit->buffers[state->buffers[state->active ^ 1u]];
+                    if (!alt->resident || alt->track != cur[0] || alt->sector != cur[1]) {
+                        alt->track = cur[0];
+                        alt->sector = cur[1];
+                        alt->failed = read_sector(unit, media, state->media, cur[0], cur[1], alt->bytes) != DOS_MEDIA_OK;
+                        alt->resident = true;
+                    }
+                    if (!alt->failed && alt->bytes[0] != 0) {
+                        // RD1 calls SETDRN at byte 253 only when the next block links further.
+                        unit->selected_drive = state->media.slot;
+                    }
+                }
+            }
+        }
     }
 }
 

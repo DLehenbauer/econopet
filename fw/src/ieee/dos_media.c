@@ -14,7 +14,9 @@
  *
  * Validation, mount generations, dirty tracking, and flush-before-rebind are
  * host-storage policies, not translated ROM algorithms. Only BAM location
- * selection below directly follows the ROM's model-specific tables.
+ * selection below directly follows the ROM's model-specific tables for the
+ * selected targets in tools/drive-roms/drive-emulation-roms.json (4040 DOS 2.0
+ * revision 2, single-sided 8050 MPI, and double-sided 8250 MPI DOS 2.7).
  * DOS_MEDIA_* results describe storage/lifetime failures, not command-channel
  * status numbers. The DOS caller decides how to expose them to the controller.
  *

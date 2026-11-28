@@ -91,6 +91,7 @@ static int term_inject_last;
 static void (*diag_loop_handler)(diag_session_t*);
 static void (*diag_complete_handler)(void);
 static void (*spi_read_observer)(uint32_t);
+static bool spi_read_observing;
 static void (*system_reset_handler)(void);
 static void (*sleep_handler)(uint64_t);
 static pet_keyboard_model_t physical_keyboard_model;
@@ -404,11 +405,26 @@ static uint8_t spi_read_at_raw(uint32_t addr) {
     return fault_read(addr, mock_ram[addr]);
 }
 
-/** Preserve isolated register reads while recording their last address and result. */
-uint8_t spi_read_at(uint32_t addr) {
+/** Notify once per read transaction, allowing observers to inspect memory without recursion. */
+static void observe_spi_read(uint32_t addr) {
+    if (spi_read_observer != NULL && !spi_read_observing) {
+        spi_read_observing = true;
+        spi_read_observer(addr);
+        spi_read_observing = false;
+    }
+}
+
+/** Record a register read without notifying again for bytes within a bulk transaction. */
+static uint8_t spi_read_recorded(uint32_t addr) {
     spi_cursor_addr = addr & MOCK_SPI_ADDR_MASK;
     spi_latched_rx = spi_read_at_raw(spi_cursor_addr);
     return spi_latched_rx;
+}
+
+/** Preserve isolated register reads while observing the transaction and recording its result. */
+uint8_t spi_read_at(uint32_t addr) {
+    observe_spi_read(addr);
+    return spi_read_recorded(addr);
 }
 
 unsigned int mock_spi_access_count(void) { return spi_access_count; }
@@ -428,15 +444,13 @@ unsigned int mock_spi_read_count(void) { return spi_read_count; }
 // Report bulk writes independently of their per-byte register accesses.
 unsigned int mock_spi_write_count(void) { return spi_write_count; }
 
-/** Install an optional callback notified before each bulk spi_read() burst. */
+/** Install an optional callback notified before each isolated read or bulk burst. */
 void mock_spi_read_set_observer(void (*observer)(uint32_t addr)) { spi_read_observer = observer; }
 
 // Reads consecutive mocked addresses into the caller's buffer.
 void spi_read(uint32_t addr, size_t byteLength, uint8_t* pDest) {
     ++spi_read_count;
-    if (spi_read_observer != NULL) {
-        spi_read_observer(addr);
-    }
+    observe_spi_read(addr);
     if (addr == ECONOPET_WB_KBD_BASE_ADDR) {
         ck_assert_uint_eq(byteLength, sizeof(physical_matrix));
         memcpy(pDest, physical_matrix, sizeof(physical_matrix));
@@ -448,7 +462,7 @@ void spi_read(uint32_t addr, size_t byteLength, uint8_t* pDest) {
         return;
     }
     for (size_t i = 0; i < byteLength; i++) {
-        pDest[i] = spi_read_at(addr + i);
+        pDest[i] = spi_read_recorded(addr + i);
     }
 }
 
@@ -809,6 +823,7 @@ void mock_reset(void) {
     diag_loop_handler = NULL;
     diag_complete_handler = NULL;
     spi_read_observer = NULL;
+    spi_read_observing = false;
     system_reset_handler = NULL;
     sleep_handler = NULL;
     text_mode_lower = true;

@@ -41,7 +41,7 @@
  */
 #define DRIVE_DIAG_CASE_TIMEOUT_US UINT64_C(240000000)
 
-_Static_assert(DT_TOTAL_CASES == 468u, "drive diagnostic catalog count drifted from 468 checks");
+_Static_assert(DT_TOTAL_CASES == 565u, "drive diagnostic catalog count drifted from 565 checks");
 
 /** Suite indices in execution order, matching run_pass() in prgs/drive-test/drive-test.c. */
 typedef enum {
@@ -61,7 +61,11 @@ typedef enum {
     DRIVE_SUITE_RAW_BLOCK,
     /** Sector-boundary lengths, append/replace, wildcard scratch, B-A/B-F, I/V, quick format, and zones. */
     DRIVE_SUITE_MAINT,
-    /** Full-disk DUPLICATE checks in both directions on representative 4040/8050/8250 units. */
+    /** Parser, BAM version, OPEN/directory, COPY/limits, block/pool/reset, and 24-channel bus checks. */
+    DRIVE_SUITE_DOS_EXT,
+    /** Extended REL streaming, NUL trim, super-side, ADDREL lookahead, and ROM 4 KERNAL I/O checks. */
+    DRIVE_SUITE_REL_KERNAL,
+    /** Full-disk DUPLICATE checks in both directions across all four dual-drive units. */
     DRIVE_SUITE_DUPLICATE,
     /** Total number of suites in diag_plan_drive. */
     DRIVE_SUITE_COUNT,
@@ -95,10 +99,37 @@ static void resolve_ordinal(const uint16_t ordinal, diag_drive_case_t* const out
     fatal("drive diagnostic suite counts do not cover ordinal %u", (unsigned)ordinal);
 }
 
+/** Return true when a multi-drive or multi-unit phase can legitimately fail on actual_slot. */
+static bool phase_allows_failed_slot(const uint8_t phase, const uint8_t expected_slot, const uint8_t actual_slot) {
+    // Reject out-of-range slot indices unconditionally.
+    if (actual_slot >= DT_SLOT_COUNT) {
+        return false;
+    }
+
+    // Permit partner-drive failures on dual-drive phases and any valid slot on 4-unit bus phases.
+    switch (phase) {
+    case DT_PHASE_CROSS_COPY:
+    case DT_PHASE_KEYWORDS_ASCHEX:
+    case DT_PHASE_DEFAULT_DRIVE:
+    case DT_PHASE_LOAD_STAR:
+    case DT_PHASE_SEAM_REOPEN:
+    case DT_PHASE_DIR_DUAL:
+    case DT_PHASE_COPY_EXT:
+    case DT_PHASE_NEW_LIMITS:
+        return (actual_slot ^ expected_slot) == 1u;
+    case DT_PHASE_USER_RESETS:
+    case DT_PHASE_BUS_24CH:
+    case DT_PHASE_PEER_DESTRUCT:
+        return true;
+    default:
+        return false;
+    }
+}
+
 /** Verify that the mailbox's self-reported (phase, slot) matches the catalog ordinal. */
 static bool drive_verify_snapshot(const diag_target_snapshot_t* const snap, const uint16_t check_ordinal,
                                   char* const out, const size_t out_size) {
-    // Reject ordinals past the end of the 468-check catalog.
+    // Reject ordinals past the end of the 565-check catalog.
     if (check_ordinal >= DT_TOTAL_CASES) {
         snprintf(out, out_size, "target check ordinal %u exceeds catalog (%u)", (unsigned)check_ordinal + 1u,
                  (unsigned)DT_TOTAL_CASES);
@@ -108,10 +139,9 @@ static bool drive_verify_snapshot(const diag_target_snapshot_t* const snap, cons
     // Compare the target's published phase and slot against the host's expected descriptor.
     diag_drive_case_t expected;
     resolve_ordinal(check_ordinal, &expected);
-    // Cross-copy verifies source retention within the destination's check, so a failure can name either drive.
-    const bool source_failure = snap->state == TARGET_DIAG_STATE_FAILED && expected.phase == DT_PHASE_CROSS_COPY &&
-                                snap->slot == (expected.slot ^ 1u);
-    if (snap->phase != expected.phase || (snap->slot != expected.slot && !source_failure)) {
+    const bool peer_failure =
+        snap->state == TARGET_DIAG_STATE_FAILED && phase_allows_failed_slot(expected.phase, expected.slot, snap->slot);
+    if (snap->phase != expected.phase || (snap->slot != expected.slot && !peer_failure)) {
         snprintf(out, out_size, "mailbox drift at check #%u: expected phase %u slot %u, got phase %u slot %u",
                  (unsigned)check_ordinal + 1u, (unsigned)expected.phase, (unsigned)expected.slot, (unsigned)snap->phase,
                  (unsigned)snap->slot);
@@ -224,21 +254,34 @@ static void drive_format_failure(const diag_target_snapshot_t* const snap, char*
     const char* const label =
         snap->detail_id < DT_ERR_COUNT ? dt_detail_hdmi_names[snap->detail_id] : "unexpected failure";
 
+    // Prefix the actual unit/drive when a multi-drive or multi-unit check failed off its nominal slot.
+    char slot_prefix[12] = "";
+    if (snap->completed < DT_TOTAL_CASES && snap->slot < DT_SLOT_COUNT) {
+        diag_drive_case_t expected;
+        resolve_ordinal(snap->completed, &expected);
+        if (snap->slot != expected.slot) {
+            snprintf(slot_prefix, sizeof(slot_prefix), "U%u/D%u ", (unsigned)dt_slots[snap->slot].device,
+                     (unsigned)dt_slots[snap->slot].drive);
+        }
+    }
+
     // Handshake timeouts report the assembly wait stage in actual and the raw VIA port B byte in aux1.
     if (snap->detail_id == DT_ERR_TIMEOUT) {
-        snprintf(out, out_size, "%s (stage %u, VIA $%02X)", label, (unsigned)snap->actual, (unsigned)snap->aux1);
+        snprintf(out, out_size, "%s%s (stage %u, VIA $%02X)", slot_prefix, label, (unsigned)snap->actual,
+                 (unsigned)snap->aux1);
         return;
     }
 
     // Include physical track/sector coordinates when aux0 carries a non-zero 1-based track.
     if (snap->aux0 != 0) {
-        snprintf(out, out_size, "%s at +%u (T%u/S%u): expected $%02X, got $%02X", label, (unsigned)snap->offset,
-                 (unsigned)snap->aux0, (unsigned)snap->aux1, (unsigned)snap->expected, (unsigned)snap->actual);
+        snprintf(out, out_size, "%s%s at +%u (T%u/S%u): expected $%02X, got $%02X", slot_prefix, label,
+                 (unsigned)snap->offset, (unsigned)snap->aux0, (unsigned)snap->aux1, (unsigned)snap->expected,
+                 (unsigned)snap->actual);
         return;
     }
 
     // Format ordinary stream or status mismatches with byte offset and hex expected/actual bytes.
-    snprintf(out, out_size, "%s at +%u: expected $%02X, got $%02X", label, (unsigned)snap->offset,
+    snprintf(out, out_size, "%s%s at +%u: expected $%02X, got $%02X", slot_prefix, label, (unsigned)snap->offset,
              (unsigned)snap->expected, (unsigned)snap->actual);
 }
 
@@ -440,8 +483,33 @@ void diag_drive_resolve_case(const size_t suite_index, const size_t case_index, 
         break;
     }
 
+    case DRIVE_SUITE_DOS_EXT:
+        // First 18 parser/BAM/OPEN/dir/COPY/limit checks across all 3 reps, then 5 block/pool/reset checks per rep,
+        // followed by the 2 global 4-unit bus-pressure and 3-peer destructive-isolation checks.
+        if (case_index < DT_REP_SLOT_COUNT * DT_DOS_PRE_STEPS_PER_REP) {
+            slot = dt_rep_slots[case_index / DT_DOS_PRE_STEPS_PER_REP];
+            phase = dt_dos_ext_phases[case_index % DT_DOS_PRE_STEPS_PER_REP];
+        } else if (case_index < DT_REP_SLOT_COUNT * DT_DOS_EXT_STEPS_PER_REP) {
+            const size_t rem = case_index - DT_REP_SLOT_COUNT * DT_DOS_PRE_STEPS_PER_REP;
+            slot = dt_rep_slots[rem / DT_DOS_BLK_STEPS_PER_REP];
+            phase = dt_dos_ext_phases[DT_DOS_PRE_STEPS_PER_REP + (rem % DT_DOS_BLK_STEPS_PER_REP)];
+        } else if (case_index == DT_REP_SLOT_COUNT * DT_DOS_EXT_STEPS_PER_REP) {
+            slot = 0u;
+            phase = DT_PHASE_BUS_24CH;
+        } else {
+            slot = 4u;
+            phase = DT_PHASE_PEER_DESTRUCT;
+        }
+        break;
+
+    case DRIVE_SUITE_REL_KERNAL:
+        // Six extended REL (including D82 super-side group 1 and ADDREL lookahead) + ROM 4 KERNAL checks per rep.
+        slot = dt_rep_slots[case_index / DT_REL_EXT_STEPS_PER_REP];
+        phase = dt_rel_kernal_phases[case_index % DT_REL_EXT_STEPS_PER_REP];
+        break;
+
     case DRIVE_SUITE_DUPLICATE: {
-        // Seed source, duplicate to target, verify target, and verify source in both directions on units 8..10.
+        // Seed source, duplicate to target, verify target, and verify source in both directions on units 8..11.
         const size_t dir_idx = case_index / DT_DUP_STEPS_PER_DIR;
         const size_t step = case_index % DT_DUP_STEPS_PER_DIR;
         const size_t unit = dir_idx / DT_DRIVES_PER_DEVICE;
@@ -515,7 +583,7 @@ static void drive_run_case(const diag_suite_t* const suite, const size_t index) 
         .run_case = drive_run_case,                                                                                    \
     }
 
-/** Nine generated suites covering all 468 virtual IEEE-488 drive checks. */
+/** Eleven generated suites covering all 565 virtual IEEE-488 drive checks. */
 static const diag_suite_t drive_suites[DRIVE_SUITE_COUNT] = {
     DRIVE_SUITE_ENTRY(DRIVE_SUITE_FORMAT, "Disk Format", DT_SUITE_FORMAT_COUNT),
     DRIVE_SUITE_ENTRY(DRIVE_SUITE_SMOKE, "Single-Drive Smoke", DT_SUITE_SMOKE_COUNT),
@@ -525,6 +593,8 @@ static const diag_suite_t drive_suites[DRIVE_SUITE_COUNT] = {
     DRIVE_SUITE_ENTRY(DRIVE_SUITE_REL, "Relative Files", DT_SUITE_REL_COUNT),
     DRIVE_SUITE_ENTRY(DRIVE_SUITE_RAW_BLOCK, "Raw Block Access", DT_SUITE_RAW_BLOCK_COUNT),
     DRIVE_SUITE_ENTRY(DRIVE_SUITE_MAINT, "Boundaries & Maintenance", DT_SUITE_MAINT_COUNT),
+    DRIVE_SUITE_ENTRY(DRIVE_SUITE_DOS_EXT, "DOS Edge Cases & Bus Pool", DT_SUITE_DOS_EXT_COUNT),
+    DRIVE_SUITE_ENTRY(DRIVE_SUITE_REL_KERNAL, "Extended REL & KERNAL I/O", DT_SUITE_REL_KERNAL_COUNT),
     DRIVE_SUITE_ENTRY(DRIVE_SUITE_DUPLICATE, "Disk Duplicate", DT_SUITE_DUPLICATE_COUNT),
 };
 
