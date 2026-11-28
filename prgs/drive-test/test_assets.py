@@ -358,6 +358,33 @@ class DriveTestAssetTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "trailing super-side"):
                 vice_vet.audit_disk_image(img_path)
 
+            # Accept locked ordinary ($C1..$C3) and locked REL ($C4) entries, deduplicating base file types
+            # while still running full REL validation on $C4 and rejecting unclosed/replaced ($A2/$62) flags.
+            _, _, _, _, d64_offsets = vice_vet.disk_geometry(len(d64_clean))
+            locked_prg = bytearray(d64_clean)
+            locked_prg[d64_offsets[18, 1] + 2] = 0xC2
+            d64_path.write_bytes(locked_prg)
+            self.assertEqual(vice_vet.audit_disk_image(d64_path), {"files": 1, "types": 1, "claimed_blocks": 3})
+
+            locked_d82 = bytearray(clean)
+            locked_d82[d82_offsets[39, 1] + 2] = 0xC1
+            locked_d82[d82_offsets[39, 1] + 34] = 0xC4
+            img_path.write_bytes(locked_d82)
+            self.assertEqual(vice_vet.audit_disk_image(img_path)["types"], 2)
+
+            bad_locked_rel = bytearray(locked_d82)
+            bad_locked_rel[d82_offsets[1, 2] + 3] = 0
+            img_path.write_bytes(bad_locked_rel)
+            with self.assertRaisesRegex(ValueError, "bad side header"):
+                vice_vet.audit_disk_image(img_path)
+
+            for bad_ftype in (0x42, 0x92, 0xA2, 0xE2):
+                bad_flags = bytearray(d64_clean)
+                bad_flags[d64_offsets[18, 1] + 2] = bad_ftype
+                d64_path.write_bytes(bad_flags)
+                with self.assertRaisesRegex(ValueError, "entry type"):
+                    vice_vet.audit_disk_image(d64_path)
+
 
 if __name__ == "__main__":
     unittest.main()

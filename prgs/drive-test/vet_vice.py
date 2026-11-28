@@ -65,6 +65,7 @@ PAGE_SIZE = 256
 SIDE_POINTERS = 120
 SIDES_PER_GROUP = 6
 SUPER_GROUPS = 91
+LOCKED_FILE_MASK = 0x40
 CLOSED_FILE_TYPES = (0x81, 0x82, 0x83, 0x84)
 
 
@@ -162,16 +163,17 @@ def audit_disk_image(path: Path) -> dict[str, int]:
             ftype = entry[2]
             if ftype == 0:
                 continue
-            _require(ftype in CLOSED_FILE_TYPES, f"{path.name}: unclosed/locked/invalid entry type ${ftype:02X}")
+            base_type = ftype & ~LOCKED_FILE_MASK
+            _require(base_type in CLOSED_FILE_TYPES, f"{path.name}: unclosed/invalid entry type ${ftype:02X}")
             name = entry[5:21].rstrip(b"\xa0")
             _require(len(name) > 0 and name not in seen_names, f"{path.name}: duplicate or empty filename {name!r}")
             seen_names.add(name)
-            seen_types.add(ftype)
+            seen_types.add(base_type)
             file_count += 1
 
             before_claimed = len(claimed)
             data_pages = walk_chain((entry[3], entry[4]))
-            if ftype == 0x84:
+            if base_type == 0x84:
                 rec_len = entry[23]
                 _require(1 <= rec_len <= 255, f"{path.name}: invalid REL record length {rec_len}")
                 root = (entry[21], entry[22])
