@@ -380,7 +380,7 @@ START_TEST(test_browser_formats_and_sorting) {
     make_file("Alpha.d64");
     make_file("beta.d80");
     make_file("gamma.D82");
-    make_file("legacy.hdd");
+    make_file("legacy.img");
     make_file("ignored.txt");
     menu_browser_t browser = {.path = MENU_BROWSER_ROOT};
     ck_assert(menu_browser_refresh(&browser));

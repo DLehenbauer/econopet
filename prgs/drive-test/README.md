@@ -212,7 +212,8 @@ ROM 4 IEEE handshake sequence. The full VICE run executes these implemented
 checks against the selected original drive ROMs. Execution on supported
 EconoPET hardware remains outstanding.
 VICE's block-command handlers corroborate the counted and raw operations
-without establishing exact cursor behavior (see `docs/dev/drive-direct-block-reset.md`).
+without establishing exact cursor behavior (documented on the block-command
+workers in [`dos.c`](../../fw/src/ieee/dos.c)).
 
 Production FPGA/firmware simulations exercise the production virtual-tape
 callback and `LD210` buffer restore (`tape_callback_test.cpp`), and focused

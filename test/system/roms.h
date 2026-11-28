@@ -18,7 +18,7 @@ extern "C" {
 namespace test_rom {
 enum class Set { Upgrade, Rom4, Waterloo };
 
-// Revision-specific entries from .github/instructions/ieee.instructions.md's PET ledger.
+// Revision-specific entries from docs/dev/PET/ieee-pet-rom.md.
 struct CommodoreEntries {
     econopet::CpuAddress Cint, Talk, Listen, List1, Isour, Secondary, Scatn;
     econopet::CpuAddress Er001, Tksa, Tkatn;

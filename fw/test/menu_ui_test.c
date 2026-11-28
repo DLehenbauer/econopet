@@ -1669,11 +1669,11 @@ START_TEST(test_uart_line_endings) {
 END_TEST
 
 // Picker filtering follows native media support, including case-insensitive D82.
-START_TEST(test_native_formats_include_d82_and_exclude_hdd) {
+START_TEST(test_native_formats_include_d82_and_exclude_unsupported) {
     make_file("alpha.D64");
     make_file("beta.d80");
     make_file("gamma.D82");
-    make_file("legacy.hdd");
+    make_file("legacy.img");
     uint8_t* image = diskimage_test_make_d80();
     uint8_t* const expanded = realloc(image, DISKIMAGE_D82_SIZE);
     ck_assert_ptr_nonnull(expanded);
@@ -1838,7 +1838,7 @@ Suite* menu_ui_suite(void) {
     tcase_add_loop_test(cases, test_transient_directory_scan_failure, 0, 3);
     tcase_add_test(cases, test_uart_crlf_across_picker_transition);
     tcase_add_test(cases, test_uart_line_endings);
-    tcase_add_test(cases, test_native_formats_include_d82_and_exclude_hdd);
+    tcase_add_test(cases, test_native_formats_include_d82_and_exclude_unsupported);
     tcase_add_test(cases, test_empty_and_missing_directories);
     tcase_add_test(cases, test_deep_directories_do_not_grow_screen_stack);
     tcase_add_test(cases, test_model_paging_and_change);
