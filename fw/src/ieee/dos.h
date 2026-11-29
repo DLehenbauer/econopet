@@ -108,6 +108,8 @@ typedef struct {
     uint8_t kind;
     uint8_t phase;
     uint16_t visited[2];
+    /** DELFIL progress and BAM hops retained across a budgeted map selection. */
+    uint8_t chain_phase, map_hops;
     /** REL subroutine progress survives parking a COPY continuation in the union. */
     dos_rel_bulk_t rel;
     union {
@@ -149,6 +151,8 @@ typedef struct {
             uint8_t addfil_sec;
             uint8_t addfil_type;
             bool need_srchst;
+            /** Resume SRRE's directory reread before continuing SEARCH. */
+            bool need_srre;
             bool rel_one_more;
             bool rel_finish_tail;
             bool is_cpydtd;

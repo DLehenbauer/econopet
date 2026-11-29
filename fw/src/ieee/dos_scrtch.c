@@ -101,30 +101,59 @@ bool dos_delfil_step(dos_ctx_t* const ctx) {
     // block in BAM via `FRETS` and advancing via `NXTBUF` within `DOS_SLICE_SECTORS`
     // (stalling via `dos_stall` on cyclic chains) before running `MAPOUT` and `FRECHN`.
     dos_unit_t* const unit = ctx->unit;
-    if ((unit->bulk.phase & 0x80u) != 0u) {
-        unit->bulk.phase &= 0x7fu;
-        dos_opnird(ctx);
-        unit->bulk.visited[0] = 1u;
-    }
-    unit->sa = DOS_IRSA;
-    (void)dos_fndrch(unit);
+    for (;;) {
+        if (unit->bulk.chain_phase == DOS_DELFIL_HEAD) {
+            if (dos_setmap_sliced(ctx)) {
+                return true;
+            }
+            dos_frets(ctx);
+            unit->bulk.chain_phase = DOS_DELFIL_OPEN;
+        }
+        if (unit->bulk.chain_phase == DOS_DELFIL_OPEN) {
+            if (ctx->sector_io_count > DOS_SLICE_SECTORS - 2u) {
+                return true;
+            }
+            dos_opnird(ctx);
+            unit->bulk.chain_phase = DOS_DELFIL_LINK;
+        }
 
-    while (ctx->sector_io_count + 1u < DOS_SLICE_SECTORS) {
-        dos_setpnt(unit, 0u);
-        unit->track = dos_rdbyt(ctx);
-        unit->sector = dos_rdbyt(ctx);
-        if (unit->track == 0u) {
+        unit->sa = DOS_IRSA;
+        (void)dos_fndrch(unit);
+        if (unit->bulk.chain_phase == DOS_DELFIL_LINK) {
+            dos_setpnt(unit, 0u);
+            unit->track = dos_rdbyt(ctx);
+            unit->sector = dos_rdbyt(ctx);
+            unit->bulk.map_hops = 0u;
+            if (unit->track == 0u) {
+                unit->bulk.chain_phase = DOS_DELFIL_FINISH;
+            } else {
+                if (++unit->bulk.visited[0] > DOS_MAX_CHAIN_HOPS) {
+                    dos_stall(ctx);
+                }
+                unit->bulk.chain_phase = DOS_DELFIL_FREE;
+            }
+        }
+
+        // Preserve FRETS before NXTBUF, even when BAM traversal uses the rest of this slice.
+        if (unit->bulk.chain_phase == DOS_DELFIL_FREE) {
+            if (dos_setmap_sliced(ctx)) {
+                return true;
+            }
+            dos_frets(ctx);
+            unit->bulk.chain_phase = DOS_DELFIL_NEXT;
+        }
+        if (ctx->sector_io_count >= DOS_SLICE_SECTORS) {
+            return true;
+        }
+        if (unit->bulk.chain_phase == DOS_DELFIL_NEXT) {
+            (void)dos_nxtbuf(ctx);
+            unit->bulk.chain_phase = DOS_DELFIL_LINK;
+        } else {
             dos_mapout(ctx);
             dos_frechn(unit);
             return false;
         }
-        if (++unit->bulk.visited[0] > DOS_MAX_CHAIN_HOPS) {
-            dos_stall(ctx);
-        }
-        dos_frets(ctx);
-        (void)dos_nxtbuf(ctx);
     }
-    return true;
 }
 
 /** Free sector chain starting at `(unit->track, unit->sector)`, yielding `true` if sliced (`DELFIL`). */
@@ -133,17 +162,10 @@ bool dos_delfil_start(dos_ctx_t* const ctx, const uint8_t resume_phase) {
     // https://github.com/mist64/cbmsrc/blob/01bd60f162ef92212ef0cb67546ae8f42be34168/DOS_4040/scrtch#L48
     // https://github.com/mist64/cbmsrc/blob/01bd60f162ef92212ef0cb67546ae8f42be34168/DOS_8250/scrtch#L47
     //
-    // `DELFIL` frees the head `(TRACK, SECTOR)` via `FRETS`, opens `IRSA` via `OPNIRD`
-    // (deferring `OPNIRD` into the next slice with bit 7 set on `phase` if `< 2` sector
-    // I/Os remain), and walks `DEL2..DEL1` via `dos_delfil_step`.
+    // `DELFIL` frees the head before opening IRSA and preserves every native step across budgeted yields.
     dos_unit_t* const unit = ctx->unit;
-    dos_frets(ctx);
-    if (ctx->sector_io_count > DOS_SLICE_SECTORS - 2u) {
-        unit->bulk.kind = DOS_BULK_CHAIN;
-        unit->bulk.phase = (uint8_t)(resume_phase | 0x80u);
-        return true;
-    }
-    dos_opnird(ctx);
+    unit->bulk.chain_phase = DOS_DELFIL_HEAD;
+    unit->bulk.map_hops = 0u;
     unit->bulk.visited[0] = 1u;
     if (!dos_delfil_step(ctx)) {
         return false;

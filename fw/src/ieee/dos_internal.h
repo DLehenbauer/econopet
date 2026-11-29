@@ -366,6 +366,10 @@ typedef enum {
     DOS_SCAN_ADDREL,
     /** Free-slot directory scan when creating a new file entry (`addfil:ADDFIL`). */
     DOS_SCAN_ADDFIL,
+    /** Publish a known directory slot after the scan exhausted its tail budget. */
+    DOS_SCAN_ADDFIL_WRITE,
+    /** Allocate and publish a new directory sector on a fresh slice. */
+    DOS_SCAN_ADDFIL_EXTEND,
 } dos_scan_phase_t;
 
 /** Caller resume context when `ADDFIL` yields across `DOS_SLICE_SECTORS`. */
@@ -496,6 +500,15 @@ enum {
     /** `VALIDATE` final `MO10` / `WTMAPS` BAM writeback (`verdir:VD10` tail). */
     CHAIN_VALIDATE_WRITE_BAM = 10u,
 };
+/** Native DELFIL steps separated at sector-I/O boundaries. */
+typedef enum {
+    DOS_DELFIL_HEAD,
+    DOS_DELFIL_OPEN,
+    DOS_DELFIL_LINK,
+    DOS_DELFIL_FREE,
+    DOS_DELFIL_NEXT,
+    DOS_DELFIL_FINISH,
+} dos_delfil_phase_t;
 /** `SSTEST` return codes encoding `(N, V)` flags (`ER0..ER3` in `romtbl`). */
 typedef enum {
     /** `N = 0, V = 0`: target side sector is resident and data pointer is nonzero. */
@@ -656,6 +669,9 @@ uint8_t dos_freuse(dos_ctx_t* ctx, uint8_t* entry_off_out, uint8_t* byte_off_out
 
 /** Ensure the BAM sector covering `unit->track` is resident at `BMPNT` and return its track-entry offset (`SETMAP`). */
 uint8_t dos_setmap(dos_ctx_t* ctx);
+
+/** Select a chain block's BAM, returning true when its budgeted traversal must resume next slice. */
+bool dos_setmap_sliced(dos_ctx_t* ctx);
 
 /** Set `unit->jobnum = DOS_BAM0_BUF + unit->drvnum` (`SETBJ`). */
 void dos_setbj(dos_unit_t* unit);

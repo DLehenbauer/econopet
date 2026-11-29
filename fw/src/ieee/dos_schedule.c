@@ -160,6 +160,7 @@ bool dos_srchst_sliced(dos_ctx_t* const ctx, const dos_scan_phase_t phase, bool*
     // Runs `SRCHST`, yielding into `DOS_BULK_GROW_OR_SCAN` when `DOS_SLICE_SECTORS` is reached.
     dos_unit_t* const unit = ctx->unit;
     unit->bulk.u.scan.need_srchst = false;
+    unit->bulk.u.scan.need_srre = false;
     if (ctx->sector_io_count >= DOS_SLICE_SECTORS) {
         unit->bulk.u.scan.need_srchst = true;
         return arm_scan_yield(unit, phase, DOS_DIR_YIELD);
@@ -181,6 +182,11 @@ bool dos_srre_sliced(dos_ctx_t* const ctx, const dos_scan_phase_t phase, bool* c
     // Runs `SRRE`, yielding into `DOS_BULK_GROW_OR_SCAN` when `DOS_SLICE_SECTORS` is reached.
     dos_unit_t* const unit = ctx->unit;
     unit->bulk.u.scan.need_srchst = false;
+    unit->bulk.u.scan.need_srre = false;
+    if (ctx->sector_io_count > DOS_SLICE_SECTORS - 2u) {
+        unit->bulk.u.scan.need_srre = true;
+        return arm_scan_yield(unit, phase, DOS_DIR_YIELD);
+    }
     const dos_dir_result_t res = dos_srre_internal(ctx, true);
     if (arm_scan_yield(unit, phase, res)) {
         return true;
@@ -199,6 +205,7 @@ bool dos_search_sliced(dos_ctx_t* const ctx, const dos_scan_phase_t phase, bool*
     // `DOS_BULK_GROW_OR_SCAN` when `NXTBUF` reaches `DOS_SLICE_SECTORS`.
     dos_unit_t* const unit = ctx->unit;
     unit->bulk.u.scan.need_srchst = false;
+    unit->bulk.u.scan.need_srre = false;
     const dos_dir_result_t res = dos_search_internal(ctx, true);
     if (arm_scan_yield(unit, phase, res)) {
         return true;
@@ -220,6 +227,7 @@ bool dos_lookup_sliced(dos_ctx_t* const ctx, const dos_scan_phase_t phase) {
     ctx->sector_io_count = 0u;
     unit->delind = 0u;
     unit->bulk.u.scan.need_srchst = false;
+    unit->bulk.u.scan.need_srre = false;
     return arm_scan_yield(unit, phase, dos_lookup_run(ctx, dos_srchst_internal(ctx, true), true));
 }
 
@@ -234,6 +242,7 @@ bool dos_ffst_sliced(dos_ctx_t* const ctx, const dos_scan_phase_t phase) {
     ctx->sector_io_count = 0u;
     unit->delind = 0u;
     unit->bulk.u.scan.need_srchst = false;
+    unit->bulk.u.scan.need_srre = false;
     const dos_dir_result_t cur = dos_srchst_internal(ctx, true);
     if (cur == DOS_DIR_END) {
         unit->found = 0u;
@@ -250,6 +259,12 @@ bool dos_ffre_sliced(dos_ctx_t* const ctx, const dos_scan_phase_t phase) {
     // Runs `FFRE`, yielding into `DOS_BULK_GROW_OR_SCAN` when `DOS_SLICE_SECTORS` is reached.
     dos_unit_t* const unit = ctx->unit;
     unit->bulk.u.scan.need_srchst = false;
+    unit->bulk.u.scan.need_srre = false;
+    // SRRE reopens a double-buffered directory reader before SEARCH checks its budget.
+    if (ctx->sector_io_count > DOS_SLICE_SECTORS - 2u) {
+        unit->bulk.u.scan.need_srre = true;
+        return arm_scan_yield(unit, phase, DOS_DIR_YIELD);
+    }
     return arm_scan_yield(unit, phase, dos_fndfil_run(ctx, dos_srre_internal(ctx, true), true));
 }
 
@@ -259,15 +274,19 @@ dos_dir_result_t dos_scan_step(dos_ctx_t* const ctx) {
     // https://github.com/mist64/cbmsrc/blob/01bd60f162ef92212ef0cb67546ae8f42be34168/DOS_4040/lookup#L67
     // https://github.com/mist64/cbmsrc/blob/01bd60f162ef92212ef0cb67546ae8f42be34168/DOS_8250/lookup#L78
     //
-    // Resumes a yielded directory scan (`SRCHST` when `need_srchst` is set, else
-    // `SEARCH` on open `IRSA`) and dispatches to raw `SRCHST`/`SEARCH` (`VALIDATE`,
+    // Resumes a yielded directory scan (pending `SRCHST`/`SRRE`, else `SEARCH`
+    // on open `IRSA`) and dispatches to raw `SRCHST`/`SEARCH` (`VALIDATE`,
     // `ADDFIL`), `LOOKUP` (`LK05..LK30`), or `FNDFIL` (`FF25..FF40`).
     dos_unit_t* const unit = ctx->unit;
     const dos_scan_phase_t phase = (dos_scan_phase_t)unit->bulk.phase;
     const bool start_fresh = unit->bulk.u.scan.need_srchst;
+    const bool reread = unit->bulk.u.scan.need_srre;
     unit->bulk.u.scan.need_srchst = false;
+    unit->bulk.u.scan.need_srre = false;
 
-    dos_dir_result_t cur = start_fresh ? dos_srchst_internal(ctx, true) : dos_search_internal(ctx, true);
+    dos_dir_result_t cur = start_fresh ? dos_srchst_internal(ctx, true)
+                           : reread    ? dos_srre_internal(ctx, true)
+                                       : dos_search_internal(ctx, true);
     if (phase == DOS_SCAN_VALIDATE_SRCHST || phase == DOS_SCAN_VALIDATE_SRRE || phase == DOS_SCAN_ADDFIL) {
         return cur;
     }
@@ -345,6 +364,9 @@ void dos_work_slice(dos_unit_t* const unit, dos_media_bank_t* const media, const
                 dos_append_work(&ctx);
             } else if (phase == DOS_SCAN_ADDREL) {
                 dos_addrel_work(&ctx);
+            } else if (phase == DOS_SCAN_ADDFIL_WRITE || phase == DOS_SCAN_ADDFIL_EXTEND) {
+                unit->bulk.kind = DOS_BULK_NONE;
+                dos_addfil_after_scan(&ctx, phase == DOS_SCAN_ADDFIL_WRITE);
             } else {
                 const dos_dir_result_t res = dos_scan_step(&ctx);
                 if (res != DOS_DIR_YIELD) {

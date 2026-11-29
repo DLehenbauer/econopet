@@ -100,29 +100,31 @@ bool dos_addfil_start(dos_ctx_t* const ctx, const dos_addfil_caller_t caller, co
     unit->drvnum = target_drv;
 
     bool allocated_dir_block = false;
-    bool found_slot = false;
+    bool found_slot = true;
     if (((unit->lstjob[unit->jobnum] ^ target_drv) & 1u) != 0u) {
         unit->delind = 1u;
         if (dos_srchst_sliced(ctx, DOS_SCAN_ADDFIL, &found_slot)) {
             goto park_addfil;
-        }
-        if (!found_slot) {
-            dos_nxdrbk(ctx);
-            allocated_dir_block = true;
-            unit->delsec = unit->sector;
-            unit->delind = 2u;
         }
     } else if (unit->delsec == 0u) {
         unit->delind = 1u;
         if (dos_search_sliced(ctx, DOS_SCAN_ADDFIL, &found_slot)) {
             goto park_addfil;
         }
-        if (!found_slot) {
-            dos_nxdrbk(ctx);
-            allocated_dir_block = true;
-            unit->delsec = unit->sector;
-            unit->delind = 2u;
-        }
+    }
+
+    // Reserve the reread/write pair, or a fresh budget for allocation, BAM replacement, and both writes.
+    const unsigned int tail_io = found_slot ? (unit->delsec != unit->sector ? 2u : 1u) : DOS_SLICE_SECTORS;
+    if (ctx->sector_io_count + tail_io > DOS_SLICE_SECTORS) {
+        unit->bulk.kind = DOS_BULK_GROW_OR_SCAN;
+        unit->bulk.phase = found_slot ? DOS_SCAN_ADDFIL_WRITE : DOS_SCAN_ADDFIL_EXTEND;
+        goto park_addfil;
+    }
+    if (!found_slot) {
+        dos_nxdrbk(ctx);
+        allocated_dir_block = true;
+        unit->delsec = unit->sector;
+        unit->delind = 2u;
     } else if (unit->delsec != unit->sector) {
         unit->sector = unit->delsec;
         (void)dos_drtrd(ctx);
@@ -166,12 +168,22 @@ void dos_addfil_after_scan(dos_ctx_t* const ctx, const bool found_slot) {
 
     const uint8_t target_drv = unit->model == DOS_MODEL_4040 ? (unit->fildat[0] & 1u) : (unit->fildrv[0] & 1u);
     unit->drvnum = target_drv;
+    // Keep the scan result and saved caller registers without rescanning or publishing twice.
+    const unsigned int tail_io = found_slot ? (unit->delsec != unit->sector ? 2u : 1u) : DOS_SLICE_SECTORS;
+    if (ctx->sector_io_count + tail_io > DOS_SLICE_SECTORS) {
+        unit->bulk.kind = DOS_BULK_GROW_OR_SCAN;
+        unit->bulk.phase = found_slot ? DOS_SCAN_ADDFIL_WRITE : DOS_SCAN_ADDFIL_EXTEND;
+        return;
+    }
     bool allocated_dir_block = false;
     if (!found_slot) {
         dos_nxdrbk(ctx);
         allocated_dir_block = true;
         unit->delsec = unit->sector;
         unit->delind = 2u;
+    } else if (unit->delsec != unit->sector) {
+        unit->sector = unit->delsec;
+        (void)dos_drtrd(ctx);
     }
 
     addfil_write_entry(ctx, saved_sa, saved_lx, file_trk, file_sec, file_type, target_drv, allocated_dir_block);
