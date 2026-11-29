@@ -12,9 +12,9 @@ extern "C" {
 #endif
 
 // Commodore disk image container. Supports:
-//   .d64 (2031/4040, 35 tracks, 174848 bytes) -- directory at 18/1
-//   .d80 (8050, 77 tracks, 533248 bytes)      -- directory at 39/1
-//   .d82 (8250, 154 tracks, 1066496 bytes)    -- directory at 39/1
+//   .d64 (2031/4040, 35 tracks, 683 sectors, 174848 bytes, directory at 18/1)
+//   .d80 (8050, 77 tracks, 2083 sectors, 533248 bytes, directory at 39/1)
+//   .d82 (8250, 154 tracks, 4166 sectors, 1066496 bytes, directory at 39/1)
 //
 // Access is through a caller-supplied read callback so images can stream
 // from the SD card (FatFs) without holding an image in RAM. Tests supply a

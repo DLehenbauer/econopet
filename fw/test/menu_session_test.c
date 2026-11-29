@@ -90,6 +90,7 @@ static tui_action_t request_exit(void) {
 /** Initialize a nondefault guest, including output latches hidden behind direction selection. */
 static void prepare_guest(void) {
     mock_reset();
+    mock_ram[TARGET_DIAG_PET_LINE_LENGTH] = system_state.pet_display_columns;
     ieee_drive_init();
     system_reset_guest();
     mock_clock_set(0);
@@ -426,17 +427,17 @@ START_TEST(test_load_prg_rejects_invalid_files) {
 }
 END_TEST
 
-/** A caller-reserved SRAM ceiling protects the mailbox without rejecting the last available byte. */
+/** The exclusive base-RAM ceiling accepts its last byte and never loads into screen RAM. */
 START_TEST(test_load_prg_reserved_ceiling) {
     prepare_guest();
-    const uint16_t start = TARGET_DIAG_MAILBOX_ADDR - 1u;
+    const uint16_t start = TARGET_DIAG_RAM_END - 1u;
     const uint8_t prg[] = {(uint8_t)start, (uint8_t)(start >> 8), 0x55u, 0xaau};
-    memset(mock_ram + TARGET_DIAG_MAILBOX_ADDR, 0x5au, TARGET_DIAG_MAILBOX_SIZE);
+    memset(mock_ram + TARGET_DIAG_RAM_END, 0x5au, TARGET_DIAG_MAILBOX_SIZE);
     memset(mock_ram + 0x2au, 0x5au, 6u);
     test_register_binary_file("/test/bounded.prg", prg, _i == 0 ? 3u : 4u, false);
-    ck_assert_int_eq(load_prg_bounded("/test/bounded.prg", TARGET_DIAG_MAILBOX_ADDR), _i == 0);
-    for (uint16_t addr = TARGET_DIAG_MAILBOX_ADDR;
-         addr < TARGET_DIAG_MAILBOX_ADDR + TARGET_DIAG_MAILBOX_SIZE; ++addr) {
+    ck_assert_int_eq(load_prg_bounded("/test/bounded.prg", TARGET_DIAG_RAM_END), _i == 0);
+    for (uint16_t addr = TARGET_DIAG_RAM_END;
+         addr < TARGET_DIAG_RAM_END + TARGET_DIAG_MAILBOX_SIZE; ++addr) {
         ck_assert_uint_eq(mock_ram[addr], 0x5au);
     }
     if (_i != 0) {
@@ -451,7 +452,13 @@ END_TEST
 static uint16_t target_ready_address;
 static bool target_boot_timeout;
 static bool target_small_ram;
+static bool target_geometry_mismatch;
 static unsigned target_ready_releases;
+
+/** Resolve mailbox fields after the diagnostic profile has selected its screen geometry. */
+static uint16_t address(const uint8_t offset) {
+    return diag_target_mailbox_address() + offset;
+}
 
 /** Model ROM startup reaching the expected READY entry, or taking longer than its budget. */
 static void reach_target_ready(void) {
@@ -462,6 +469,8 @@ static void reach_target_ready(void) {
         return;
     }
     mock_ram[0x34u] = 0u;
+    mock_ram[TARGET_DIAG_PET_LINE_LENGTH] =
+        target_geometry_mismatch ? TARGET_DIAG_COLUMNS_80 : system_state.pet_display_columns;
     mock_ram[0x35u] = target_small_ram ? 0x40u : 0x80u;
     mock_ram[0x30u] = 0u;
     mock_ram[0x31u] = 0x80u;
@@ -471,12 +480,12 @@ static void reach_target_ready(void) {
     system_state.bp_halted = true;
 }
 
-/** Count CPU releases after staging, requiring the first-cycle mailbox to be armed first. */
+/** Count CPU releases after staging, requiring the request and patched flag before startup. */
 static void observe_target_release(cpu_state_t state) {
     if (state != CPU_READY) return;
     ++target_ready_releases;
-    ck_assert_uint_eq(mock_ram[TARGET_DIAG_ADDR(TARGET_DIAG_OFF_STATE)], TARGET_DIAG_STATE_RUNNING);
-    ck_assert_uint_eq(mock_ram[TARGET_DIAG_ADDR(TARGET_DIAG_OFF_HOST_CONTROL)], TARGET_DIAG_HOST_ATTACHED);
+    ck_assert_uint_eq(mock_ram[address(TARGET_DIAG_OFF_REQUEST)], 1u);
+    ck_assert_uint_eq(mock_ram[TARGET_DIAG_HOST_FLAGS_ADDR], TARGET_DIAG_HOST_ATTACHED);
 }
 
 /** Staging selects the loaded ROM, reserves its mailbox, queues RUN, and distinguishes cycle retriggers. */
@@ -486,18 +495,27 @@ START_TEST(test_target_prepare_and_cycles) {
     target_ready_address = _i == 1 ? 0xc389u : 0xb3ffu;
     target_boot_timeout = _i == 3;
     target_small_ram = _i == 5;
+    target_geometry_mismatch = _i == 9;
+    const unsigned columns = _i == 10 ? TARGET_DIAG_COLUMNS_80 : TARGET_DIAG_COLUMNS_40;
     // These entry bytes come from media ROMs 901465-01 and 901465-23 (also 901465-19).
     const char* const signature = _i == 1 ? "460da997a0c2201c" : "a912a0b3201dbb20";
     char config[512];
     snprintf(config, sizeof(config),
         "format-version: 1\nconfigs:\n  - id: custom\n    name: Custom\n    setup:\n"
-        "      - action: set\n        columns: 40\n        cpu: 6502\n"
+        "      - action: set\n        columns: %u\n        cpu: 6502\n"
         "      - action: patch\n        address: %u\n        hex: \"%s\"\n",
-        target_ready_address, _i == 2 ? "0000000000000000" : signature);
+        columns, target_ready_address, _i == 2 ? "0000000000000000" : signature);
     test_register_file("/config.yaml", config);
-    const uint16_t load_address = _i == 6 ? TARGET_DIAG_MAILBOX_ADDR : 0x0401u;
-    const uint8_t prg[] = {(uint8_t)load_address, (uint8_t)(load_address >> 8), 0x00u, 0x00u, 0x42u};
-    if (_i != 4) test_register_binary_file("/test/target.prg", prg, sizeof(prg), false);
+    const uint16_t load_address = _i == 6 ? TARGET_DIAG_RAM_END : 0x0401u;
+    // Match the real BASIC SYS1038 launcher, initialized host flag, and first executable byte.
+    uint8_t prg[] = {
+        (uint8_t)load_address, (uint8_t)(load_address >> 8),
+        0x0bu, 0x04u, 0x0au, 0x00u, 0x9eu, '1', '0', '3', '8', 0x00u, 0x00u, 0x00u,
+        TARGET_DIAG_HOST_STANDALONE, 0x60u,
+    };
+    if (_i == 8) prg[2u + TARGET_DIAG_HOST_FLAGS_ADDR - 0x0401u] = TARGET_DIAG_HOST_ATTACHED;
+    const size_t prg_size = _i == 7 ? 2u + TARGET_DIAG_HOST_FLAGS_ADDR - 0x0401u : count_of(prg);
+    if (_i != 4) test_register_binary_file("/test/target.prg", prg, prg_size, false);
     mock_cpu_set_run_callback(reach_target_ready);
     system_takeover();
     reset_count = 0;
@@ -521,53 +539,58 @@ START_TEST(test_target_prepare_and_cycles) {
     ck_assert_uint_eq(bp_count(), 0u);
     ck_assert(!system_state.bp_halted);
     ck_assert_int_eq(system_mode(), system_operation_diagnostic);
-    if (_i >= 2) {
+    if (_i >= 2 && _i != 10) {
         ck_assert(!prepared);
         ck_assert_ptr_nonnull(strstr(error, _i == 2 ? "unsupported" : _i == 3 ? "READY" :
-                                           _i == 5 ? "requires 32 KiB" : "failed to load"));
-        ck_assert_uint_ne(mock_ram[TARGET_DIAG_ADDR(TARGET_DIAG_OFF_HOST_CONTROL)], TARGET_DIAG_HOST_ATTACHED);
+                                           _i == 5 ? "requires 32 KiB" : _i == 9 ? "geometry" : "failed to load"));
         return;
     }
     ck_assert(prepared);
-    ck_assert_mem_eq(mock_ram + 0x0401u, prg + 2, sizeof(prg) - 2u);
+    ck_assert_uint_eq(diag_target_mailbox_address(), columns == TARGET_DIAG_COLUMNS_40 ?
+                      TARGET_DIAG_MAILBOX_40_ADDR : TARGET_DIAG_MAILBOX_80_ADDR);
+    ck_assert_mem_eq(mock_ram + 0x0401u, prg + 2, TARGET_DIAG_HOST_FLAGS_ADDR - 0x0401u);
+    ck_assert_uint_eq(mock_ram[TARGET_DIAG_STARTUP_ADDR], prg[count_of(prg) - 1u]);
     ck_assert_uint_eq(mock_ram[0x009eu], 4u);
     ck_assert_mem_eq(mock_ram + 0x026fu, "RUN\r", 4u);
-    ck_assert_uint_eq(mock_ram[0x34u] | ((uint16_t)mock_ram[0x35u] << 8), TARGET_DIAG_MAILBOX_ADDR);
-    ck_assert_uint_eq(mock_ram[0x30u] | ((uint16_t)mock_ram[0x31u] << 8), TARGET_DIAG_MAILBOX_ADDR);
+    ck_assert_uint_eq(mock_ram[0x34u] | ((uint16_t)mock_ram[0x35u] << 8), TARGET_DIAG_RAM_END);
+    ck_assert_uint_eq(mock_ram[0x30u] | ((uint16_t)mock_ram[0x31u] << 8), TARGET_DIAG_RAM_END);
     ck_assert_uint_eq(mock_ram[0x32u], 0x55u);
     ck_assert_uint_eq(mock_ram[0x33u], 0xaau);
-    ck_assert_uint_eq(mock_ram[TARGET_DIAG_ADDR(TARGET_DIAG_OFF_HOST_CONTROL)], TARGET_DIAG_HOST_ATTACHED);
+    ck_assert_uint_eq(mock_ram[TARGET_DIAG_HOST_FLAGS_ADDR], TARGET_DIAG_HOST_ATTACHED);
 
     // Replay SENDP's TBUFF,X stores for CONCAT with two maximum-length filenames.
     // KERNAL_PET_4.0_REC/dos.write builds 57 bytes at $0353, through the old mailbox.
     static const char concat[] = "C0:ABCDEFGHIJKLMNOP=0:ABCDEFGHIJKLMNOP,0:QRSTUVWXYZABCDEF";
     memcpy(mock_ram + 0x0353u, concat, sizeof(concat) - 1u);
-    diag_target_snapshot_t snap;
-    ck_assert(diag_target_read_mailbox(&snap));
-    ck_assert_uint_eq(snap.host_control, TARGET_DIAG_HOST_ATTACHED);
-    ck_assert_uint_eq(snap.state, TARGET_DIAG_STATE_IDLE);
-    ck_assert_uint_eq(snap.completed, 0u);
+    diag_target_snapshot_t snap = {.state = TARGET_DIAG_STATE_FAILED};
+    ck_assert(!diag_target_read_mailbox(&snap));
+    ck_assert_uint_eq(snap.state, TARGET_DIAG_STATE_FAILED);
 
+    // A cycle request must never manufacture or reset target-owned state.
+    uint8_t expected[TARGET_DIAG_MAILBOX_SIZE];
+    memcpy(expected, mock_ram + diag_target_mailbox_address(), count_of(expected));
+    expected[TARGET_DIAG_OFF_REQUEST] = 1u;
     target_ready_releases = 0u;
     mock_cpu_set_state_observer(observe_target_release);
     diag_target_begin_cycle(1u);
     ck_assert_uint_eq(target_ready_releases, 1u);
     ck_assert_int_eq(get_cpu(), CPU_READY);
-    // A completed target is spinning while the host resets counters and publishes RUNNING last.
-    mock_ram[TARGET_DIAG_ADDR(TARGET_DIAG_OFF_STATE)] = TARGET_DIAG_STATE_PASSED;
-    mock_ram[TARGET_DIAG_ADDR(TARGET_DIAG_OFF_COMPLETED_LO)] = 0xffu;
-    mock_ram[TARGET_DIAG_ADDR(TARGET_DIAG_OFF_COMPLETED_HI)] = 1u;
-    mock_ram[TARGET_DIAG_ADDR(TARGET_DIAG_OFF_PHASE)] = 2u;
-    mock_ram[TARGET_DIAG_ADDR(TARGET_DIAG_OFF_SLOT)] = 3u;
+    ck_assert_mem_eq(mock_ram + diag_target_mailbox_address(), expected, count_of(expected));
+
+    // Preserve raw counters, coordinates, and pending publication while waking the next cycle.
+    mock_ram[address(TARGET_DIAG_OFF_STATE)] = TARGET_DIAG_STATE_PASSED;
+    mock_ram[address(TARGET_DIAG_OFF_COMPLETED_LO)] = UINT8_MAX;
+    mock_ram[address(TARGET_DIAG_OFF_COMPLETED_HI)] = 1u;
+    mock_ram[address(TARGET_DIAG_OFF_PHASE)] = 2u;
+    mock_ram[address(TARGET_DIAG_OFF_SLOT)] = 3u;
+    mock_ram[address(TARGET_DIAG_OFF_ACK)] = 1u;
+    mock_ram[address(TARGET_DIAG_OFF_PUBLISHED)] = 1u;
+    memcpy(expected, mock_ram + diag_target_mailbox_address(), count_of(expected));
+    expected[TARGET_DIAG_OFF_REQUEST] = 2u;
     diag_target_begin_cycle(2u);
     mock_cpu_set_state_observer(NULL);
     ck_assert_uint_eq(target_ready_releases, 1u);
-    ck_assert(diag_target_read_mailbox(&snap));
-    ck_assert_uint_eq(snap.completed, 0u);
-    ck_assert_uint_eq(snap.phase, TARGET_DIAG_PHASE_NONE);
-    ck_assert_uint_eq(snap.slot, TARGET_DIAG_SLOT_NONE);
-    ck_assert_uint_eq(snap.state, TARGET_DIAG_STATE_RUNNING);
-    ck_assert_uint_eq(snap.host_control, TARGET_DIAG_HOST_ATTACHED);
+    ck_assert_mem_eq(mock_ram + diag_target_mailbox_address(), expected, count_of(expected));
 }
 END_TEST
 
@@ -581,8 +604,11 @@ Suite* menu_session_suite(void) {
     tcase_add_loop_test(test, test_configuration_restores_embedded_keymap_between_sessions, 0, 2);
     tcase_add_loop_test(test, test_load_prg_valid_and_ram_boundary, 0, 2);
     tcase_add_loop_test(test, test_load_prg_rejects_invalid_files, 0, 5);
-    tcase_add_loop_test(test, test_load_prg_reserved_ceiling, 0, 2);
     suite_add_tcase(suite, test);
+    TCase* const bounded = tcase_create("prg-bound");
+    tcase_add_checked_fixture(bounded, setup, teardown);
+    tcase_add_loop_test(bounded, test_load_prg_reserved_ceiling, 0, 2);
+    suite_add_tcase(suite, bounded);
     return suite;
 }
 
@@ -593,7 +619,7 @@ Suite* menu_session_fatal_suite(void) {
     tcase_add_checked_fixture(test, setup, teardown);
     tcase_add_test(test, test_diag_config_preserves_mode_and_ignores_mounts);
     tcase_add_test_raise_signal(test, test_diag_config_missing_rom_is_fatal, SIGABRT);
-    tcase_add_loop_test(test, test_target_prepare_and_cycles, 0, 7);
+    tcase_add_loop_test(test, test_target_prepare_and_cycles, 0, 11);
     suite_add_tcase(suite, test);
     return suite;
 }

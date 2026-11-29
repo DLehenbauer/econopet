@@ -3485,7 +3485,8 @@ START_TEST(test_scratch_active_locked_unclosed_and_rel_entries) {
     }
     send_command(&unit, &bank, "S0:SOURCE", false);
     finish_open(&unit, &bank);
-    ck_assert_uint_eq(unit.status_code, mode == 5 ? DOS_STATUS_READ_ERROR : DOS_STATUS_FILES_SCRATCHED);
+    ck_assert_uint_eq(unit.status_code,
+                      mode == 5 ? DOS_STATUS_ILLEGAL_TRACK_SECTOR : DOS_STATUS_FILES_SCRATCHED);
     ck_assert_mem_eq(image.bytes, expected, image.size);
     ck_assert_uint_eq(unit.buffer_use, before.buffer_use);
     if (channel != DOS_UNUSED) {
@@ -3987,8 +3988,10 @@ START_TEST(test_copy_resource_read_only_full_and_corrupt_recovery) {
         bytes[0] = directory;
         bytes[1] = 1;
     }
-    const dos_status_code_t expected[] = {DOS_STATUS_OK, DOS_STATUS_NO_CHANNEL, DOS_STATUS_WRITE_PROTECT,
-                                          DOS_STATUS_DISK_FULL, DOS_STATUS_DIRECTORY_ERROR};
+    const dos_status_code_t expected[] = {
+        DOS_STATUS_OK, DOS_STATUS_NO_CHANNEL, DOS_STATUS_WRITE_PROTECT,
+        format == 0 ? DOS_STATUS_DISK_FULL : DOS_STATUS_ILLEGAL_SYSTEM_TRACK_SECTOR,
+        DOS_STATUS_DIRECTORY_ERROR};
     const uint16_t buffers = unit.buffer_use;
     const unsigned int writes = image.writes;
     send_command(&unit, &bank, "C0:NEW=0:SOURCE", false);
@@ -4260,6 +4263,7 @@ START_TEST(test_validate_corruption_and_side_links) {
         dos_work(&unit, &bank);
     }
     ck_assert_uint_eq(unit.status_code, variant >= 2                  ? DOS_STATUS_OK
+                                        : variant == 0                ? DOS_STATUS_ILLEGAL_TRACK_SECTOR
                                         : variant == 1 && format != 0 ? DOS_STATUS_NO_BLOCK
                                                                       : DOS_STATUS_READ_ERROR);
     if (variant == 3) {
@@ -4966,6 +4970,38 @@ START_TEST(test_open_prefetch_failure_waits_for_actual_buffer_selection) {
     ck_assert(dos_close(&unit, &bank, model, 2));
     image.fail_read = 0;
     ck_assert_uint_ne(open_name(&unit, &bank, 2, "0:SOURCE,S,R"), DOS_UNUSED);
+    ck_assert(dos_close(&unit, &bank, model, 2));
+
+    // A failed RD1 lookahead prefetch at byte 253 must stay cached instead of re-reading at the seam.
+    ck_assert_uint_ne(open_name(&unit, &bank, 2, "0:THREE,S,W"), DOS_UNUSED);
+    put_bytes(&unit, &bank, 2, 0x10, 2u * DISKIMAGE_SECTOR_PAYLOAD_SIZE + 2u);
+    ck_assert(dos_close(&unit, &bank, model, 2));
+    const uint8_t three = open_name(&unit, &bank, 2, "0:THREE,S,R");
+    ck_assert_uint_ne(three, DOS_UNUSED);
+    unsigned int three_consumed = 0;
+    while (three_consumed < 2u * DISKIMAGE_SECTOR_PAYLOAD_SIZE - 2u) {
+        uint8_t chunk[DOS_STAGE_CAPACITY];
+        bool chunk_eoi;
+        const unsigned int want = MIN((unsigned int)sizeof(chunk), 2u * DISKIMAGE_SECTOR_PAYLOAD_SIZE - 2u - three_consumed);
+        const unsigned int got = dos_stage(&unit, &bank, three, chunk, want, &chunk_eoi);
+        ck_assert_uint_eq(got, want);
+        ck_assert(!chunk_eoi);
+        dos_get(&unit, &bank, three, got);
+        three_consumed += got;
+    }
+    const unsigned int seam_reads = image.reads;
+    image.fail_read = seam_reads + 1u;
+    ck_assert_uint_eq(dos_stage(&unit, &bank, three, &byte, 1, &eoi), 1);
+    ck_assert(!eoi);
+    dos_get(&unit, &bank, three, 1);
+    ck_assert_uint_eq(image.reads, seam_reads + 1u);
+    ck_assert_uint_eq(dos_stage(&unit, &bank, three, &byte, 1, &eoi), 1);
+    ck_assert(!eoi);
+    dos_get(&unit, &bank, three, 1);
+    ck_assert_uint_eq(dos_stage(&unit, &bank, three, &byte, 1, &eoi), 0);
+    ck_assert_uint_eq(unit.status_code, DOS_STATUS_READ_ERROR);
+    ck_assert_uint_eq(image.reads, seam_reads + 1u);
+    ck_assert(dos_close(&unit, &bank, model, 2));
     free(image.bytes);
 }
 END_TEST
@@ -6173,7 +6209,7 @@ START_TEST(test_direct_parser_and_single_buffer_ownership) {
     const unsigned int variant = (unsigned int)_i % count_of(direct_names);
     dos_media_bank_t bank = {0};
     image_t image;
-    mount_image(&bank, &image, format);
+    mount_blank(&bank, &image, format);
     dos_unit_t unit;
     dos_reset(&unit, bank.units[0].model);
     const uint8_t channel = open_name(&unit, &bank, 2, direct_names[variant].name);
@@ -6202,7 +6238,7 @@ START_TEST(test_direct_put_wrap_sticky_eoi_and_partial_get) {
     const uint8_t secondary = (unsigned int)_i % 3u;
     dos_media_bank_t bank = {0};
     image_t image;
-    mount_image(&bank, &image, format);
+    mount_blank(&bank, &image, format);
     dos_unit_t unit;
     dos_reset(&unit, bank.units[0].model);
     const uint8_t channel = open_name(&unit, &bank, secondary, "#");
@@ -6248,7 +6284,7 @@ END_TEST
 START_TEST(test_direct_capacity_reopen_and_reserved_page_retention) {
     dos_media_bank_t bank = {0};
     image_t image;
-    mount_image(&bank, &image, (unsigned int)_i);
+    mount_blank(&bank, &image, (unsigned int)_i);
     dos_unit_t unit;
     const dos_model_t model = bank.units[0].model;
     dos_reset(&unit, model);
@@ -6356,9 +6392,45 @@ START_TEST(test_direct_ram_survives_media_change_without_replacement_io) {
     const uint8_t zero = 0;
     expect_direct(&unit, &bank, channel, &zero, 1, true);
     ck_assert(dos_finalize(&unit, &bank));
-    ck_assert(dos_close(&unit, &bank, bank.units[0].model, 2));
+    if (format == 0) {
+        ck_assert(!dos_close(&unit, &bank, bank.units[0].model, 2));
+        ck_assert_uint_eq(unit.status_code, DOS_STATUS_WRITE_ERROR);
+        ck_assert_uint_eq(dos_find_channel(&unit, 2), channel);
+    } else {
+        ck_assert(dos_close(&unit, &bank, bank.units[0].model, 2));
+    }
     ck_assert_uint_eq(
         image.reads + image.writes + image.flushes + replacement.reads + replacement.writes + replacement.flushes, 0);
+
+    // Dirtying the replacement mount (e.g. via RENAME) must not make an old DOS 2.7 '#' CLOSE fail.
+    if (format != 0) {
+        image_t third;
+        dos_media_bank_t third_bank = {0};
+        mount_blank(&third_bank, &third, format);
+        dos_unit_t seed_unit;
+        dos_reset(&seed_unit, third_bank.units[0].model);
+        ck_assert_uint_ne(open_name(&seed_unit, &third_bank, 2, "0:SOURCE,S,W"), DOS_UNUSED);
+        put_bytes(&seed_unit, &third_bank, 2, 0x41, 4);
+        ck_assert(dos_close(&seed_unit, &third_bank, third_bank.units[0].model, 2));
+        third.flushes = 0;
+
+        const uint8_t old_direct = open_name(&unit, &bank, 2, "#");
+        ck_assert_uint_ne(old_direct, DOS_UNUSED);
+        ck_assert_int_eq(dos_media_set_slot(&bank, 0, 0, &third_bank.units[0].slots[0].io), DOS_MEDIA_OK);
+        const uint8_t appender = open_name(&unit, &bank, 3, "0:SOURCE,S,A");
+        ck_assert_uint_ne(appender, DOS_UNUSED);
+        ck_assert(!unit.bam[0].dirty);
+        ck_assert(bank.units[0].slots[0].dirty);
+        ck_assert_uint_eq(dos_find_channel(&unit, 2), old_direct);
+        ck_assert_uint_eq(third.flushes, 0u);
+        ck_assert(dos_close(&unit, &bank, bank.units[0].model, 2));
+        ck_assert_uint_eq(unit.status_code, DOS_STATUS_OK);
+        ck_assert_uint_eq(dos_find_channel(&unit, 2), DOS_UNUSED);
+        ck_assert_uint_eq(third.flushes, 0u);
+        ck_assert(dos_close(&unit, &bank, bank.units[0].model, 3));
+        ck_assert_uint_eq(third.flushes, 1u);
+        free(third.bytes);
+    }
     free(image.bytes);
     free(replacement.bytes);
 }
@@ -6647,7 +6719,8 @@ START_TEST(test_format_and_duplicate_reject_replaced_media) {
     send_command(&unit, &bank, variant >= 2 ? "D0=1" : variant == 1 ? "N0:NEW,AB" : "N0:NEW", false);
 
     // Replace either captured participant before work or after a persisted prefix.
-    while (prefix && target.writes < 2) {
+    const unsigned int prefix_writes = format == 0 && variant == 0 ? 1u : 2u;
+    while (prefix && target.writes < prefix_writes) {
         ck_assert(dos_work_pending(&unit));
         dos_work(&unit, &bank);
     }
@@ -6688,7 +6761,8 @@ START_TEST(test_format_id_and_inherited_drive_boundaries) {
     ck_assert_uint_eq(untouched.reads + untouched.writes + untouched.flushes, 0);
     const unsigned int name = format == 0 ? 144u : 6u;
     const uint8_t* const header = sector_bytes(&image, type, format == 0 ? 18u : 39u, 0);
-    ck_assert_uint_eq(header[name], variant == 2 ? 0xa0 : 'X');
+    ck_assert_uint_eq(header[name], variant == 2 ? ',' : 'X');
+    ck_assert_uint_eq(header[name + 27u], variant == 2 ? 0xa0 : 0);
     ck_assert_uint_eq(header[name + 18u], variant == 0 ? 'A' : '0');
     // "N:X,A" has length five, so its second ID byte is the retained byte '4'.
     ck_assert_uint_eq(header[name + 19u], variant == 0 ? '4' : '1');
@@ -7587,6 +7661,948 @@ START_TEST(test_reopen_unclosed_entry_uses_native_type_default) {
 }
 END_TEST
 
+// 4040 direct CLOSE always runs MAPOUT, while explicit CLOSE 0 enters FRECHN directly.
+START_TEST(test_direct_close_4040_clean_mapout_and_explicit_zero_bypass) {
+    const unsigned int format = (unsigned int)_i;
+    image_t image;
+    dos_media_bank_t bank = {0};
+    mount_blank(&bank, &image, format);
+    const dos_model_t model = bank.units[0].model;
+    dos_unit_t unit;
+    dos_reset(&unit, model);
+
+    // Seed a foreign version byte on disk and reload clean BAM state via I0.
+    const unsigned int bam_track = format == 0 ? 18 : 38;
+    const unsigned int parts = format == 0 ? 1 : format == 1 ? 2 : 4;
+    for (unsigned int part = 0; part < parts; ++part) {
+        uint8_t* const bam = sector_bytes(&image, bank.units[0].slots[0].io.image.type, bam_track, part * 3u);
+        bam[2] = 0xffu;
+    }
+    send_command(&unit, &bank, "I0", false);
+    finish_open(&unit, &bank);
+    ck_assert_uint_eq(unit.status_code, DOS_STATUS_OK);
+    ck_assert(!unit.bam[0].dirty);
+
+    const uint8_t direct = open_name(&unit, &bank, 2, "#");
+    ck_assert_uint_ne(direct, DOS_UNUSED);
+    if (model == DOS_MODEL_4040) {
+        ck_assert(!dos_close(&unit, &bank, model, 2));
+        ck_assert_str_eq(unit.status, "73,CBM DOS V2,18,00\r");
+    } else {
+        ck_assert(dos_close(&unit, &bank, model, 2));
+        ck_assert_str_eq(unit.status, "00, OK,00,00,0\r");
+    }
+
+    // Restore valid BAMs via N0:OK,ID and verify explicit CLOSE 0 skips MAPOUT.
+    send_command(&unit, &bank, "N0:OK,ID", false);
+    finish_open(&unit, &bank);
+    ck_assert_uint_eq(unit.status_code, DOS_STATUS_OK);
+
+    ck_assert_uint_ne(open_name(&unit, &bank, IEEE_LOAD_CHANNEL, "#"), DOS_UNUSED);
+    send_command(&unit, &bank, "B-A:0,1,4", false);
+    finish_open(&unit, &bank);
+    ck_assert(unit.bam[0].dirty);
+    const unsigned int writes_before = image.writes;
+    ck_assert(dos_close(&unit, &bank, model, IEEE_LOAD_CHANNEL));
+    ck_assert_uint_eq(image.writes, writes_before);
+    ck_assert(unit.bam[0].dirty);
+
+    free(image.bytes);
+}
+END_TEST
+
+// Cover FNDLMT '=', CKTM 'D', CMDER3 owner retirement, 4040 $0 INITDR, APPEND NBKL, and 4040 UJ BAM clear.
+START_TEST(test_open_overrides_cmder3_append_blocks_and_4040_cold_bam) {
+    const unsigned int format = (unsigned int)_i;
+    image_t first, second;
+    dos_media_bank_t bank = {0}, peer_bank = {0};
+    mount_blank(&bank, &first, format);
+    mount_blank(&peer_bank, &second, format);
+    ck_assert_int_eq(dos_media_set_slot(&bank, 0, 1, &peer_bank.units[0].slots[0].io), DOS_MEDIA_OK);
+    const dos_model_t model = bank.units[0].model;
+    dos_unit_t unit;
+    dos_reset(&unit, model);
+
+    // Create a 254-byte single-block SEQ file and verify '=IG' and ',P,D' OPEN forms.
+    ck_assert_uint_ne(open_name(&unit, &bank, 2, "0:EX2,S,W"), DOS_UNUSED);
+    put_bytes(&unit, &bank, 2, 0x20, 254);
+    ck_assert(dos_close(&unit, &bank, model, 2));
+
+    ck_assert_uint_ne(open_name(&unit, &bank, 2, "0:EX2=IG,S,R"), DOS_UNUSED);
+    ck_assert(dos_close(&unit, &bank, model, 2));
+    ck_assert_uint_ne(open_name(&unit, &bank, 2, "0:EX2,P,D"), DOS_UNUSED);
+    ck_assert(dos_close(&unit, &bank, model, 2));
+
+    // Appending 1 byte to a full 254-byte block counts initial RDBUF + WRT0 + CLSWRT = 3 blocks.
+    ck_assert_uint_ne(open_name(&unit, &bank, 2, "0:EX2,S,A"), DOS_UNUSED);
+    put_bytes(&unit, &bank, 2, 0x7e, 1);
+    ck_assert(dos_close(&unit, &bank, model, 2));
+    const uint8_t* const dir = sector_bytes(&first, bank.units[0].slots[0].io.image.type, format == 0 ? 18 : 39, 1);
+    ck_assert_uint_eq(dir[30], 3u);
+
+    // Unprefixed wildcard write fails at OP75/OP815 after FFST's peer search, keeping DRVNUM=1.
+    send_command(&unit, &bank, "I0", false);
+    finish_open(&unit, &bank);
+    ck_assert_uint_eq(open_name(&unit, &bank, 2, "NO,S,W*"), DOS_UNUSED);
+    ck_assert_uint_eq(unit.status_code, DOS_STATUS_INVALID_NAME);
+    if (model != DOS_MODEL_4040) {
+        ck_assert_str_eq(unit.status, "33,SYNTAX ERROR,00,00,1\r");
+    }
+
+    // Failed re-OPEN retires ordinary non-REL owners only on DOS 2.7, never direct '#' or 4040 owners.
+    ck_assert_uint_ne(open_name(&unit, &bank, 2, "0:EX2,S,R"), DOS_UNUSED);
+    ck_assert_uint_eq(open_name(&unit, &bank, 2, "0:MISSING,S,R"),
+                      model == DOS_MODEL_4040 ? 0u : DOS_UNUSED);
+    ck_assert(dos_close(&unit, &bank, model, 2));
+
+    // Exact "$0" on SA 0 runs INITDR only on 4040.
+    ck_assert_uint_ne(open_name(&unit, &bank, 4, "0:EX2,S,R"), DOS_UNUSED);
+    ck_assert_uint_ne(open_name(&unit, &bank, IEEE_LOAD_CHANNEL, "$0"), DOS_UNUSED);
+    ck_assert_int_eq(dos_find_channel(&unit, 4) == DOS_UNUSED, model == DOS_MODEL_4040);
+    ck_assert(dos_close(&unit, &bank, model, IEEE_COMMAND_CHANNEL));
+
+    // UJ clears 4040 BAM pages in RAM without WPSW/AUTOI, so B-A sees 65 until I0.
+    send_command(&unit, &bank, "UJ", false);
+    send_command(&unit, &bank, "B-A:0,1,0", false);
+    finish_open(&unit, &bank);
+    ck_assert_uint_eq(unit.status_code, model == DOS_MODEL_4040 ? DOS_STATUS_NO_BLOCK : DOS_STATUS_OK);
+
+    free(first.bytes);
+    free(second.bytes);
+}
+END_TEST
+
+static void send_raw_command(dos_unit_t* const unit, dos_media_bank_t* const bank, const uint8_t* const bytes,
+                             const unsigned int length) {
+    dos_input_address(unit, bank, bank->units[0].model, IEEE_CMD_SECONDARY(IEEE_COMMAND_CHANNEL), true);
+    for (unsigned int index = 0; index < length; ++index) {
+        dos_input_put(unit, bytes[index], index + 1u == length);
+    }
+    dos_input_dispatch(unit, bank, 0);
+}
+
+static uint8_t open_raw_name(dos_unit_t* const unit, dos_media_bank_t* const bank, const uint8_t secondary,
+                             const uint8_t* const bytes, const unsigned int length) {
+    dos_input_address(unit, bank, bank->units[0].model, IEEE_CMD_OPEN(secondary), true);
+    for (unsigned int index = 0; index < length; ++index) {
+        dos_input_put(unit, bytes[index], index + 1u == length);
+    }
+    dos_input_dispatch(unit, bank, 0);
+    finish_open(unit, bank);
+    return dos_find_channel(unit, secondary);
+}
+
+// Copy-all and pattern COPY of a REL file must not double-free buffer 0 when a peer or reader owns it.
+START_TEST(test_copy_all_rel_preserves_buffer_zero_ownership) {
+    const unsigned int format = (unsigned int)_i / 2u;
+    const bool pattern = (unsigned int)_i % 2u != 0;
+    dos_media_bank_t bank = {0}, source_bank = {0};
+    image_t target, source;
+    mount_blank(&bank, &target, format);
+    mount_blank(&source_bank, &source, format);
+    fixture_rel_short(&source, format, 4);
+
+    // Add a second ordinary file after REL on the source image so copy_all continues past REL close.
+    dos_unit_t src_unit;
+    dos_reset(&src_unit, source_bank.units[0].model);
+    ck_assert_uint_ne(open_name(&src_unit, &source_bank, 2, "0:TAIL,S,W"), DOS_UNUSED);
+    put_bytes(&src_unit, &source_bank, 2, 0x41, 5);
+    ck_assert(dos_close(&src_unit, &source_bank, source_bank.units[0].model, 2));
+
+    ck_assert_int_eq(dos_media_set_slot(&bank, 0, 1, &source_bank.units[0].slots[0].io), DOS_MEDIA_OK);
+    const dos_model_t model = bank.units[0].model;
+    const diskimage_type_t type = bank.units[0].slots[0].io.image.type;
+    dos_unit_t unit;
+    dos_reset(&unit, model);
+
+    // Pin buffer 0 explicitly via '#0' so any unallocated free_channel(0) clobbers buffer 0.
+    const uint8_t peer = open_name(&unit, &bank, 3, "#0");
+    ck_assert_uint_ne(peer, DOS_UNUSED);
+    ck_assert_uint_eq(unit.channels[peer].buffers[0], 0);
+    unit.buffers[0].bytes[7] = 0x5c;
+    const uint16_t peer_mask = unit.buffer_use;
+
+    send_command(&unit, &bank, pattern ? "C0:*=1:*" : "C0=1", false);
+    finish_open(&unit, &bank);
+    ck_assert_uint_eq(unit.status_code, DOS_STATUS_OK);
+    ck_assert_uint_eq(unit.buffer_use, peer_mask);
+    ck_assert_uint_eq(unit.buffers[0].bytes[7], 0x5c);
+
+    const uint8_t expected_tail[] = {0x41, 0x42, 0x43, 0x44, 0x45};
+    expect_copy_payload(&target, type, "TAIL", expected_tail, sizeof(expected_tail), DISKIMAGE_FTYPE_SEQ);
+    const uint8_t rel_reader = open_name(&unit, &bank, 2, "0:REL");
+    ck_assert_uint_ne(rel_reader, DOS_UNUSED);
+    uint8_t rec_byte = 0;
+    bool eoi = false;
+    ck_assert_uint_eq(dos_stage(&unit, &bank, rel_reader, &rec_byte, 1, &eoi), 1);
+    ck_assert_uint_eq(rec_byte, 'A');
+    ck_assert(eoi);
+
+    free(source.bytes);
+    free(target.bytes);
+}
+END_TEST
+
+// Secondary reselection clears collecting/complete, CLRCB clears 58 bytes, and SCRATCH bounds trailing comma.
+START_TEST(test_transport_reselection_clrcb_58_and_scratch_comma_bound) {
+    const unsigned int format = (unsigned int)_i;
+    image_t image;
+    dos_media_bank_t bank = {0};
+    mount_blank(&bank, &image, format);
+    const dos_model_t model = bank.units[0].model;
+    dos_unit_t unit;
+    dos_reset(&unit, model);
+
+    ck_assert_uint_ne(open_name(&unit, &bank, 4, "0:KEEP,S,W"), DOS_UNUSED);
+    put_bytes(&unit, &bank, 4, 0x31, 3);
+    ck_assert(dos_close(&unit, &bank, model, 4));
+    const uint8_t direct = open_name(&unit, &bank, 2, "#");
+    ck_assert_uint_ne(direct, DOS_UNUSED);
+
+    // Interrupted OPEN followed by ordinary LISTEN SA 2 routes data to '#' instead of input.
+    dos_input_address(&unit, &bank, model, IEEE_CMD_OPEN(3), true);
+    dos_listen_put(&unit, &bank, 'I', false);
+    dos_input_address(&unit, &bank, model, IEEE_CMD_SECONDARY(2), true);
+    dos_listen_put(&unit, &bank, 0x77, true);
+    ck_assert(!dos_input_ready(&unit));
+    ck_assert_uint_eq(unit.buffers[unit.channels[direct].buffers[0]].bytes[1], 0x77);
+
+    // Completed SA 15 followed by reselected SA 15 without EOI, TALK, or CLOSE clears complete.
+    dos_input_address(&unit, &bank, model, IEEE_CMD_SECONDARY(IEEE_COMMAND_CHANNEL), true);
+    dos_listen_put(&unit, &bank, 'I', true);
+    ck_assert(dos_input_ready(&unit));
+    dos_input_address(&unit, &bank, model, IEEE_CMD_SECONDARY(IEEE_COMMAND_CHANNEL), true);
+    ck_assert(!dos_input_ready(&unit));
+    dos_listen_put(&unit, &bank, 'I', true);
+    ck_assert(dos_input_ready(&unit));
+    dos_input_address(&unit, &bank, model, IEEE_CMD_SECONDARY(IEEE_COMMAND_CHANNEL), false);
+    ck_assert(!dos_input_ready(&unit));
+    dos_input_address(&unit, &bank, model, IEEE_CMD_SECONDARY(IEEE_COMMAND_CHANNEL), true);
+    dos_listen_put(&unit, &bank, 'I', true);
+    ck_assert(dos_input_ready(&unit));
+    dos_input_address(&unit, &bank, model, IEEE_CMD_CLOSE(2), true);
+    ck_assert(!dos_input_ready(&unit));
+
+    // 59-byte U0 leaves ':' at index 58, and CLRCB on a dispatched command clears only 0..57.
+    uint8_t u0_cmd[DOS_COMMAND_RECEIVE_CAPACITY];
+    memset(u0_cmd, 'X', sizeof(u0_cmd));
+    u0_cmd[0] = 'U';
+    u0_cmd[1] = '0';
+    u0_cmd[DOS_COMMAND_LIMIT] = ':';
+    send_raw_command(&unit, &bank, u0_cmd, sizeof(u0_cmd));
+    send_command(&unit, &bank, "I0", false);
+    finish_open(&unit, &bank);
+    for (unsigned int idx = 0; idx < DOS_COMMAND_LIMIT; ++idx) {
+        ck_assert_uint_eq(unit.input.bytes[idx], 0);
+    }
+    ck_assert_uint_eq(unit.input.bytes[DOS_COMMAND_LIMIT], ':');
+
+    // 58-byte SCRATCH ending with ',' at index 57 must not consume retained bytes[58] == ':' into OOB index 59.
+    uint8_t scratch_cmd[DOS_COMMAND_LIMIT];
+    memset(scratch_cmd, 'Z', sizeof(scratch_cmd));
+    memcpy(scratch_cmd, "S0:KEEP,", 8);
+    scratch_cmd[DOS_COMMAND_LIMIT - 1u] = ',';
+    send_raw_command(&unit, &bank, scratch_cmd, sizeof(scratch_cmd));
+    finish_open(&unit, &bank);
+    ck_assert_uint_eq(unit.status_code, DOS_STATUS_FILES_SCRATCHED);
+    ck_assert_uint_eq(open_name(&unit, &bank, 2, "0:KEEP,S,R"), DOS_UNUSED);
+
+    free(image.bytes);
+}
+END_TEST
+
+// Zero-capacity dos_stage must not retire ordinary/direct readiness or advance directory rows.
+START_TEST(test_zero_capacity_stage_is_side_effect_free) {
+    const unsigned int format = (unsigned int)_i;
+    image_t image;
+    dos_media_bank_t bank = {0};
+    mount_blank(&bank, &image, format);
+    const dos_model_t model = bank.units[0].model;
+    dos_unit_t unit;
+    dos_reset(&unit, model);
+
+    // Populate 9 files so the directory listing extends beyond the 8-row initial prefill.
+    for (unsigned int f = 0; f < 9u; ++f) {
+        char spec[20];
+        snprintf(spec, sizeof(spec), "0:F%u,S,W", f);
+        ck_assert_uint_ne(open_name(&unit, &bank, 2, spec), DOS_UNUSED);
+        put_bytes(&unit, &bank, 2, (uint8_t)('A' + f), 2);
+        ck_assert(dos_close(&unit, &bank, model, 2));
+    }
+
+    const uint8_t seq = open_name(&unit, &bank, 2, "0:F0,S,R");
+    const uint8_t dir_raw = open_name(&unit, &bank, 3, "#");
+    const uint8_t listing = open_name(&unit, &bank, IEEE_LOAD_CHANNEL, "$0:*");
+    ck_assert_uint_ne(seq, DOS_UNUSED);
+    ck_assert_uint_ne(dir_raw, DOS_UNUSED);
+    ck_assert_uint_ne(listing, DOS_UNUSED);
+
+    bool eoi = true;
+    unsigned int reads = image.reads;
+    ck_assert_uint_eq(dos_stage(&unit, &bank, seq, NULL, 0, &eoi), 0);
+    ck_assert(!eoi);
+    ck_assert(unit.channels[seq].ready);
+    ck_assert_uint_eq(unit.status_code, DOS_STATUS_OK);
+
+    eoi = true;
+    ck_assert_uint_eq(dos_stage(&unit, &bank, dir_raw, NULL, 0, &eoi), 0);
+    ck_assert(!eoi);
+    ck_assert(unit.channels[dir_raw].ready);
+    ck_assert_uint_eq(unit.status_code, DOS_STATUS_OK);
+
+    // Consume the 8 prefilled rows so listing sits at a post-prefill row boundary.
+    for (unsigned int row_idx = 0; row_idx < 8u; ++row_idx) {
+        uint8_t row[32];
+        ck_assert_uint_eq(dos_stage(&unit, &bank, listing, row, sizeof(row), &eoi), sizeof(row));
+        dos_get(&unit, &bank, listing, sizeof(row));
+    }
+    reads = image.reads;
+    eoi = true;
+    ck_assert_uint_eq(dos_stage(&unit, &bank, listing, NULL, 0, &eoi), 0);
+    ck_assert(!eoi);
+    ck_assert_uint_eq(image.reads, reads);
+    ck_assert(unit.channels[listing].ready);
+
+    uint8_t byte = 0;
+    ck_assert_uint_eq(dos_stage(&unit, &bank, seq, &byte, 1, &eoi), 1);
+    ck_assert_uint_eq(byte, 'A');
+
+    free(image.bytes);
+}
+END_TEST
+
+// SETDRV tests X: before : (::FILE vs :::FILE), and COMPAR respects explicit $A0 pattern lengths.
+START_TEST(test_setdrv_double_colon_and_literal_a0_matching) {
+    const unsigned int format = (unsigned int)_i;
+    image_t first, second;
+    dos_media_bank_t bank = {0}, peer_bank = {0};
+    mount_blank(&bank, &first, format);
+    mount_blank(&peer_bank, &second, format);
+    ck_assert_int_eq(dos_media_set_slot(&bank, 0, 1, &peer_bank.units[0].slots[0].io), DOS_MEDIA_OK);
+    const dos_model_t model = bank.units[0].model;
+    dos_unit_t unit;
+    dos_reset(&unit, model);
+
+    // Put TARGET on drive 1 and :COLON on drive 0, with LSTDRV = 0.
+    ck_assert_uint_ne(open_name(&unit, &bank, 2, "1:TARGET,S,W"), DOS_UNUSED);
+    put_bytes(&unit, &bank, 2, 'T', 2);
+    ck_assert(dos_close(&unit, &bank, model, 2));
+    ck_assert_uint_ne(open_name(&unit, &bank, 2, "0::COLON,S,W"), DOS_UNUSED);
+    put_bytes(&unit, &bank, 2, 'C', 2);
+    ck_assert(dos_close(&unit, &bank, model, 2));
+    ck_assert_uint_eq(unit.last_drive, 0);
+
+    // '::TARGET' uses SD40 (explicit drive 0, no bit-7 peer fallback), so COPY/RENAME/SCRATCH/LOADIR restrict to drive 0.
+    send_command(&unit, &bank, "C0:OUT=::TARGET", false);
+    finish_open(&unit, &bank);
+    ck_assert_uint_eq(unit.status_code, DOS_STATUS_NOT_FOUND);
+
+    send_command(&unit, &bank, "R0:OUT=::TARGET", false);
+    finish_open(&unit, &bank);
+    ck_assert_uint_eq(unit.status_code, DOS_STATUS_NOT_FOUND);
+
+    send_command(&unit, &bank, "S0:NONE,::TARGET", false);
+    finish_open(&unit, &bank);
+    ck_assert_uint_ne(open_name(&unit, &bank, 2, "1:TARGET,S,R"), DOS_UNUSED);
+    ck_assert(dos_close(&unit, &bank, model, 2));
+
+    // ':::COLON' consumes '::' via SD40 and leaves ':COLON' as the filename on drive 0.
+    send_command(&unit, &bank, "C0:COPIED=:::COLON", false);
+    finish_open(&unit, &bank);
+    ck_assert_uint_eq(unit.status_code, DOS_STATUS_OK);
+    uint8_t dir_buf[160];
+    const uint8_t dir_ch = open_name(&unit, &bank, IEEE_LOAD_CHANNEL, "$0:NONE,:::COLON");
+    ck_assert_uint_ne(dir_ch, DOS_UNUSED);
+    ck_assert_uint_eq(directory_bytes(&unit, &bank, dir_ch, dir_buf, sizeof(dir_buf)), 96);
+    ck_assert(dos_close(&unit, &bank, model, IEEE_LOAD_CHANNEL));
+
+    // Literal $A0 inside explicit pattern lengths: "A\xA0X" must not match "A\xA0Y", while "A\xA0*" matches "A\xA0XYZ".
+    const uint8_t create_ay[] = {'0', ':', 'A', 0xa0, 'Y', ',', 'S', ',', 'W'};
+    const uint8_t create_axyz[] = {'0', ':', 'A', 0xa0, 'X', 'Y', 'Z', ',', 'S', ',', 'W'};
+    ck_assert_uint_ne(open_raw_name(&unit, &bank, 2, create_ay, sizeof(create_ay)), DOS_UNUSED);
+    put_bytes(&unit, &bank, 2, '1', 1);
+    ck_assert(dos_close(&unit, &bank, model, 2));
+    ck_assert_uint_ne(open_raw_name(&unit, &bank, 2, create_axyz, sizeof(create_axyz)), DOS_UNUSED);
+    put_bytes(&unit, &bank, 2, '2', 1);
+    ck_assert(dos_close(&unit, &bank, model, 2));
+
+    const uint8_t open_ax[] = {'0', ':', 'A', 0xa0, 'X', ',', 'S', ',', 'R'};
+    ck_assert_uint_eq(open_raw_name(&unit, &bank, 2, open_ax, sizeof(open_ax)), DOS_UNUSED);
+    ck_assert_uint_eq(unit.status_code, DOS_STATUS_NOT_FOUND);
+
+    const uint8_t open_astar[] = {'0', ':', 'A', 0xa0, '*', ',', 'S', ',', 'R'};
+    const uint8_t star_ch = open_raw_name(&unit, &bank, 2, open_astar, sizeof(open_astar));
+    ck_assert_uint_ne(star_ch, DOS_UNUSED);
+    ck_assert(dos_close(&unit, &bank, model, 2));
+
+    const uint8_t scratch_ax[] = {'S', '0', ':', 'A', 0xa0, 'X'};
+    send_raw_command(&unit, &bank, scratch_ax, sizeof(scratch_ax));
+    finish_open(&unit, &bank);
+    ck_assert_uint_ne(open_raw_name(&unit, &bank, 2, create_ay, 5), DOS_UNUSED);
+    ck_assert(dos_close(&unit, &bank, model, 2));
+
+    const uint8_t scratch_astar[] = {'S', '0', ':', 'A', 0xa0, '*'};
+    send_raw_command(&unit, &bank, scratch_astar, sizeof(scratch_astar));
+    finish_open(&unit, &bank);
+    ck_assert_uint_eq(open_raw_name(&unit, &bank, 2, create_ay, 5), DOS_UNUSED);
+    ck_assert_uint_eq(open_raw_name(&unit, &bank, 2, create_axyz, 7), DOS_UNUSED);
+
+    free(first.bytes);
+    free(second.bytes);
+}
+END_TEST
+
+// Cover all 8 OPEN and directory listing compatibility edge cases (Bug 10).
+START_TEST(test_open_and_directory_compatibility_edges) {
+    const unsigned int format = (unsigned int)_i;
+    image_t first, second;
+    dos_media_bank_t bank = {0}, peer_bank = {0};
+    mount_blank(&bank, &first, format);
+    mount_blank(&peer_bank, &second, format);
+    ck_assert_int_eq(dos_media_set_slot(&bank, 0, 1, &peer_bank.units[0].slots[0].io), DOS_MEDIA_OK);
+    const dos_model_t model = bank.units[0].model;
+    const diskimage_type_t type = bank.units[0].slots[0].io.image.type;
+    const uint8_t root = format == 0 ? 18 : 39;
+    dos_unit_t unit;
+    dos_reset(&unit, model);
+
+    // 1. 4040 masks FILTRK with $3F in OPEN ($40 -> missing track 0, $81 -> track 1).
+    ck_assert_uint_ne(open_name(&unit, &bank, 2, "0:MASKED,P,W"), DOS_UNUSED);
+    put_bytes(&unit, &bank, 2, 0x33, 2);
+    ck_assert(dos_close(&unit, &bank, model, 2));
+    uint8_t* const dir0 = sector_bytes(&first, type, root, 1);
+    const uint8_t real_track = dir0[3];
+    dir0[3] = 0x80;
+    const uint8_t m40 = open_name(&unit, &bank, 2, "0:MASKED,P,R");
+    if (model == DOS_MODEL_4040) {
+        ck_assert_uint_eq(m40, DOS_UNUSED);
+        ck_assert_uint_eq(unit.status_code, DOS_STATUS_NOT_FOUND);
+    } else {
+        ck_assert_uint_eq(m40, format == 2 ? m40 : DOS_UNUSED);
+        if (m40 != DOS_UNUSED) {
+            ck_assert(dos_close(&unit, &bank, model, 2));
+        }
+    }
+    dir0[3] = (uint8_t)(0x80u | real_track);
+    const uint8_t m81 = open_name(&unit, &bank, 2, "0:MASKED,P,R");
+    if (model == DOS_MODEL_4040) {
+        ck_assert_uint_ne(m81, DOS_UNUSED);
+        expect_bytes(&unit, &bank, m81, 2, 0x33);
+        ck_assert(dos_close(&unit, &bank, model, 2));
+    } else {
+        if (m81 != DOS_UNUSED) {
+            ck_assert(dos_close(&unit, &bank, model, 2));
+        }
+    }
+    dir0[3] = real_track;
+
+    // 2 & 3. Pattern drive inheritance ($0:ALPHA,1:BETA,:GAMMA -> :GAMMA on drive 1),
+    // SIMPRS on SA != 0 ("$FOO:BAR1", "$1*"), and "$1*" / "$1:A,0:B" fallback when drive 1 is unmounted.
+    ck_assert_uint_ne(open_name(&unit, &bank, 2, "0:1FILE,P,W"), DOS_UNUSED);
+    put_bytes(&unit, &bank, 2, 'X', 1);
+    ck_assert(dos_close(&unit, &bank, model, 2));
+    ck_assert_uint_ne(open_name(&unit, &bank, 2, "1:GAMMA,P,W"), DOS_UNUSED);
+    put_bytes(&unit, &bank, 2, 'G', 1);
+    ck_assert(dos_close(&unit, &bank, model, 2));
+
+    uint8_t listing[320];
+    uint8_t ch = open_name(&unit, &bank, IEEE_LOAD_CHANNEL, "$0:NONE,1:NONE,:GAMMA");
+    ck_assert_uint_ne(ch, DOS_UNUSED);
+    // Exact names only: GAMMA matches on drive 1, so header0 + free0 + header1 + GAMMA + free1 = 5 rows = 160 bytes.
+    ck_assert_uint_eq(directory_bytes(&unit, &bank, ch, listing, sizeof(listing)), 160);
+    ck_assert(dos_close(&unit, &bank, model, IEEE_LOAD_CHANNEL));
+
+    unit.last_drive = 0;
+    ch = open_name(&unit, &bank, 2, "$FOO1");
+    ck_assert_uint_ne(ch, DOS_UNUSED);
+    ck_assert_uint_eq(unit.selected_drive, 1);
+    ck_assert(dos_close(&unit, &bank, model, 2));
+    unit.last_drive = 0;
+    ch = open_name(&unit, &bank, 2, "$1*");
+    ck_assert_uint_ne(ch, DOS_UNUSED);
+    ck_assert_uint_eq(unit.selected_drive, 0);
+    ck_assert(dos_close(&unit, &bank, model, 2));
+
+    // Unmount drive 1: "$1*" on SA 0 uses LSTDRV=0, and "$1:NONE,0:1FILE" falls back to drive 0 via OPTSCH.
+    ck_assert_int_eq(dos_media_set_slot(&bank, 0, 1, NULL), DOS_MEDIA_OK);
+    unit.last_drive = 0;
+    ch = open_name(&unit, &bank, IEEE_LOAD_CHANNEL, "$1*");
+    ck_assert_uint_ne(ch, DOS_UNUSED);
+    ck_assert_uint_eq(directory_bytes(&unit, &bank, ch, listing, sizeof(listing)), 96);
+    ck_assert(dos_close(&unit, &bank, model, IEEE_LOAD_CHANNEL));
+
+    ch = open_name(&unit, &bank, IEEE_LOAD_CHANNEL, "$1:NONE,0:1FILE");
+    ck_assert_uint_ne(ch, DOS_UNUSED);
+    ck_assert_uint_eq(directory_bytes(&unit, &bank, ch, listing, sizeof(listing)), 96);
+    ck_assert(dos_close(&unit, &bank, model, IEEE_LOAD_CHANNEL));
+
+    // 4. Exact-pattern completion in listings: duplicate "DUP" emits once; SEQ before PRG under =P emits 0.
+    memcpy(dir0 + 64, dir0, 32);
+    memcpy(dir0 + 64 + 5, "DUP\xa0\xa0\xa0\xa0\xa0\xa0\xa0\xa0\xa0\xa0\xa0\xa0\xa0", 16);
+    dir0[64 + 2] = 0x81; // SEQ
+    memcpy(dir0 + 96, dir0, 32);
+    memcpy(dir0 + 96 + 5, "DUP\xa0\xa0\xa0\xa0\xa0\xa0\xa0\xa0\xa0\xa0\xa0\xa0\xa0", 16);
+    dir0[96 + 2] = 0x82; // PRG
+
+    ch = open_name(&unit, &bank, IEEE_LOAD_CHANNEL, "$0:DUP");
+    ck_assert_uint_ne(ch, DOS_UNUSED);
+    ck_assert_uint_eq(directory_bytes(&unit, &bank, ch, listing, sizeof(listing)), 96);
+    ck_assert(dos_close(&unit, &bank, model, IEEE_LOAD_CHANNEL));
+
+    ch = open_name(&unit, &bank, IEEE_LOAD_CHANNEL, "$0:DUP=P");
+    ck_assert_uint_ne(ch, DOS_UNUSED);
+    ck_assert_uint_eq(directory_bytes(&unit, &bank, ch, listing, sizeof(listing)), 64);
+    ck_assert(dos_close(&unit, &bank, model, IEEE_LOAD_CHANNEL));
+
+    // 5. $8D and 4-comma MXFILS-1 boundaries in open_directory.
+    ck_assert_uint_eq(open_name(&unit, &bank, IEEE_LOAD_CHANNEL, "$0:1FILE=P,S"), DOS_UNUSED);
+    ck_assert_uint_eq(unit.status_code, DOS_STATUS_SYNTAX);
+    ck_assert_uint_eq(open_name(&unit, &bank, IEEE_LOAD_CHANNEL, "$0:1FILE=*"), DOS_UNUSED);
+    ck_assert_uint_eq(unit.status_code, DOS_STATUS_SYNTAX);
+    ch = open_name(&unit, &bank, IEEE_LOAD_CHANNEL, "$0:1FILE=P\x8d,*");
+    ck_assert_uint_ne(ch, DOS_UNUSED);
+    ck_assert_uint_eq(directory_bytes(&unit, &bank, ch, listing, sizeof(listing)), 96);
+    ck_assert(dos_close(&unit, &bank, model, IEEE_LOAD_CHANNEL));
+    ch = open_name(&unit, &bank, IEEE_LOAD_CHANNEL, "$0:DUP,0:N1,0:N2,0:N3,0:N4=P");
+    ck_assert_uint_ne(ch, DOS_UNUSED);
+    // 4th comma stops TC35 before '=P', so SEQ "DUP" is unfiltered and listed (3 rows = 96 bytes).
+    ck_assert_uint_eq(directory_bytes(&unit, &bank, ch, listing, sizeof(listing)), 96);
+    ck_assert(dos_close(&unit, &bank, model, IEEE_LOAD_CHANNEL));
+
+    // 6. DOS 2.7 NEWDIR runs AUTOI after warm reset (U9), refreshing stale RAM free_blocks.
+    if (model != DOS_MODEL_4040) {
+        const uint16_t true_free = unit.free_blocks[0];
+        unit.free_blocks[0] = 12;
+        unit.free_blocks_valid[0] = true;
+        send_command(&unit, &bank, "U9", false);
+        ch = open_name(&unit, &bank, IEEE_LOAD_CHANNEL, "$0:NONE");
+        ck_assert_uint_ne(ch, DOS_UNUSED);
+        ck_assert_uint_eq(directory_bytes(&unit, &bank, ch, listing, sizeof(listing)), 64);
+        const uint16_t listed_free = listing[34] | ((uint16_t)listing[35] << 8u);
+        ck_assert_uint_eq(listed_free, true_free);
+        ck_assert(dos_close(&unit, &bank, model, IEEE_LOAD_CHANNEL));
+    }
+
+    // 7 & 8. Reopening a healthy REL secondary as directory succeeds via FRECHN, and
+    // failed uncommitted REL creation does not protect entry 0 of the scanned directory sector.
+    fixture_rel_short(&second, format, 4);
+    ck_assert_int_eq(dos_media_set_slot(&bank, 0, 1, &peer_bank.units[0].slots[0].io), DOS_MEDIA_OK);
+    ck_assert_uint_ne(open_name(&unit, &bank, 2, "1:REL"), DOS_UNUSED);
+    ck_assert_uint_ne(open_name(&unit, &bank, 2, "$0"), DOS_UNUSED);
+    ck_assert(!dos_work_pending(&unit));
+    ck_assert(dos_close(&unit, &bank, model, 2));
+
+    ck_assert_uint_ne(open_name(&unit, &bank, IEEE_LOAD_CHANNEL, "1:REL,L"), DOS_UNUSED);
+    ch = open_name(&unit, &bank, IEEE_LOAD_CHANNEL, "$0:NONE");
+    ck_assert_uint_ne(ch, DOS_UNUSED);
+    ck_assert(dos_close(&unit, &bank, model, IEEE_LOAD_CHANNEL));
+
+    // Fail REL creation on drive 0 before ADDFIL publishes: entry 0 ("MASKED") must remain scratchable.
+    first.fail_write = 1;
+    dos_input_address(&unit, &bank, model, IEEE_CMD_OPEN(3), true);
+    static const uint8_t rel_create[] = {'0', ':', 'N', 'R', 'E', 'L', ',', 'L', ',', 4};
+    for (unsigned int idx = 0; idx < sizeof(rel_create); ++idx) {
+        dos_input_put(&unit, rel_create[idx], idx + 1u == sizeof(rel_create));
+    }
+    dos_input_dispatch(&unit, &bank, 0);
+    finish_open(&unit, &bank);
+    first.fail_write = 0;
+    send_command(&unit, &bank, "S0:MASKED", false);
+    finish_open(&unit, &bank);
+    ck_assert_uint_eq(unit.status_code, DOS_STATUS_FILES_SCRATCHED);
+    ck_assert_uint_eq(dir0[2], 0);
+
+    free(first.bytes);
+    free(second.bytes);
+}
+END_TEST
+
+// Cover COPY '=' source list, DOS 2.7 missing first REL record, private status, seam read, and LK25/LK26 stall.
+START_TEST(test_copy_compatibility_edges) {
+    const unsigned int format = (unsigned int)_i;
+    dos_media_bank_t bank = {0}, source_bank = {0};
+    image_t target, source;
+    mount_blank(&bank, &target, format);
+    mount_blank(&source_bank, &source, format);
+    fixture_rel_short(&source, format, 4);
+    const dos_model_t model = bank.units[0].model;
+    const diskimage_type_t type = bank.units[0].slots[0].io.image.type;
+    const uint8_t root = format == 0 ? 18 : 39;
+
+    dos_unit_t setup_unit;
+    dos_reset(&setup_unit, model);
+    ck_assert_uint_ne(open_name(&setup_unit, &source_bank, 2, "0:BIGSEQ,S,W"), DOS_UNUSED);
+    put_bytes(&setup_unit, &source_bank, 2, 'Q', 260);
+    ck_assert(dos_close(&setup_unit, &source_bank, model, 2));
+
+    ck_assert_int_eq(dos_media_set_slot(&bank, 0, 1, &source_bank.units[0].slots[0].io), DOS_MEDIA_OK);
+    dos_unit_t unit;
+    dos_reset(&unit, model);
+
+    // 1. '=' inside a source filename must not drop trailing comma-separated sources.
+    send_command(&unit, &bank, "C0:DST=1:BIGSEQ=IGN,1:MISSING", false);
+    finish_open(&unit, &bank);
+    ck_assert_uint_eq(unit.status_code, DOS_STATUS_NOT_FOUND);
+
+    // 2. DOS 2.7 COPY of a REL file whose first record is missing (RS=255 unlinked) fails with 50, not 00, OK.
+    static const uint8_t rel255_open[] = {'1', ':', 'R', 'E', 'L', '2', '5', '5', ',', 'L', ',', 0xff};
+    ck_assert_uint_ne(open_raw_name(&unit, &bank, 2, rel255_open, sizeof(rel255_open)), DOS_UNUSED);
+    dos_close(&unit, &bank, model, 2);
+    finish_open(&unit, &bank);
+    send_command(&unit, &bank, "C0:EMPTYREL=1:REL255", false);
+    finish_open(&unit, &bank);
+    ck_assert_uint_eq(unit.status_code, DOS_STATUS_NO_RECORD);
+
+    // 3. Consuming channel-15 status during REL record overflow (51) in COPY still aborts COPY,
+    // while an unrelated peer status change does not abort a healthy COPY.
+    ck_assert_uint_ne(open_name(&unit, &bank, 2, "0:SHORTREL,L,\x02"), DOS_UNUSED);
+    ck_assert(!dos_close(&unit, &bank, model, 2));
+    finish_open(&unit, &bank);
+    send_command(&unit, &bank, "C0:OVER=1:BIGSEQ", false);
+    while (dos_work_pending(&unit) && unit.copy.phase != 4 /* DOS_COPY_BYTES */) {
+        dos_work(&unit, &bank);
+    }
+    dos_status(&unit, model, DOS_STATUS_READ_ERROR, 1, 0);
+    finish_open(&unit, &bank);
+    ck_assert_uint_eq(unit.status_code, DOS_STATUS_OK);
+
+    // Trigger 51 overflow copying 260-byte ordinary BIGSEQ into a new RS=4 REL target and consume status mid-way.
+    ck_assert_uint_ne(open_name(&unit, &bank, 2, "1:REL4,L,\x04"), DOS_UNUSED);
+    dos_input_address(&unit, &bank, model, IEEE_CMD_SECONDARY(2), true);
+    dos_listen_put(&unit, &bank, 'A', true);
+    finish_open(&unit, &bank);
+    ck_assert(!dos_close(&unit, &bank, model, 2));
+    finish_open(&unit, &bank);
+    send_command(&unit, &bank, "C0:OVFREL=1:REL4,1:BIGSEQ", false);
+    for (unsigned int step = 0; dos_work_pending(&unit) && step < 4096u; ++step) {
+        dos_work(&unit, &bank);
+        if (unit.status_code == DOS_STATUS_RECORD_OVERFLOW) {
+            dos_status_get(&unit, model, unit.status_length);
+            ck_assert_uint_eq(unit.status_code, DOS_STATUS_OK);
+        }
+    }
+    ck_assert(!dos_work_pending(&unit));
+    // OVFREL was abandoned by overflow rather than finalized with CLSREL block counts.
+    const uint8_t* const target_dir = sector_bytes(&target, type, root, 1);
+    for (unsigned int off = 0; off < DISKIMAGE_SECTOR_SIZE; off += 32u) {
+        if (memcmp(target_dir + off + 5, "OVFREL", 6) == 0) {
+            ck_assert_uint_eq(target_dir[off + 30], 0);
+        }
+    }
+
+    // 4. Ordinary-to-REL COPY checks successor sector read at offset 255 BEFORE queuing byte 255.
+    static const uint8_t rel254_open[] = {'1', ':', 'R', 'E', 'L', '2', '5', '4', ',', 'L', ',', 254};
+    ck_assert_uint_ne(open_raw_name(&unit, &bank, 2, rel254_open, sizeof(rel254_open)), DOS_UNUSED);
+    dos_input_address(&unit, &bank, model, IEEE_CMD_SECONDARY(2), true);
+    dos_listen_put(&unit, &bank, 'A', true);
+    finish_open(&unit, &bank);
+    ck_assert(!dos_close(&unit, &bank, model, 2));
+    finish_open(&unit, &bank);
+
+    send_command(&unit, &bank, "C0:SEAMREL=1:REL254,1:BIGSEQ", false);
+    while (dos_work_pending(&unit) &&
+           !(unit.copy.source == 2 && unit.copy.reader != DOS_UNUSED &&
+             unit.channels[unit.copy.reader].allocated &&
+             unit.channels[unit.copy.reader].position == 255)) {
+        dos_work(&unit, &bank);
+    }
+    ck_assert(dos_work_pending(&unit));
+    const uint8_t writer_buf = unit.channels[unit.copy.writer].buffers[unit.channels[unit.copy.writer].rel.record.active];
+    unit.buffers[writer_buf].bytes[255] = 0xaa;
+    // Also force reader's alternate buffer non-resident so load_buffer must read sector 2 at offset 255.
+    unit.buffers[unit.channels[unit.copy.reader].buffers[1]].resident = false;
+    source.fail_read = source.reads + 1u;
+    finish_open(&unit, &bank);
+    ck_assert_uint_eq(unit.status_code, DOS_STATUS_READ_ERROR);
+    // Byte 255 of BIGSEQ was NOT queued into writer's buffer before the failing successor read!
+    ck_assert_uint_eq(unit.buffers[writer_buf].bytes[255], 0xaa);
+    source.fail_read = 0;
+
+    // 5 & 6. copy_search uses COMPAR ($A0 terminator only) and stalls in LK25/LK26 on zero-track match.
+    uint8_t* const zero_slot = sector_bytes(&target, type, root, 1) + 192;
+    memset(zero_slot, 0, 32);
+    zero_slot[2] = 0x81;
+    zero_slot[3] = 0; // FILTRK == 0
+    memcpy(zero_slot + 5, "ZERO\xa0JUNKJUNKJUN", 16);
+    send_command(&unit, &bank, "C0:ZERO=1:REL4", false);
+    expect_pattern_copy_stalled(&unit, &bank, &target, &source);
+    dos_reset(&unit, model);
+
+    free(source.bytes);
+    free(target.bytes);
+}
+END_TEST
+
+// Cover VALIDATE status 66 without INITDR recovery and VD17 zero-track data chain after side chain (Bug 12).
+START_TEST(test_validate_illegal_geometry_and_zero_data_after_side_chain) {
+    const unsigned int format = (unsigned int)_i;
+    image_t image;
+    dos_media_bank_t bank = {0};
+    mount_blank(&bank, &image, format);
+    const dos_model_t model = bank.units[0].model;
+    const diskimage_type_t type = bank.units[0].slots[0].io.image.type;
+    const uint8_t root = format == 0 ? 18 : 39;
+    dos_unit_t unit;
+    dos_reset(&unit, model);
+
+    rename_fixture(&unit, &bank);
+    uint8_t* const entry = sector_bytes(&image, type, root, 1);
+    entry[3] = 0;
+    entry[4] = 5;
+    entry[21] = 2;
+    entry[22] = 0;
+    uint8_t* const side = sector_bytes(&image, type, 2, 0);
+    side[0] = 0;
+    side[1] = 0x11;
+
+    send_command(&unit, &bank, "V0", false);
+    finish_open(&unit, &bank);
+    ck_assert_uint_eq(unit.status_code, DOS_STATUS_ILLEGAL_TRACK_SECTOR);
+    ck_assert_str_eq(unit.status,
+                     model == DOS_MODEL_4040 ? "66,ILLEGAL TRACK OR SECTOR,00,05\r"
+                                             : "66,ILLEGAL TRACK OR SECTOR,00,05,0\r");
+    // Rebuilt BAM was not persisted over disk track 2 sector 0.
+    ck_assert_uint_ne(fixture_bam_entry(&image, format, 2)[1] & 1u, 0);
+
+    free(image.bytes);
+}
+END_TEST
+
+// Cover failed format BAM reset, consumed INITDR error, CLDCHN LSTJOB, NEW read counts, and format_start TAGCMD (Bugs 4 & 13).
+START_TEST(test_format_and_initialize_compatibility_edges) {
+    const unsigned int format = (unsigned int)_i;
+    image_t first, second;
+    dos_media_bank_t bank = {0}, peer_bank = {0};
+    mount_blank(&bank, &first, format);
+    mount_blank(&peer_bank, &second, format);
+    ck_assert_int_eq(dos_media_set_slot(&bank, 0, 1, &peer_bank.units[0].slots[0].io), DOS_MEDIA_OK);
+    const dos_model_t model = bank.units[0].model;
+    dos_unit_t unit;
+    dos_reset(&unit, model);
+
+    // 1. Failed NEW clears scratch BAM residency so subsequent allocations reload the disk BAM.
+    first.fail_write = 2;
+    send_command(&unit, &bank, "N0:FAIL,ID", false);
+    finish_open(&unit, &bank);
+    ck_assert_uint_eq(unit.status_code, DOS_STATUS_WRITE_ERROR);
+    ck_assert(!unit.bam[0].buffer.resident);
+    first.fail_write = 0;
+    free(first.bytes);
+    mount_blank(&bank, &first, format);
+    ck_assert_int_eq(dos_media_set_slot(&bank, 0, 1, &peer_bank.units[0].slots[0].io), DOS_MEDIA_OK);
+    dos_reset(&unit, model);
+
+    // 2. Consuming channel-15 status after failed INITDR must not allow quick NEW or VALIDATE to proceed.
+    first.fail_read = first.reads + 1u;
+    send_command(&unit, &bank, "N0:QUICK", false);
+    dos_work(&unit, &bank);
+    ck_assert_uint_eq(unit.status_code, DOS_STATUS_READ_ERROR);
+    dos_status_get(&unit, model, unit.status_length);
+    ck_assert_uint_eq(unit.status_code, DOS_STATUS_OK);
+    finish_open(&unit, &bank);
+    ck_assert_uint_eq(first.writes, 0);
+
+    first.fail_read = first.reads + 1u;
+    send_command(&unit, &bank, "V0", false);
+    dos_work(&unit, &bank);
+    ck_assert_uint_eq(unit.status_code, DOS_STATUS_READ_ERROR);
+    dos_status_get(&unit, model, unit.status_length);
+    finish_open(&unit, &bank);
+    ck_assert_uint_eq(first.writes, 0);
+    first.fail_read = 0;
+
+    // 3. CLDCHN tests active-page LSTJOB drive bit: '#' opened on drive 0 then B-R on drive 1 is freed by I1, kept by I0.
+    unit.last_drive = 0;
+    const uint8_t ch = open_name(&unit, &bank, 2, "#");
+    ck_assert_uint_ne(ch, DOS_UNUSED);
+    send_command(&unit, &bank, "U1:2,1,1,0", false);
+    finish_open(&unit, &bank);
+    send_command(&unit, &bank, "I0", false);
+    finish_open(&unit, &bank);
+    ck_assert_uint_eq(dos_find_channel(&unit, 2), ch);
+    send_command(&unit, &bank, "I1", false);
+    finish_open(&unit, &bank);
+    ck_assert_uint_eq(dos_find_channel(&unit, 2), DOS_UNUSED);
+
+    // 4. Exact read counts: 4040 full NEW performs 0 reads; 4040 quick NEW performs 1 read (INITDR 18/0).
+    first.reads = 0;
+    send_command(&unit, &bank, "N0:FULL,42", false);
+    finish_open(&unit, &bank);
+    ck_assert_uint_eq(unit.status_code, DOS_STATUS_OK);
+    if (model == DOS_MODEL_4040) {
+        ck_assert_uint_eq(first.reads, 0);
+        ck_assert_uint_eq(unit.free_blocks[0], 664);
+    } else {
+        ck_assert_uint_gt(first.reads, 1u);
+        ck_assert(unit.free_blocks_valid[0]);
+    }
+    first.reads = 0;
+    send_command(&unit, &bank, "N0:QUICK", false);
+    finish_open(&unit, &bank);
+    ck_assert_uint_eq(unit.status_code, DOS_STATUS_OK);
+    if (model == DOS_MODEL_4040) {
+        ck_assert_uint_eq(first.reads, 1u);
+    }
+
+    // 5. TAGCMD/PARSE syntax rules in format_start.
+    send_command(&unit, &bank, "N*:BAD", false);
+    ck_assert_uint_eq(unit.status_code, DOS_STATUS_SYNTAX);
+    send_command(&unit, &bank, "N=:BAD", false);
+    ck_assert_uint_eq(unit.status_code, DOS_STATUS_SYNTAX);
+    send_command(&unit, &bank, "N=0:OK", false);
+    finish_open(&unit, &bank);
+    ck_assert_uint_eq(unit.status_code, DOS_STATUS_OK);
+    send_command(&unit, &bank, "N0:OK,ID,A,B,*=?", false);
+    finish_open(&unit, &bank);
+    ck_assert_uint_eq(unit.status_code, DOS_STATUS_OK);
+
+    free(first.bytes);
+    free(second.bytes);
+}
+END_TEST
+
+// Cover zero-count B-R alternate RAM buffer switch and partner-drive generation guards (Bug 14).
+START_TEST(test_zero_count_block_read_alternate_switch_and_remount_guards) {
+    const unsigned int format = (unsigned int)_i;
+    dos_media_bank_t bank = {0}, peer_bank = {0}, repl_bank = {0};
+    image_t first, second, repl;
+    mount_reader_pointer_image(&bank, &first, format);
+    mount_blank(&peer_bank, &second, format);
+    mount_blank(&repl_bank, &repl, format);
+    ck_assert_int_eq(dos_media_set_slot(&bank, 0, 1, &peer_bank.units[0].slots[0].io), DOS_MEDIA_OK);
+    const dos_model_t model = bank.units[0].model;
+    const diskimage_type_t type = bank.units[0].slots[0].io.image.type;
+    dos_unit_t unit;
+    dos_reset(&unit, model);
+
+    // Seed buffer 8 in RAM (OPNRCH claims buffers 9 and 8 while IRSA lookup holds 11 and 10) via '#8', then close it.
+    const uint8_t seed = open_name(&unit, &bank, 3, "#8");
+    ck_assert_uint_ne(seed, DOS_UNUSED);
+    uint8_t* const seed_bytes = unit.buffers[8].bytes;
+    memset(seed_bytes, 0, DISKIMAGE_SECTOR_SIZE);
+    seed_bytes[0] = 0;
+    seed_bytes[1] = 4;
+    seed_bytes[2] = 'X';
+    seed_bytes[3] = 'Y';
+    seed_bytes[4] = 'Z';
+    ck_assert(dos_close(&unit, &bank, model, 3));
+
+    // Open single-sector "0:ONE,P,R" (claims buffers 9 and 8, leaving buffer 8's RAM bytes untouched).
+    uint8_t* const zpage = sector_bytes(&first, type, 1, 3);
+    memset(zpage, 0x2a, DISKIMAGE_SECTOR_SIZE);
+    zpage[0] = 0; // LSTCHR = 0 on B-R
+    const uint8_t reader = open_name(&unit, &bank, 2, "0:ONE,P,R");
+    ck_assert_uint_ne(reader, DOS_UNUSED);
+    ck_assert_uint_eq(unit.channels[reader].buffers[1], 8);
+    send_command(&unit, &bank, "B-R:2,0,1,3", false);
+    finish_open(&unit, &bank);
+    send_command(&unit, &bank, "B-P:2,255", false);
+    finish_open(&unit, &bank);
+    const unsigned int reads_before = first.reads;
+    const uint8_t expected_alt[] = {0x2a, 0x2a, 'X', 'Y', 'Z'};
+    expect_direct(&unit, &bank, reader, expected_alt, sizeof(expected_alt), true);
+    ck_assert_uint_eq(first.reads, reads_before);
+    ck_assert(dos_close(&unit, &bank, model, 2));
+
+    // Remounting unit before pointer_next_buffer switches to partner drive must fail as stale without touching repl.
+    const uint8_t multi = open_name(&unit, &bank, 2, "0:READ,P,R");
+    ck_assert_uint_ne(multi, DOS_UNUSED);
+    uint8_t* const ppage = sector_bytes(&second, type, 1, 3);
+    memset(ppage, 0x3b, DISKIMAGE_SECTOR_SIZE);
+    ppage[0] = 0;
+    send_command(&unit, &bank, "B-R:2,1,1,3", false);
+    finish_open(&unit, &bank);
+    send_command(&unit, &bank, "B-P:2,255", false);
+    finish_open(&unit, &bank);
+    // Invalidate prefetched buffer 1 residency so pointer_next_buffer must consult media generation.
+    unit.buffers[unit.channels[multi].buffers[1]].resident = false;
+    ck_assert_int_eq(dos_media_set_slot(&bank, 0, 0, &repl_bank.units[0].slots[0].io), DOS_MEDIA_OK);
+    uint8_t out[4];
+    bool eoi = false;
+    ck_assert_uint_eq(dos_stage(&unit, &bank, multi, out, 2, &eoi), 1);
+    dos_get(&unit, &bank, multi, 1);
+    ck_assert_uint_eq(dos_stage(&unit, &bank, multi, out, 1, &eoi), 0);
+    ck_assert_uint_eq(unit.status_code, DOS_STATUS_READ_ERROR);
+    ck_assert_uint_eq(repl.reads + second.writes, 0);
+    dos_reset(&unit, model);
+
+    // Remounting unit before prepare_directory_line switches from drive 0 footer to drive 1 header must also fail.
+    ck_assert_int_eq(dos_media_set_slot(&bank, 0, 0, &first.size ? &bank.units[0].slots[0].io : NULL), DOS_MEDIA_OK);
+    for (unsigned int f = 0; f < 8u; ++f) {
+        char spec[20];
+        snprintf(spec, sizeof(spec), "0:D%u,S,W", f);
+        ck_assert_uint_ne(open_name(&unit, &bank, 2, spec), DOS_UNUSED);
+        put_bytes(&unit, &bank, 2, 'D', 1);
+        ck_assert(dos_close(&unit, &bank, model, 2));
+    }
+    const uint8_t dir_ch = open_name(&unit, &bank, IEEE_LOAD_CHANNEL, "$");
+    ck_assert_uint_ne(dir_ch, DOS_UNUSED);
+    ck_assert_int_eq(dos_media_set_slot(&bank, 0, 1, &repl_bank.units[0].slots[0].io), DOS_MEDIA_OK);
+    repl.reads = 0;
+    for (unsigned int step = 0; step < 16u && unit.channels[dir_ch].ready; ++step) {
+        uint8_t row[32];
+        const unsigned int got = dos_stage(&unit, &bank, dir_ch, row, sizeof(row), &eoi);
+        if (got != 0) {
+            dos_get(&unit, &bank, dir_ch, got);
+        }
+    }
+    ck_assert_uint_eq(unit.status_code, DOS_STATUS_READ_ERROR);
+    ck_assert_uint_eq(repl.reads, 0);
+
+    free(first.bytes);
+    free(second.bytes);
+    free(repl.bytes);
+}
+END_TEST
+
+// Cover CLSDIR @: replacement order: check $20 and nonzero replacement track (67) before reclaiming old chain (Bug 15).
+START_TEST(test_replace_close_clsdir_inspects_directory_before_reclaiming) {
+    const unsigned int format = (unsigned int)_i;
+    image_t image;
+    dos_media_bank_t bank = {0};
+    mount_blank(&bank, &image, format);
+    const dos_model_t model = bank.units[0].model;
+    const diskimage_type_t type = bank.units[0].slots[0].io.image.type;
+    const uint8_t root = format == 0 ? 18 : 39;
+    dos_unit_t unit;
+    dos_reset(&unit, model);
+
+    ck_assert_uint_ne(open_name(&unit, &bank, 2, "0:ORIG,S,W"), DOS_UNUSED);
+    put_bytes(&unit, &bank, 2, 'O', 10);
+    ck_assert(dos_close(&unit, &bank, model, 2));
+    uint8_t* const entry = sector_bytes(&image, type, root, 1);
+    const uint8_t orig_track = entry[3];
+    const uint8_t orig_sector = entry[4];
+
+    // Open @0:ORIG,S,W, then zero replacement track in directory entry: CLOSE must report 67 without freeing orig chain.
+    ck_assert_uint_ne(open_name(&unit, &bank, 2, "@0:ORIG,S,W"), DOS_UNUSED);
+    put_bytes(&unit, &bank, 2, 'N', 10);
+    const uint8_t saved_repl_track = entry[28];
+    entry[28] = 0;
+    entry[29] = 7;
+    ck_assert(!dos_close(&unit, &bank, model, 2));
+    ck_assert_uint_eq(unit.status_code, DOS_STATUS_ILLEGAL_SYSTEM_TRACK_SECTOR);
+    ck_assert_str_eq(unit.status,
+                     model == DOS_MODEL_4040 ? "67,ILLEGAL TRACK OR SECTOR,00,07\r"
+                                             : "67,ILLEGAL TRACK OR SECTOR,00,07,0\r");
+    // Original chain sector is still marked allocated (0 bit) in BAM!
+    ck_assert_uint_eq(fixture_bam_entry(&image, format, orig_track)[1u + orig_sector / 8u] & (1u << (orig_sector & 7u)),
+                      0);
+
+    // Restore replacement track, clear $20 bit instead (CLSD5): CLOSE keeps original entry[3..4] and original chain!
+    entry[28] = saved_repl_track;
+    entry[2] &= (uint8_t)~0x20u;
+    ck_assert(dos_close(&unit, &bank, model, 2));
+    ck_assert_uint_eq(unit.status_code, DOS_STATUS_OK);
+    ck_assert_uint_eq(entry[3], orig_track);
+    ck_assert_uint_eq(entry[4], orig_sector);
+    ck_assert_uint_eq(fixture_bam_entry(&image, format, orig_track)[1u + orig_sector / 8u] & (1u << (orig_sector & 7u)),
+                      0);
+
+    free(image.bytes);
+}
+END_TEST
+
 // Register direct DOS tests independently of SPI and fabric mocks.
 Suite* dos_suite(void) {
     Suite* const suite = suite_create("dos");
@@ -7760,6 +8776,18 @@ Suite* dos_suite(void) {
     tcase_add_loop_test(core, test_open_zero_track_match_stops_search, 0, 9);
     tcase_add_loop_test(core, test_zero_track_write_preserves_directory_successor, 0, 3);
     tcase_add_loop_test(core, test_reopen_unclosed_entry_uses_native_type_default, 0, 9);
+    tcase_add_loop_test(core, test_direct_close_4040_clean_mapout_and_explicit_zero_bypass, 0, 3);
+    tcase_add_loop_test(core, test_open_overrides_cmder3_append_blocks_and_4040_cold_bam, 0, 3);
+    tcase_add_loop_test(core, test_copy_all_rel_preserves_buffer_zero_ownership, 0, 6);
+    tcase_add_loop_test(core, test_transport_reselection_clrcb_58_and_scratch_comma_bound, 0, 3);
+    tcase_add_loop_test(core, test_zero_capacity_stage_is_side_effect_free, 0, 3);
+    tcase_add_loop_test(core, test_setdrv_double_colon_and_literal_a0_matching, 0, 3);
+    tcase_add_loop_test(core, test_open_and_directory_compatibility_edges, 0, 3);
+    tcase_add_loop_test(core, test_copy_compatibility_edges, 0, 3);
+    tcase_add_loop_test(core, test_validate_illegal_geometry_and_zero_data_after_side_chain, 0, 3);
+    tcase_add_loop_test(core, test_format_and_initialize_compatibility_edges, 0, 3);
+    tcase_add_loop_test(core, test_zero_count_block_read_alternate_switch_and_remount_guards, 0, 3);
+    tcase_add_loop_test(core, test_replace_close_clsdir_inspects_directory_before_reclaiming, 0, 3);
     suite_add_tcase(suite, core);
     return suite;
 }

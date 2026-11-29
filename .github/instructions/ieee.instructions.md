@@ -1,6 +1,6 @@
 ---
 description: 'ROM-evidenced compatibility requirements for Commodore IEEE-488 disk-drive emulation'
-applyTo: 'fw/src/ieee/**/*, fw/test/**/*ieee*, fw/test/**/*disk*, gw/**/*ieee*, docs/**/*ieee*'
+applyTo: 'fw/src/ieee/**/*, fw/test/**/*ieee*, fw/test/**/*disk*, fw/test/dos*_test.c, gw/**/*ieee*, test/system/ieee/**/*, prgs/drive-test/**/*, docs/**/*ieee*'
 ---
 
 # IEEE Drive Compatibility Instructions

@@ -52,6 +52,10 @@ void __wrap_fatal_halt(fatal_error_t error, const char* message) {
     fatal("%s", message);
 }
 
+bool test_fatal_halt_called(void) {
+    return halt_only_called;
+}
+
 // Model successful serial initialization once, before any fatal output is emitted.
 bool stdio_init_all(void) {
     ck_assert_msg(observing, "unexpected stdio initialization outside fatal diagnostics");
@@ -305,9 +309,11 @@ static void check_fatal_rom_release(cpu_state_t state) {
 START_TEST(test_fatal_display_preserves_uart_and_recovers_console_audio) {
     mock_reset();
     system_reset_guest();
-    if (_i != 0) {
+    if (_i == 1) {
         ck_assert(system_suspend());
         ck_assert_uint_eq(spi_read_at(ECONOPET_WB_AUDIO_ADDR), 0);
+    } else if (_i == 2) {
+        system_takeover();
     }
     memset(system_state.video_char_buffer, 0xa5, sizeof(system_state.video_char_buffer));
     memset(mock_ram + VIDEO_RAM_ADDRESS, 0x5a, PET_MAX_VIDEO_RAM_BYTES);
@@ -377,7 +383,7 @@ Suite* fatal_error_suite(void) {
     tcase_add_test(formatting, test_fatal_log_line_capacity);
     suite_add_tcase(suite, formatting);
     TCase* const display = tcase_create("fatal display");
-    tcase_add_loop_test(display, test_fatal_display_preserves_uart_and_recovers_console_audio, 0, 2);
+    tcase_add_loop_test(display, test_fatal_display_preserves_uart_and_recovers_console_audio, 0, 3);
     suite_add_tcase(suite, display);
     return suite;
 }

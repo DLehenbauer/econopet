@@ -8,10 +8,9 @@
  * shared between the 6502 PET target program (CC65) and the RP2040 diagnostic
  * plan (ARM/host GCC).
  *
- * Under __CC65__, only terse PET screen strings and compact multiplier tables
- * are compiled into 6502 RODATA. On the MCU, the same X-macro tables expand
- * human-readable HDMI/UART descriptions and suite case names for all 468 checks
- * without storing an expanded 468-entry table on either side.
+ * Under __CC65__, only compact geometry and slot seed tables are compiled into
+ * 6502 RODATA. On the MCU, the X-macro tables expand human-readable HDMI/UART
+ * descriptions and suite case names for all 565 checks.
  */
 
 #ifndef count_of
@@ -29,7 +28,7 @@
 #define DT_DRIVE_ISO_PASSES 4u
 #define DT_BOUNDARY_LEN_COUNT 8u
 #define DT_BOUNDARY_TYPE_COUNT 3u
-#define DT_DUP_UNIT_COUNT 3u
+#define DT_DUP_UNIT_COUNT 4u
 #define DT_DUP_STEPS_PER_DIR 4u
 
 #define DT_DOS4040_TRACKS 35u
@@ -53,7 +52,7 @@ enum {
 
 /** Phase identifiers expanded from drive_test_items.inc for each check category. */
 typedef enum {
-#define DT_PHASE_ITEM(id, terse, full) id,
+#define DT_PHASE_ITEM(id, full) id,
 #include "drive_test_items.inc"
 #undef DT_PHASE_ITEM
     DT_PHASE_COUNT
@@ -61,29 +60,11 @@ typedef enum {
 
 /** Failure detail identifiers expanded from drive_test_items.inc for mismatch reporting. */
 typedef enum {
-#define DT_DETAIL_ITEM(id, terse, full) id,
+#define DT_DETAIL_ITEM(id, full) id,
 #include "drive_test_items.inc"
 #undef DT_DETAIL_ITEM
     DT_ERR_COUNT
 } dt_err_t;
-
-/** Static identity and naming attributes for one virtual drive slot (U8..U11, D0..D1). */
-typedef struct {
-    /** IEEE-488 primary device address (8..11). */
-    unsigned char device;
-    /** Drive unit number within device (0 or 1). */
-    unsigned char drive;
-    /** Disk geometry selector (DT_GEOM_D64, DT_GEOM_D80, or DT_GEOM_D82). */
-    unsigned char geom;
-    /** Slot-unique seed byte preventing cross-slot or cross-drive aliasing on readback. */
-    unsigned char signature;
-    /** Base filename and formatted disk label (for example "U8D0"). */
-    char name[6];
-    /** Filename used for 512-byte multi-sector sequential stream checks (for example "L8D0"). */
-    char long_name[6];
-    /** Two-character DOS format disk ID (for example "80"). */
-    char disk_id[3];
-} drive_slot_t;
 
 /** Per-geometry DOS layout constants and speed-zone boundary table. */
 typedef struct {
@@ -106,34 +87,21 @@ static const unsigned char dt_d64_zones[][2] = {
     {17, 20}, {19, 18}, {24, 18}, {25, 17}, {30, 17}, {31, 16}, {35, 16},
 };
 
-/** Last sector of each speed zone boundary on 77-track 8050 D80 media (skipping BAM track 38). */
-static const unsigned char dt_d80_zones[][2] = {
-    {39, 28}, {40, 26}, {53, 26}, {54, 24}, {64, 24}, {65, 22}, {77, 22},
-};
-
-/** Last sector of each speed zone boundary across both sides of 154-track 8250 D82 media. */
+/** Last sector of each speed zone boundary across both sides of 154-track 8250 D82 media (first 7 match D80). */
 static const unsigned char dt_d82_zones[][2] = {
     {39, 28},  {40, 26},  {53, 26},  {54, 24},  {64, 24},  {65, 22},  {77, 22},  {78, 28},
     {116, 28}, {117, 26}, {130, 26}, {131, 24}, {141, 24}, {142, 22}, {154, 22},
 };
 
 #define DT_D64_ZONE_COUNT count_of(dt_d64_zones)
-#define DT_D80_ZONE_COUNT count_of(dt_d80_zones)
+#define DT_D80_ZONE_COUNT 7u
 #define DT_D82_ZONE_COUNT count_of(dt_d82_zones)
 
 /** Geometry descriptors indexed by DT_GEOM_D64, DT_GEOM_D80, and DT_GEOM_D82. */
 static const drive_geom_t dt_geoms[] = {
     {DT_DOS4040_FREE_BLOCKS, 1u, DT_DOS4040_TRACKS + 1u, 0u, dt_d64_zones, DT_D64_ZONE_COUNT},
-    {DT_DOS8050_FREE_BLOCKS, DT_DOS8050_BAM_PARTS, DT_DOS8050_TRACK_LIMIT, 1u, dt_d80_zones, DT_D80_ZONE_COUNT},
+    {DT_DOS8050_FREE_BLOCKS, DT_DOS8050_BAM_PARTS, DT_DOS8050_TRACK_LIMIT, 1u, dt_d82_zones, DT_D80_ZONE_COUNT},
     {DT_DOS8250_FREE_BLOCKS, DT_DOS8250_BAM_PARTS, DT_DOS8250_TRACK_LIMIT, 1u, dt_d82_zones, DT_D82_ZONE_COUNT},
-};
-
-/** Eight virtual drive slots spanning devices 8..11, drives 0..1. */
-static const drive_slot_t dt_slots[DT_SLOT_COUNT] = {
-    {8, 0, DT_GEOM_D64, 0x18, "U8D0", "L8D0", "80"},    {8, 1, DT_GEOM_D64, 0x19, "U8D1", "L8D1", "81"},
-    {9, 0, DT_GEOM_D80, 0x29, "U9D0", "L9D0", "90"},    {9, 1, DT_GEOM_D80, 0x28, "U9D1", "L9D1", "91"},
-    {10, 0, DT_GEOM_D82, 0x3a, "U10D0", "L10D0", "A0"}, {10, 1, DT_GEOM_D82, 0x3b, "U10D1", "L10D1", "A1"},
-    {11, 0, DT_GEOM_D64, 0x4b, "U11D0", "L11D0", "B0"}, {11, 1, DT_GEOM_D64, 0x4a, "U11D1", "L11D1", "B1"},
 };
 
 /** Representative drive-0 slot indices covering D64 (slot 0), D80 (slot 2), and D82 (slot 4). */
@@ -148,6 +116,11 @@ static const unsigned int dt_boundary_lengths[DT_BOUNDARY_LEN_COUNT] = {253u, 25
 #define DT_CONCAT_STEPS_PER_UNIT 11u
 #define DT_REL_STEPS_PER_REP 19u
 #define DT_MAINT_FIXED_STEPS 35u
+#define DT_DOS_PRE_STEPS_PER_REP 18u
+#define DT_DOS_BLK_STEPS_PER_REP 5u
+#define DT_DOS_EXT_STEPS_PER_REP (DT_DOS_PRE_STEPS_PER_REP + DT_DOS_BLK_STEPS_PER_REP)
+#define DT_BUS_GLOBAL_STEPS 2u
+#define DT_REL_EXT_STEPS_PER_REP 6u
 
 #define DT_SUITE_FORMAT_COUNT      DT_SLOT_COUNT
 #define DT_SUITE_SMOKE_COUNT       (DT_SLOT_COUNT * DT_SMOKE_STEPS_PER_SLOT)
@@ -160,38 +133,62 @@ static const unsigned int dt_boundary_lengths[DT_BOUNDARY_LEN_COUNT] = {253u, 25
 #define DT_SUITE_MAINT_D80_COUNT   (DT_MAINT_FIXED_STEPS + 2u * DT_D80_ZONE_COUNT)
 #define DT_SUITE_MAINT_D82_COUNT   (DT_MAINT_FIXED_STEPS + 2u * DT_D82_ZONE_COUNT)
 #define DT_SUITE_MAINT_COUNT       (DT_SUITE_MAINT_D64_COUNT + DT_SUITE_MAINT_D80_COUNT + DT_SUITE_MAINT_D82_COUNT)
+#define DT_SUITE_DOS_EXT_COUNT     (DT_REP_SLOT_COUNT * DT_DOS_EXT_STEPS_PER_REP + DT_BUS_GLOBAL_STEPS)
+#define DT_SUITE_REL_KERNAL_COUNT  (DT_REP_SLOT_COUNT * DT_REL_EXT_STEPS_PER_REP)
 #define DT_SUITE_DUPLICATE_COUNT   (DT_DUP_UNIT_COUNT * DT_DRIVES_PER_DEVICE * DT_DUP_STEPS_PER_DIR)
 
 #define DT_TOTAL_CASES                                                                             \
     (DT_SUITE_FORMAT_COUNT + DT_SUITE_SMOKE_COUNT + DT_SUITE_ISOLATION_COUNT +                     \
      DT_SUITE_CONCAT_COUNT + DT_SUITE_MULTI_SEQ_COUNT + DT_SUITE_REL_COUNT +                       \
-     DT_SUITE_RAW_BLOCK_COUNT + DT_SUITE_MAINT_COUNT + DT_SUITE_DUPLICATE_COUNT)
+     DT_SUITE_RAW_BLOCK_COUNT + DT_SUITE_MAINT_COUNT + DT_SUITE_DOS_EXT_COUNT +                    \
+     DT_SUITE_REL_KERNAL_COUNT + DT_SUITE_DUPLICATE_COUNT)
 
 #ifdef __CC65__
-/** Terse 40-column PET screen phase mnemonics indexed by dt_phase_t. */
-static const char* const dt_phase_pet_names[DT_PHASE_COUNT] = {
-#define DT_PHASE_ITEM(id, terse, full) terse,
-#include "drive_test_items.inc"
-#undef DT_PHASE_ITEM
+/** Geometry selector for each slot index 0..7 (U8..U11, D0..D1). */
+static const unsigned char dt_slot_geoms[DT_SLOT_COUNT] = {
+    DT_GEOM_D64, DT_GEOM_D64, DT_GEOM_D80, DT_GEOM_D80,
+    DT_GEOM_D82, DT_GEOM_D82, DT_GEOM_D64, DT_GEOM_D64,
 };
 
-/** Terse 40-column PET screen failure category labels indexed by dt_err_t. */
-static const char* const dt_detail_pet_names[DT_ERR_COUNT] = {
-#define DT_DETAIL_ITEM(id, terse, full) terse,
-#include "drive_test_items.inc"
-#undef DT_DETAIL_ITEM
+/** Unique readback seed byte for each slot index 0..7. */
+static const unsigned char dt_slot_sigs[DT_SLOT_COUNT] = {
+    0x18u, 0x19u, 0x29u, 0x28u, 0x3au, 0x3bu, 0x4bu, 0x4au,
 };
 #else
+/** Static identity and naming attributes for one virtual drive slot (U8..U11, D0..D1). */
+typedef struct {
+    /** IEEE-488 primary device address (8..11). */
+    unsigned char device;
+    /** Drive unit number within device (0 or 1). */
+    unsigned char drive;
+    /** Disk geometry selector (DT_GEOM_D64, DT_GEOM_D80, or DT_GEOM_D82). */
+    unsigned char geom;
+    /** Slot-unique seed byte preventing cross-slot or cross-drive aliasing on readback. */
+    unsigned char signature;
+    /** Base filename and formatted disk label (for example "U8D0"). */
+    char name[6];
+    /** Two-character DOS format disk ID (for example "80"). */
+    char disk_id[3];
+} drive_slot_t;
+
+/** Eight virtual drive slots spanning devices 8..11, drives 0..1. */
+static const drive_slot_t dt_slots[DT_SLOT_COUNT] = {
+    {8, 0, DT_GEOM_D64, 0x18, "U8D0", "80"},    {8, 1, DT_GEOM_D64, 0x19, "U8D1", "81"},
+    {9, 0, DT_GEOM_D80, 0x29, "U9D0", "90"},    {9, 1, DT_GEOM_D80, 0x28, "U9D1", "91"},
+    {10, 0, DT_GEOM_D82, 0x3a, "U10D0", "A0"}, {10, 1, DT_GEOM_D82, 0x3b, "U10D1", "A1"},
+    {11, 0, DT_GEOM_D64, 0x4b, "U11D0", "B0"}, {11, 1, DT_GEOM_D64, 0x4a, "U11D1", "B1"},
+};
+
 /** Human-readable HDMI/UART phase labels indexed by dt_phase_t. */
 static const char* const dt_phase_hdmi_names[DT_PHASE_COUNT] = {
-#define DT_PHASE_ITEM(id, terse, full) full,
+#define DT_PHASE_ITEM(id, full) full,
 #include "drive_test_items.inc"
 #undef DT_PHASE_ITEM
 };
 
 /** Human-readable HDMI/UART failure detail labels indexed by dt_err_t. */
 static const char* const dt_detail_hdmi_names[DT_ERR_COUNT] = {
-#define DT_DETAIL_ITEM(id, terse, full) full,
+#define DT_DETAIL_ITEM(id, full) full,
 #include "drive_test_items.inc"
 #undef DT_DETAIL_ITEM
 };
@@ -226,5 +223,21 @@ static const unsigned char dt_maint_phases[9] = {
     DT_PHASE_SCRATCH_Q,     DT_PHASE_SCRATCH_STAR, DT_PHASE_BLOCK_ALLOC,
     DT_PHASE_INIT_VALIDATE, DT_PHASE_VALIDATE_FILE, DT_PHASE_QUICK_FORMAT,
     DT_PHASE_EMPTY_DIR,     DT_PHASE_FORMAT_BAM,   DT_PHASE_QUICK_RET,
+};
+
+/** Ordered sequence of 23 parser, BAM, OPEN, directory, COPY, limit, block, pool, and reset phases per rep. */
+static const unsigned char dt_dos_ext_phases[DT_DOS_EXT_STEPS_PER_REP] = {
+    DT_PHASE_PARSER_SYNTAX,  DT_PHASE_PARSER_PREC,   DT_PHASE_CMD_BOUNDS,     DT_PHASE_KEYWORDS_ASCHEX,
+    DT_PHASE_GEOM_ILLEGAL,   DT_PHASE_BAM_VERSION,   DT_PHASE_OPEN_OVERRIDES, DT_PHASE_DEFAULT_DRIVE,
+    DT_PHASE_WRITE_BLOCKS,   DT_PHASE_LOAD_STAR,     DT_PHASE_SEAM_REOPEN,    DT_PHASE_DIR_MULTI,
+    DT_PHASE_DIR_FILTERS,    DT_PHASE_DIR_RAW_INIT,  DT_PHASE_DIR_DUAL,       DT_PHASE_COPY_EXT,
+    DT_PHASE_SCRATCH_VAL,    DT_PHASE_NEW_LIMITS,    DT_PHASE_DIRECT_MODES,   DT_PHASE_BLOCK_WRAP_EOI,
+    DT_PHASE_ORD_BLOCK,      DT_PHASE_POOL_EXHAUST,  DT_PHASE_USER_RESETS,
+};
+
+/** Ordered sequence of extended REL and ROM 4 KERNAL phases per representative geometry. */
+static const unsigned char dt_rel_kernal_phases[DT_REL_EXT_STEPS_PER_REP] = {
+    DT_PHASE_REL_STREAM, DT_PHASE_REL_TRIM_OVF,  DT_PHASE_REL_EDGES,
+    DT_PHASE_REL_SUPER,  DT_PHASE_REL_LOOKAHEAD, DT_PHASE_KERNAL_IO,
 };
 #endif

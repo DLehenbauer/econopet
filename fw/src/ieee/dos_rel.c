@@ -184,7 +184,8 @@ dos_rel_growth_plan_t dos_rel_growth_plan_at(const dos_model_t model, const dos_
     const int difference = (int)plan.address.side - side - borrow;
     uint8_t sides = (uint8_t)difference;
     // SSCALC/SSSCAL use decrement-and-sign loops, including the $80 entry.
-    // Keep their low-word results even for wrapped or backward endpoints.
+    // Keep their low-word results (including side-boundary undercounts) even
+    // for wrapped or backward endpoints.
     if (model != DOS_MODEL_8250) {
         const unsigned int iterations = sides <= 128u ? sides : 0;
         plan.blocks = (uint16_t)(iterations * DOS_REL_POINTER_COUNT + pointers / 2u + sides);
@@ -273,8 +274,11 @@ dos_rel_lookup_result_t dos_rel_lookup_step(dos_rel_lookup_t* const lookup, dos_
         return lookup->track == 0 ? missing(lookup) : lookup->result;
     }
     // Native header equality precedes the six-side bound. SSPOS repeats
-    // SSTEST after reading a selected page, so a mismatched page uses its
-    // resident side-table entry before accepting the requested data pointer.
+    // SSTEST after reading a selected page, checking N only on the second test
+    // (a surviving V does not trigger another read). A mismatched page tests
+    // its resident side-table entry before accepting the requested data pointer,
+    // so a zero data track on that branch still returns FOUND and fails later
+    // during data-sector geometry validation rather than becoming MISSING.
     const bool header_matches = scratch[DOS_REL_SIDE_NUMBER_OFFSET] == lookup->address.side;
     if (lookup->phase != DOS_REL_LOOKUP_SIDE && !header_matches) {
         if (lookup->address.side >= DOS_REL_SIDE_COUNT) {

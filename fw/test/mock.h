@@ -26,7 +26,7 @@ void mock_reset(void);
 // Count bulk SPI transactions since the last reset.
 unsigned int mock_spi_read_count(void);
 unsigned int mock_spi_write_count(void);
-/** Observe bulk SPI reads in host tests (for example, simulated target mailbox progress). */
+/** Observe isolated SPI reads and bulk bursts once each, without recursive observer reads. */
 void mock_spi_read_set_observer(void (*observer)(uint32_t addr));
 /** Count all per-address SPI accesses, including non-bulk register transactions. */
 unsigned int mock_spi_access_count(void);

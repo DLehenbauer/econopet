@@ -10,6 +10,7 @@
 .export _drive_talk_secondary
 .export _drive_ciout
 .export _drive_acptr
+.export _drive_try_acptr
 .export _drive_unlisten
 .export _drive_untalk
 .export _drive_long_timeout
@@ -17,10 +18,13 @@
 .export _drive_test_wait_budget
 .export _drive_send_bytes
 .export _drive_recv_check
+.export _drive_recv_256
+.export _drive_kernal_io
+.export _drive_clear_screen
 .export _drive_fail_halt
 .export __STACKSIZE__
-__STACKSIZE__ = $0200
-.constructor reserve_target_mailbox, 32
+__STACKSIZE__ = $01F0
+.export _payload_offset
 .export _drive_bad_offset
 .export _drive_bad_expected
 .export _drive_bad_actual
@@ -28,6 +32,9 @@ __STACKSIZE__ = $0200
 .export _drive_timeout_bus
 .import _drive_timeout
 .import _payload
+.import _saved_sec
+.import _cmd_buf
+.import _byte_index
 .importzp ptr1
 
 VIA_PORT_B = $e840
@@ -37,16 +44,37 @@ PIA2_PORT_A = $e820
 PIA2_CONTROL_A = $e821
 PIA2_PORT_B = $e822
 PIA2_CONTROL_B = $e823
-DEVICE = $d4
 STATUS = $96
+KERNAL_VERCK = $9d
+KERNAL_JIF_HI = $a0
+KERNAL_EAL_LO = $c9
+KERNAL_EAL_HI = $ca
+KERNAL_FNLEN = $d1
+KERNAL_LA = $d2
+KERNAL_SA = $d3
+DEVICE = $d4
+KERNAL_FNADR_LO = $da
+KERNAL_FNADR_HI = $db
+KERNAL_SAL_LO = $fb
+KERNAL_SAL_HI = $fc
+ROM4_CINT = $e000
+ROM4_LD15 = $f356
+ROM4_SV5 = $f6e3
+SCREEN_BASE_HI = $80
 NRFD = $02
 ATN = $04
 NDAC_INPUT = $01
 NRFD_INPUT = $40
 DAV_INPUT = $80
 EOI_INPUT = $40
+STATUS_EOI = $40
 CONTROL_LOW = $34
 CONTROL_HIGH = $3c
+KERNAL_FNLEN_KP = 4
+KERNAL_FILE_LA = 2
+KERNAL_OP_SAVE = 2
+KERNAL_PRG_LEN = 509
+TRY_DAV_LOOPS = 22
 SHORT_BUDGET = 12
 FORMAT_BUDGET = 180
 
@@ -64,46 +92,40 @@ stream_cmp_lo: .res 1
 stream_cmp_hi: .res 1
 _drive_test_wait_budget:
 wait_budget: .res 1
+_payload_offset: .res 2
 _drive_bad_offset: .res 2
 _drive_bad_expected: .res 1
 _drive_bad_actual: .res 1
 _drive_bad_eoi: .res 1
 _drive_timeout_bus: .res 1
 
-.segment "ONCE"
+.segment "EXEHDR"
 
-; Clamp CC65's software stack ($55/$56) and BASIC MEMSIZ/FRETOP ($34/$35, $30/$31)
-; below the reserved $7FF0-$7FFF target diagnostic mailbox before main() runs.
-reserve_target_mailbox:
-    lda $56
-    cmp #$7f
-    bcc @done
-    bne @clamp
-    lda $55
-    cmp #$f1
-    bcc @done
-@clamp:
-    lda #$f0
-    sta $55
-    sta $34
-    sta $30
-    lda #$7f
-    sta $56
-    sta $35
-    sta $31
-@done:
-    rts
+; CC65's stock PET launcher has a fixed SYS 1037. Our initialized flag shifts startup by one byte.
+.export __EXEHDR__: absolute = 1
+.word @end
+.word 800
+.byte $9e, "1038", $00
+@end:
+.word $0000
+
+.segment "HOSTFLAGS"
+
+; Ordinary PRG loading selects standalone mode. Firmware patches this byte.
+.byte $00
 
 .segment "CODE"
 
 ; Initialize the PET PIA/VIA IEEE-488 ports via ROM 4 CINT and reset buffered state.
 _drive_bus_init:
     ; Call ROM 4 CINT ($E000) to configure screen and I/O port directions.
-    jsr $e000
+    jsr ROM4_CINT
 
-    ; Clear the deferred CIOUT byte latch and install the default handshake timeout budget.
+    ; Clear the deferred CIOUT byte latch, payload offset, and install default timeout budget.
     lda #0
     sta source_valid
+    sta _payload_offset
+    sta _payload_offset+1
     lda #SHORT_BUDGET
     sta wait_budget
     rts
@@ -309,6 +331,7 @@ _drive_acptr:
     sta wait_stage
     jsr wait_via
 
+acptr_sample:
     ; Pull NRFD low, latch EOI ($40) into STATUS if PIA1 PA6 is low, and read inverted DIO from PIA2 PA.
     lda VIA_PORT_B
     and #($ff - NRFD)
@@ -336,6 +359,50 @@ _drive_acptr:
     lda #CONTROL_LOW
     sta PIA2_CONTROL_A
     lda received_byte
+    ldx #0
+    rts
+
+; Probe for one talker byte within ~73 ms, storing it at *AX and returning 1 if ready,
+; or releasing controller lines and returning 0 without failing on expected not-ready timeouts.
+_drive_try_acptr:
+    ; Save caller output pointer AX into ptr1 and clear STATUS ($96).
+    sta ptr1
+    stx ptr1+1
+    lda #0
+    sta STATUS
+
+    ; Invite the talker's byte by asserting NDAC low and releasing NRFD high.
+    lda #CONTROL_LOW
+    sta PIA2_CONTROL_A
+    lda VIA_PORT_B
+    ora #NRFD
+    sta VIA_PORT_B
+
+    ; Poll DAV_INPUT low for TRY_DAV_LOOPS * 256 iterations (~73 ms at 1 MHz).
+    ldx #0
+    ldy #TRY_DAV_LOOPS
+@wait_dav:
+    lda VIA_PORT_B
+    and #DAV_INPUT
+    beq @ready
+    dex
+    bne @wait_dav
+    dey
+    bne @wait_dav
+
+    ; No byte arrived within budget: return controller outputs to idle and report 0.
+    jsr _drive_bus_release
+    lda #0
+    ldx #0
+    rts
+
+@ready:
+    ; Complete the normal NDAC handshake, store the byte at *ptr1, and return 1.
+    jsr acptr_sample
+    ldy #0
+    sta (ptr1),y
+    lda #1
+    ldx #0
     rts
 
 ; Flush any buffered byte with EOI and send UNLISTEN ($3F) under ATN.
@@ -361,19 +428,29 @@ _drive_untalk:
     jsr send_byte
     jmp release_atn
 
-; Stream AX (16-bit length: A = low, X = high) bytes from _payload through _drive_ciout.
-_drive_send_bytes:
-    ; Return immediately when length == 0 so empty-file writes send no data bytes before UNLISTEN.
-    sta stream_rem_lo
-    stx stream_rem_hi
-    ora stream_rem_hi
-    beq @done
-
-    ; Point ptr1 at _payload and feed each byte through _drive_ciout until the 16-bit counter hits zero.
+; Point ptr1 at _payload + _payload_offset and clear _payload_offset for subsequent calls.
+init_payload_ptr:
+    clc
     lda #<_payload
+    adc _payload_offset
     sta ptr1
     lda #>_payload
+    adc _payload_offset+1
     sta ptr1+1
+    lda #0
+    sta _payload_offset
+    sta _payload_offset+1
+    rts
+
+; Stream AX (16-bit length: A = low, X = high) bytes from _payload + _payload_offset through _drive_ciout.
+_drive_send_bytes:
+    ; Capture length, initialize ptr1, and return immediately when length == 0.
+    sta stream_rem_lo
+    stx stream_rem_hi
+    jsr init_payload_ptr
+    lda stream_rem_lo
+    ora stream_rem_hi
+    beq @done
 @loop:
     ldy #0
     lda (ptr1),y
@@ -408,10 +485,7 @@ _drive_recv_check:
     sta _drive_bad_offset
     sta _drive_bad_offset+1
     sta _drive_bad_eoi
-    lda #<_payload
-    sta ptr1
-    lda #>_payload
-    sta ptr1+1
+    jsr init_payload_ptr
 @loop:
     ; Exit with success once all expected bytes have been received and checked.
     lda stream_rem_lo
@@ -456,12 +530,12 @@ _drive_recv_check:
     ora stream_rem_hi
     beq @expect_eoi
     lda STATUS
-    and #$40
+    and #STATUS_EOI
     bne @unexpected_eoi
     jmp @next
 @expect_eoi:
     lda STATUS
-    and #$40
+    and #STATUS_EOI
     beq @missing_eoi
 @next:
     ; Advance the payload pointer and zero-based byte offset for the next iteration.
@@ -497,6 +571,120 @@ _drive_recv_check:
 @ok:
     lda #1
     ldx #0
+    rts
+
+; Receive 256 bytes from an active talker into _saved_sec, requiring EOI only on byte 255.
+; Returns A=1/X=0 on valid EOI framing, or A=0/X=0 with _byte_index set on premature/missing EOI.
+_drive_recv_256:
+    ; Reset the 8-bit sector byte counter before polling ACPTR.
+    lda #0
+    sta stream_rem_lo
+@r256_loop:
+    ; Receive the next sector byte and store it at _saved_sec[stream_rem_lo].
+    lda #0
+    sta STATUS
+    jsr _drive_acptr
+    ldy stream_rem_lo
+    sta _saved_sec,y
+    cpy #$ff
+    beq @r256_last
+    lda STATUS
+    and #STATUS_EOI
+    bne @r256_bad
+    inc stream_rem_lo
+    jmp @r256_loop
+@r256_last:
+    ; Require EOI on the final byte (offset 255) of the 256-byte sector read.
+    lda STATUS
+    and #STATUS_EOI
+    beq @r256_bad
+    lda #1
+    ldx #0
+    rts
+@r256_bad:
+    ; Publish the failing byte offset (0..255) into _byte_index for fail() diagnostics.
+    sty _byte_index
+    lda #0
+    sta _byte_index+1
+    tax
+    rts
+
+; Invoke native PET ROM 4 KERNAL LD15 ($F356) for A=0 (LOAD) / A=1 (VERIFY) or SV5 ($F6E3) for A=2 (SAVE),
+; using DEVICE ($D4), FNLEN ($D1) = 4, LA ($D2) = 2, SA ($D3) = 0, FNADR ($DA/$DB) = _cmd_buf,
+; and _payload[0..508]. Returns post-call KERNAL STATUS ($96) in A (X=0).
+_drive_kernal_io:
+    ; Populate ROM 4 file-control zero-page parameters and clear STATUS before dispatch.
+    pha
+    lda #KERNAL_FNLEN_KP
+    sta KERNAL_FNLEN
+    lda #KERNAL_FILE_LA
+    sta KERNAL_LA
+    lda #<_cmd_buf
+    sta KERNAL_FNADR_LO
+    lda #>_cmd_buf
+    sta KERNAL_FNADR_HI
+    lda #0
+    sta KERNAL_SA
+    sta KERNAL_JIF_HI
+    sta STATUS
+    pla
+    cmp #KERNAL_OP_SAVE
+    beq @k_save
+
+    ; Select LOAD (VERCK=0) or VERIFY (VERCK=1) and enter ROM 4 IEEE LD15.
+    sta KERNAL_VERCK
+    jsr ROM4_LD15
+    jmp @k_done
+@k_save:
+    ; Point SAL..EAL at _payload[0..508] and enter ROM 4 IEEE SV5.
+    lda #<_payload
+    sta KERNAL_SAL_LO
+    lda #>_payload
+    sta KERNAL_SAL_HI
+    lda #<(_payload + KERNAL_PRG_LEN)
+    sta KERNAL_EAL_LO
+    lda #>(_payload + KERNAL_PRG_LEN)
+    sta KERNAL_EAL_HI
+    jsr ROM4_SV5
+@k_done:
+    ; Return the resulting KERNAL status byte ($96) with X=0 per CC65 ABI.
+    lda STATUS
+    ldx #0
+    rts
+
+; Fill visible video RAM ($8000..AX-1) with screen spaces without touching the screen-tail mailbox.
+_drive_clear_screen:
+    sta stream_rem_lo
+    stx stream_rem_hi
+    lda #0
+    sta ptr1
+    tay
+    lda #SCREEN_BASE_HI
+    sta ptr1+1
+    lda #' '
+@clr_page:
+    ldx ptr1+1
+    cpx stream_rem_hi
+    beq @clr_tail_chk
+@clr_full:
+    sta (ptr1),y
+    iny
+    sta (ptr1),y
+    iny
+    sta (ptr1),y
+    iny
+    sta (ptr1),y
+    iny
+    bne @clr_full
+    inc ptr1+1
+    bne @clr_page
+@clr_tail_chk:
+    cpy stream_rem_lo
+    beq @clr_done
+    sta (ptr1),y
+    iny
+    bne @clr_tail_chk
+@clr_done:
     rts
 
 ; Spin in place after failure reporting so VICE or hardware breakpoints trap cleanly.

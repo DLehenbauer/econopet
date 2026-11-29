@@ -42,12 +42,14 @@
 //
 // ROM references use mist64/cbmsrc commit
 // 01bd60f162ef92212ef0cb67546ae8f42be34168. Targets are 4040 DOS 2.0
-// revision 2 (901468-14/-15/-16, with approved source overlays) and shared
-// 8050/8250 DOS 2.7 (901887-01/901888-01). docs/dev/drive-emulation.md records
-// revision correspondence and staged scope. Function-local references explain
-// ROM behavior without claiming that host mounting or FIFO registers are native.
-// Current DOS capabilities and known omissions are documented there rather
-// than inferred from the transport's ability to route a request.
+// revision 2 (901468-14/-15/-16, with the approved source overlays in
+// tools/drive-roms/drive-emulation-roms.json) and shared full-size 8050 MPI
+// single-sided and 8250 MPI double-sided DOS 2.7 (901887-01/901888-01).
+// Controller-side handshake contracts match corrected PET KERNAL 2.0
+// (901465-03), PET KERNAL 4 (901465-22), and SuperPET Waterloo 6809.
+// Function-local references explain ROM behavior without claiming that host
+// mounting or FIFO registers are native. DOS semantics and host adaptations
+// are documented in dos.c rather than inferred from transport routing.
 
 // Out-of-range sentinel for firmware addressing state, not an IEEE address.
 #define NATIVE_UNIT_NONE DOS_MEDIA_UNIT_COUNT

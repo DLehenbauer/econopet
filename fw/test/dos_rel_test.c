@@ -2370,6 +2370,7 @@ START_TEST(test_growth_capacity_preflight) {
     finish_growth(&unit, &bank, image);
     ck_assert(unit.channels[channel].failed && !unit.channels[channel].ready);
     ck_assert_int_eq(unit.status_code, DOS_STATUS_FILE_TOO_LARGE);
+    ck_assert_str_eq(unit.status, format == 0 ? "52, FILE TOO LARGE,00,00\r" : "52, FILE TOO LARGE,00,00,1\r");
     ck_assert_uint_eq(image->writes, writes);
     ck_assert_mem_eq(&unit.bam[1], &bam, sizeof(bam));
     unit.free_blocks[1] = available;
@@ -3450,12 +3451,15 @@ START_TEST(test_public_rel_close_all_order) {
         ck_assert(dos_rel_channel_put(&unit, &bank, channels[owner], 'Z' - owner));
     }
     const uint8_t name[] = "#";
+    if (format == 0) {
+        ck_assert(diskimage_sector_offset(diskimage_type_d64, 18, 0, &images[0].offsets[2]));
+    }
     dos_open(&unit, &bank, 3, 14, name, sizeof(name) - 1u);
     ck_assert_uint_ne(dos_find_channel(&unit, 14), DOS_UNUSED);
     dos_status(&unit, models[format], DOS_STATUS_FILE_EXISTS, 0, 0);
     const dos_channel_t lower = unit.channels[channels[0]];
     if (failure != 0) {
-        images[failure == 1 ? 1 : 0].fail_write = 1;
+        images[failure == 1 ? 1 : 0].fail_write = (format == 0 && failure == 2) ? 2 : 1;
     }
     ck_assert(!dos_close(&unit, &bank, models[format], IEEE_COMMAND_CHANNEL));
     ck_assert_uint_eq(dos_find_channel(&unit, 14), DOS_UNUSED);
@@ -3473,7 +3477,7 @@ START_TEST(test_public_rel_close_all_order) {
         ck_assert_int_eq(unit.status_code, DOS_STATUS_WRITE_ERROR);
         if (failure == 1) {
             ck_assert_mem_eq(&unit.channels[channels[0]], &lower, sizeof(lower));
-            ck_assert_uint_eq(images[0].writes, 0);
+            ck_assert_uint_eq(images[0].writes, format == 0 ? 1u : 0u);
         } else {
             ck_assert(!unit.channels[channels[1]].allocated);
         }
@@ -3492,7 +3496,45 @@ START_TEST(test_public_rel_close_all_order) {
         ck_assert(!unit.channels[channels[owner]].allocated);
         ck_assert_uint_eq(images[owner].bytes[3][2], 'Z' - owner);
         ck_assert_uint_eq(images[owner].bytes[3][3], 'A');
-        ck_assert_uint_eq(images[owner].flushes, 1);
+        ck_assert_uint_eq(images[owner].flushes, 1u + (format == 0 && owner == 0 ? 1u : 0u));
+    }
+
+    // CLSALL must also retry an earlier failed single-channel REL close after closing a higher SA.
+    if (failure == 0) {
+        rel_image_t retry_images[2] = {0};
+        dos_media_bank_t retry_bank = {0};
+        dos_unit_t retry_unit;
+        dos_reset(&retry_unit, models[format]);
+        for (unsigned int owner = 0; owner < count_of(retry_images); ++owner) {
+            mount_job_image(&retry_bank, &retry_images[owner], format, 3, owner, true);
+        }
+        uint8_t retry_channels[2];
+        for (unsigned int owner = 0; owner < count_of(retry_channels); ++owner) {
+            dos_media_ref_t reference;
+            ck_assert_int_eq(dos_media_reference(&retry_bank, 3, owner, &reference), DOS_MEDIA_OK);
+            retry_channels[owner] =
+                prepare_job_channel(&retry_unit, &retry_bank, &retry_images[owner], format, reference, 2u + owner * 2u, 0);
+            prepare_close_metadata(&retry_unit, retry_channels[owner], &retry_images[owner]);
+            ck_assert(dos_rel_channel_begin_write(&retry_unit, retry_channels[owner]));
+            ck_assert(dos_rel_channel_put(&retry_unit, &retry_bank, retry_channels[owner], 'M' + owner));
+        }
+        retry_images[0].fail_write = 1;
+        ck_assert(!dos_close(&retry_unit, &retry_bank, models[format], 2));
+        for (unsigned int step = 0; dos_work_pending(&retry_unit); ++step) {
+            ck_assert_uint_lt(step, 40);
+            dos_work(&retry_unit, &retry_bank);
+        }
+        ck_assert(retry_unit.channels[retry_channels[0]].allocated && retry_unit.channels[retry_channels[0]].failed);
+        ck_assert(retry_unit.channels[retry_channels[1]].allocated && !retry_unit.channels[retry_channels[1]].failed);
+        ck_assert(!dos_close(&retry_unit, &retry_bank, models[format], IEEE_COMMAND_CHANNEL));
+        for (unsigned int step = 0; dos_work_pending(&retry_unit); ++step) {
+            ck_assert_uint_lt(step, 40);
+            dos_work(&retry_unit, &retry_bank);
+        }
+        ck_assert_uint_eq(retry_unit.buffer_use, 0);
+        ck_assert_int_eq(retry_unit.status_code, DOS_STATUS_OK);
+        ck_assert(!retry_unit.channels[retry_channels[0]].allocated);
+        ck_assert(!retry_unit.channels[retry_channels[1]].allocated);
     }
 }
 END_TEST
@@ -4297,7 +4339,7 @@ START_TEST(test_channel_write_handoff_failure_and_retry) {
     ck_assert_int_eq(unit.status_code, DOS_STATUS_READ_ERROR);
     ck_assert_uint_eq(unit.selected_drive, 1);
     const char* const coordinates =
-        variant == 1 ? (format == 0 ? ",01,255\r" : ",01,255,1\r") : (format == 0 ? ",01,04\r" : ",01,04,1\r");
+        variant == 1 ? (format == 0 ? ",01,55\r" : ",01,255,1\r") : (format == 0 ? ",01,04\r" : ",01,04,1\r");
     ck_assert_ptr_nonnull(strstr(unit.status, coordinates));
     if (variant == 0) {
         dos_buffer_t* const next = &unit.buffers[state->buffers[1]];
@@ -5663,6 +5705,118 @@ START_TEST(test_cached_next_window_guards) {
 }
 END_TEST
 
+// Public ADDR1 status-52 preflight keeps the REL channel repositionable, and range faults report 66.
+START_TEST(test_preflight_52_reposition_and_range_66) {
+    const unsigned int format = (unsigned int)_i;
+    rel_growth_image_t* const image = malloc(sizeof(*image));
+    ck_assert_ptr_nonnull(image);
+    dos_media_bank_t bank = {0};
+    dos_unit_t unit;
+    const uint8_t channel = prepare_growth(&unit, &bank, image, format, 127);
+
+    // Position to record 60000 (missing -> 50), send 1 byte with EOI -> 52, then reposition to 65534 -> 50.
+    const uint8_t pos60000[] = {'P', 2, (uint8_t)60000u, (uint8_t)(60000u >> 8), 1};
+    dos_input_address(&unit, &bank, models[format], IEEE_CMD_SECONDARY(IEEE_COMMAND_CHANNEL), true);
+    for (unsigned int i = 0; i < sizeof(pos60000); ++i) {
+        dos_input_put(&unit, pos60000[i], i + 1u == sizeof(pos60000));
+    }
+    dos_input_dispatch(&unit, &bank, 3);
+    finish_growth(&unit, &bank, image);
+    ck_assert_int_eq(unit.status_code, DOS_STATUS_NO_RECORD);
+
+    dos_input_address(&unit, &bank, models[format], IEEE_CMD_SECONDARY(2), true);
+    dos_listen_put(&unit, &bank, 'X', true);
+    finish_growth(&unit, &bank, image);
+    ck_assert_int_eq(unit.status_code, DOS_STATUS_FILE_TOO_LARGE);
+
+    const uint8_t pos65534[] = {'P', 2, (uint8_t)65534u, (uint8_t)(65534u >> 8), 1};
+    dos_input_address(&unit, &bank, models[format], IEEE_CMD_SECONDARY(IEEE_COMMAND_CHANNEL), true);
+    for (unsigned int i = 0; i < sizeof(pos65534); ++i) {
+        dos_input_put(&unit, pos65534[i], i + 1u == sizeof(pos65534));
+    }
+    dos_input_dispatch(&unit, &bank, 3);
+    finish_growth(&unit, &bank, image);
+    ck_assert_int_eq(unit.status_code, DOS_STATUS_NO_RECORD);
+
+    // Corrupt a multi-sector REL file's forward link out of range and verify 66 on NRBUF transition.
+    rel_image_t range_img = {0};
+    dos_media_bank_t range_bank = {0};
+    const dos_media_ref_t range_ref = mount_job_image(&range_bank, &range_img, format, 2, 0, true);
+    const uint8_t bad_track = format == 0 ? 36 : format == 1 ? 78 : 155;
+    range_img.bytes[3][0] = bad_track;
+    range_img.bytes[3][1] = 7;
+    dos_unit_t range_unit;
+    dos_reset(&range_unit, models[format]);
+    const uint8_t rch = dos_rel_channel_claim(&range_unit, range_ref, 2);
+    dos_rel_channel_prepare_open(&range_unit, rch, models[format], 1, format == 2 ? 2 : 0, 1, 3, 200);
+    finish_pipeline(&range_unit, &range_bank, &range_img);
+    for (unsigned int step = 0; !range_unit.channels[rch].failed && step < 300u; ++step) {
+        uint8_t out;
+        bool eoi;
+        dos_source_t src;
+        ck_assert_uint_eq(dos_output_stage(&range_unit, &range_bank, 2, &out, 1, &eoi, &src), 1);
+        dos_output_get(&range_unit, &range_bank, models[format], src, 1);
+        finish_pipeline(&range_unit, &range_bank, &range_img);
+    }
+    ck_assert_int_eq(range_unit.status_code, DOS_STATUS_ILLEGAL_TRACK_SECTOR);
+    ck_assert_str_eq(range_unit.status,
+                     format == 0   ? "66,ILLEGAL TRACK OR SECTOR,36,07\r"
+                     : format == 1 ? "66,ILLEGAL TRACK OR SECTOR,78,07,0\r"
+                                   : "66,ILLEGAL TRACK OR SECTOR,155,07,0\r");
+    (void)channel;
+    free(image);
+}
+END_TEST
+
+// Ordinary block editors cannot reinterpret REL cursors or out-of-bounds rel_write flags.
+START_TEST(test_relative_channel_rejects_ordinary_block_editors) {
+    static const char* const requests[] = {"B-R:2,1,1,3", "B-W:2,1,1,3", "U1:2,1,1,3", "U2:2,1,1,3", "B-P:2,2"};
+    const unsigned int format = (unsigned int)_i / 10u;
+    const bool modified = ((unsigned int)_i / 5u) % 2u != 0;
+    const unsigned int command = (unsigned int)_i % 5u;
+    rel_image_t image = {0};
+    dos_media_bank_t bank = {0};
+    const dos_media_ref_t reference = mount_job_image(&bank, &image, format, 3, 1, true);
+    dos_unit_t unit;
+    dos_reset(&unit, models[format]);
+    const uint8_t channel = prepare_job_channel(&unit, &bank, &image, format, reference, 2, 0);
+    if (modified) {
+        ck_assert(dos_rel_channel_begin_write(&unit, channel));
+        ck_assert(dos_rel_channel_put(&unit, &bank, channel, 'Z'));
+        ck_assert(dos_rel_channel_finish_write(&unit, channel, false));
+        finish_pipeline(&unit, &bank, &image);
+        ck_assert_uint_ge(unit.channels[channel].rel_write, DOS_CHANNEL_BUFFER_COUNT);
+    }
+    const dos_channel_t owner = unit.channels[channel];
+    const uint16_t used = unit.buffer_use;
+    const unsigned int reads = image.reads, writes = image.writes;
+    dos_input_address(&unit, &bank, models[format], IEEE_CMD_SECONDARY(IEEE_COMMAND_CHANNEL), true);
+    for (size_t idx = 0; requests[command][idx] != '\0'; ++idx) {
+        dos_input_put(&unit, (uint8_t)requests[command][idx], requests[command][idx + 1u] == '\0');
+    }
+    dos_input_dispatch(&unit, &bank, 3);
+    ck_assert_int_eq(unit.status_code, DOS_STATUS_SYNTAX);
+    ck_assert(!dos_work_pending(&unit));
+    ck_assert_uint_eq(unit.buffer_use, used);
+    ck_assert_mem_eq(&unit.channels[channel], &owner, sizeof(owner));
+    ck_assert_uint_eq(image.reads, reads);
+    ck_assert_uint_eq(image.writes, writes);
+
+    // BUFTST still rejects SA 14 with 70 before channel-type exclusion.
+    const uint8_t high_sa = prepare_job_channel(&unit, &bank, &image, format, reference, 14, 0);
+    const dos_channel_t high_owner = unit.channels[high_sa];
+    static const char* const sa14_requests[] = {"B-R:14,1,1,3", "B-W:14,1,1,3", "U1:14,1,1,3", "U2:14,1,1,3", "B-P:14,2"};
+    dos_input_address(&unit, &bank, models[format], IEEE_CMD_SECONDARY(IEEE_COMMAND_CHANNEL), true);
+    for (size_t idx = 0; sa14_requests[command][idx] != '\0'; ++idx) {
+        dos_input_put(&unit, (uint8_t)sa14_requests[command][idx], sa14_requests[command][idx + 1u] == '\0');
+    }
+    dos_input_dispatch(&unit, &bank, 3);
+    ck_assert_int_eq(unit.status_code, DOS_STATUS_NO_CHANNEL);
+    ck_assert(!dos_work_pending(&unit));
+    ck_assert_mem_eq(&unit.channels[high_sa], &high_owner, sizeof(high_owner));
+}
+END_TEST
+
 // Register REL indexing independently of full record-channel implementation.
 Suite* dos_rel_suite(void) {
     Suite* const suite = suite_create("dos_rel");
@@ -5775,6 +5929,8 @@ Suite* dos_rel_suite(void) {
     tcase_add_loop_test(core, test_record_next_retains_failed_prefetch, 0, 9);
     tcase_add_loop_test(core, test_record_next_generation_guards, 0, 12);
     tcase_add_loop_test(core, test_record_next_cancel_and_peer_isolation, 0, 3);
+    tcase_add_loop_test(core, test_preflight_52_reposition_and_range_66, 0, 3);
+    tcase_add_loop_test(core, test_relative_channel_rejects_ordinary_block_editors, 0, 30);
     suite_add_tcase(suite, core);
     return suite;
 }

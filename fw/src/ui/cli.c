@@ -117,10 +117,7 @@ static void cmd_reset(const char* args) {
     system_reset();
 }
 
-/**
- * Parse an optional CLI cycle count token in [1, 255], treating empty text as 1
- * and -1 as the maximum 255-cycle soak count.
- */
+/** Parse an optional CLI cycle count token in [1, 255], treating empty text as 1. */
 static bool parse_cycle_count(const char* text, uint8_t* count_out) {
     // Default an omitted count token to a single diagnostic cycle.
     if (*text == '\0') {
@@ -136,8 +133,8 @@ static bool parse_cycle_count(const char* text, uint8_t* count_out) {
         return false;
     }
 
-    // Accept 1..255 directly and map -1 to 255 cycles.
-    if (parsed == -1 || (parsed >= 1 && parsed <= UINT8_MAX)) {
+    // Accept 1..255 directly.
+    if (parsed >= 1 && parsed <= UINT8_MAX) {
         *count_out = (uint8_t)parsed;
         return true;
     }
@@ -186,7 +183,7 @@ static void cmd_test(const char* args) {
     // Validate the optional cycle count before running confirmation or hardware takeover.
     uint8_t max_cycles = 1;
     if (!parse_cycle_count(count_arg, &max_cycles)) {
-        printf("Invalid cycle count '%s' (expected 1-255 or -1)\r\n", count_arg);
+        printf("Invalid cycle count '%s' (expected 1-255)\r\n", count_arg);
         print_test_usage();
         return;
     }
