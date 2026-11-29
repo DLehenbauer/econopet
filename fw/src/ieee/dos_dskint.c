@@ -24,6 +24,10 @@ void dos_init(dos_unit_t* const unit, const dos_model_t model, const unsigned in
     vet(unit != NULL, "null dos_unit_t");
     memset(unit, 0, sizeof(*unit));
     unit->model = model;
+    // `CTEST2` completes with a healthy controller flag. RAMTST leaves the unused prefix bytes zero.
+    if (model == DOS_MODEL_8250) {
+        unit->controller_prefix[0] = DOS_CONTROLLER_READY;
+    }
     unit->unit_index = (uint8_t)(unit_index & 0x07u);
     dos_init_tables(unit, unit_index);
 }

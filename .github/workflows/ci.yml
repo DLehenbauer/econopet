@@ -77,6 +77,8 @@ jobs:
         if: env.PUBLISH == 'true'
         uses: actions/upload-artifact@v7
         with:
+          # v7 deletes by `name` but uploads an unarchived file by its basename.
+          name: ${{ steps.package.outputs.name }}.zip
           path: build/sdcard/${{ steps.package.outputs.name }}.zip
           # Set `archive: false` to avoid wrapping the existing zip file in another archive.
           archive: false

@@ -102,8 +102,7 @@ START_TEST(fndrel_differential) {
         ck_assert_int_eq(rom_oracle_call_addr(&oracle, fndrel), ROM_ORACLE_RETURNED);
         const uint8_t actual_grp = _i == 2 ? unit.grpnum : 0u;
         const uint8_t group = _i == 2 ? rom_oracle_read(&oracle, grpnum) : 0;
-        ck_assert_msg(unit.ssnum == rom_oracle_read(&oracle, ssnum) &&
-                          unit.ssind == rom_oracle_read(&oracle, ssind) &&
+        ck_assert_msg(unit.ssnum == rom_oracle_read(&oracle, ssnum) && unit.ssind == rom_oracle_read(&oracle, ssind) &&
                           unit.relptr == rom_oracle_read(&oracle, relptr) && actual_grp == group,
                       "FNDREL model=%d seed=0x%016" PRIx64 " iteration=%u record=%u size=%u position=%u", _i, seed,
                       iteration, record, size, position);
@@ -754,6 +753,74 @@ static bool fuzz_disk_flush(void* const ctx) {
     return true;
 }
 
+/** Compare corrupt 8250 RDLG table overruns across each mirrored SRAM bank boundary. */
+START_TEST(rdlg_mirrors_differential) {
+    static const struct {
+        uint8_t side, mirror_slot, group;
+        uint16_t mirror_address;
+    } cases[] = {
+        {6u, 3u, 255u, 0x2000u},  {6u, 3u, 254u, 0x2000u},         {10u, 7u, 255u, 0x3000u},
+        {10u, 7u, 254u, 0x3000u}, {2u, DOS_UNUSED, 254u, 0x1000u},
+    };
+    for (unsigned int i = 0u; i < count_of(cases); ++i) {
+        prepare(2u, "RDLG mirrors");
+        fuzz_disk_t disk = {.size = DISKIMAGE_D82_SIZE};
+        disk.bytes = calloc(1u, disk.size);
+        ck_assert_ptr_nonnull(disk.bytes);
+        rom_oracle_mount(&oracle, 0u, disk.bytes, disk.size, false);
+        dos_media_bank_t bank = {0};
+        dos_media_io_t io = {.flush = fuzz_disk_flush};
+        ck_assert(diskimage_open(&io.image, fuzz_disk_read, &disk, disk.size));
+        io.image.write = fuzz_disk_write;
+        ck_assert_int_eq(dos_media_set_slot(&bank, 0u, 0u, &io), DOS_MEDIA_OK);
+
+        // RDLG reaches $FF only after an all-zero SSS table. Distinguish the true mirror from the next BUFIND slot.
+        dos_unit_t unit;
+        dos_init(&unit, DOS_MODEL_8250, 0u);
+        unit.lindx = 0u;
+        unit.ss[0] = cases[i].side;
+        unit.sssgrp[0] = DOS_REL_GROUP_SUPER;
+        unit.filtyp[0] = DOS_RELTYP << 1u;
+        rom_oracle_write(&oracle, rom_oracle_symbol(&oracle, "LINDX"), 0u);
+        rom_oracle_write(&oracle, rom_oracle_symbol(&oracle, "SS"), cases[i].side);
+        rom_oracle_write(&oracle, rom_oracle_symbol(&oracle, "SSSGRP"), DOS_REL_GROUP_SUPER);
+        rom_oracle_write(&oracle, rom_oracle_symbol(&oracle, "FILTYP"), DOS_RELTYP << 1u);
+        for (unsigned int byte = 0u; byte < DISKIMAGE_SECTOR_SIZE; ++byte) {
+            rom_oracle_write(&oracle, ((uint16_t)dos_bufind[cases[i].side] << 8u) + byte, 0u);
+        }
+        unit.bufs[cases[i].side + 1u][1] = 38u;
+        rom_oracle_write(&oracle, ((uint16_t)dos_bufind[cases[i].side + 1u] << 8u) + 1u, 38u);
+        const uint8_t y = cases[i].group == 255u ? 1u : 0u;
+        if (cases[i].mirror_slot != DOS_UNUSED) {
+            unit.bufs[cases[i].mirror_slot][y] = cases[i].group == 255u ? 39u : 1u;
+            rom_oracle_write(&oracle, cases[i].mirror_address + y, cases[i].group == 255u ? 39u : 1u);
+            if (cases[i].group == 255u) {
+                unit.bufs[cases[i].mirror_slot][2] = 1u;
+                rom_oracle_write(&oracle, cases[i].mirror_address + 2u, 1u);
+            }
+        }
+        if (cases[i].group == 254u) {
+            unit.bufs[cases[i].side][255] = 39u;
+            rom_oracle_write(&oracle, ((uint16_t)dos_bufind[cases[i].side] << 8u) + 255u, 39u);
+        }
+        rom_oracle_write(&oracle, rom_oracle_symbol(&oracle, "DSKID"), 0u);
+        rom_oracle_write(&oracle, rom_oracle_symbol(&oracle, "DSKID") + 1u, 0u);
+
+        // Compare both selected coordinates after the native READ, including the controller-prefix mirror.
+        dos_ctx_t ctx = {.unit = &unit, .media = &bank, .unit_index = 0u, .trap_armed = true};
+        ck_assert_int_eq(setjmp(ctx.cmderr_env), 0);
+        dos_rdlg(&ctx);
+        ck_assert_int_eq(rom_oracle_call_addr(&oracle, rom_oracle_symbol(&oracle, "RDLG")), ROM_ORACLE_RETURNED);
+        const uint16_t header = rom_oracle_symbol(&oracle, "HDRS") + cases[i].side * 8u;
+        ck_assert_uint_eq(unit.grpnum, cases[i].group);
+        ck_assert_uint_eq(unit.grpnum, rom_oracle_read(&oracle, rom_oracle_symbol(&oracle, "GRPNUM")));
+        ck_assert_uint_eq(unit.hdr_ts[cases[i].side][0], rom_oracle_read(&oracle, header + 2u));
+        ck_assert_uint_eq(unit.hdr_ts[cases[i].side][1], rom_oracle_read(&oracle, header + 3u));
+        free(disk.bytes);
+    }
+}
+END_TEST
+
 /** Drain all pending cooperative `dos_work_slice` slices on `unit`. */
 static void fuzz_drain_v2(dos_unit_t* const unit, dos_media_bank_t* const bank) {
     unsigned int guard = 0u;
@@ -784,7 +851,8 @@ static void assert_status_parity(const dos_unit_t* const unit, const unsigned in
                   (const char*)c_stat, (int)r_len, (const char*)r_stat);
 }
 
-/** Assert disk-image parity across both drives (allowing unused `$D2A0..$D2FF` tail residue only after 4040 `FORMAT`). */
+/** Assert disk-image parity across both drives (allowing unused `$D2A0..$D2FF` tail residue only after 4040 `FORMAT`).
+ */
 static void assert_disks_parity(const dos_model_t model, const fuzz_disk_t c_disks[2], uint8_t* const r_disks[2],
                                 const bool allow_4040_fmt_tail, const unsigned int sess, const unsigned int step,
                                 const char* const desc) {
@@ -813,8 +881,8 @@ static void assert_disks_parity(const dos_model_t model, const fuzz_disk_t c_dis
                     const size_t payload_len = (size_t)cs[1] + 1u;
                     cmp_len = payload_len > 0xa0u ? payload_len : 0xa0u;
                 }
-                ck_assert_msg(memcmp(cs, rs, cmp_len) == 0,
-                              "disk[%u] mismatch (%u,%u) sess=%u step=%u op='%s'", drv, trk, sec, sess, step, desc);
+                ck_assert_msg(memcmp(cs, rs, cmp_len) == 0, "disk[%u] mismatch (%u,%u) sess=%u step=%u op='%s'", drv,
+                              trk, sec, sess, step, desc);
             }
         }
     }
@@ -891,8 +959,9 @@ static void run_session_nonrel_differential(const unsigned int model_idx) {
         (unsigned int)environment_number("ECONOPET_FUZZ_SESSIONS", FUZZ_DEFAULT_SESSIONS, 100000u);
 
     const dos_model_t model = (dos_model_t)(DOS_MODEL_4040 + model_idx);
-    const diskimage_type_t type =
-        model_idx == 0 ? diskimage_type_d64 : model_idx == 1 ? diskimage_type_d80 : diskimage_type_d82;
+    const diskimage_type_t type = model_idx == 0   ? diskimage_type_d64
+                                  : model_idx == 1 ? diskimage_type_d80
+                                                   : diskimage_type_d82;
     const uint32_t disk_size = diskimage_size(type);
 
     fuzz_disk_t c_disks[2] = {{.bytes = malloc(disk_size), .size = disk_size},
@@ -1262,7 +1331,8 @@ END_TEST
 START_TEST(session_nonrel_8250) { run_session_nonrel_differential(2u); }
 END_TEST
 
-/** Send a raw binary command buffer (which may contain embedded NULs, such as `P` or `OPEN ,L,<rs>`) to both engines. */
+/** Send a raw binary command buffer (which may contain embedded NULs, such as `P` or `OPEN ,L,<rs>`) to both engines.
+ */
 static void fuzz_send_raw(dos_unit_t* const unit, dos_media_bank_t* const bank, const uint8_t secondary_cmd,
                           const uint8_t* const payload, const size_t len, const unsigned int sess,
                           const unsigned int step, const char* const desc) {
@@ -1288,8 +1358,9 @@ static void run_session_rel_differential(const unsigned int model_idx) {
         (unsigned int)environment_number("ECONOPET_FUZZ_SESSIONS", FUZZ_DEFAULT_SESSIONS, 100000u);
 
     const dos_model_t model = (dos_model_t)(DOS_MODEL_4040 + model_idx);
-    const diskimage_type_t type =
-        model_idx == 0 ? diskimage_type_d64 : model_idx == 1 ? diskimage_type_d80 : diskimage_type_d82;
+    const diskimage_type_t type = model_idx == 0   ? diskimage_type_d64
+                                  : model_idx == 1 ? diskimage_type_d80
+                                                   : diskimage_type_d82;
     const uint32_t disk_size = diskimage_size(type);
 
     fuzz_disk_t c_disks[2] = {{.bytes = malloc(disk_size), .size = disk_size},
@@ -1554,7 +1625,8 @@ static void run_session_rel_differential(const unsigned int model_idx) {
                 const rom_oracle_result_t ores = rom_oracle_unlisten(&oracle);
                 ck_assert_int_eq(unit.stalled, ores == ROM_ORACLE_BUDGET_EXHAUSTED);
             } else if (op <= 11u) {
-                // `TALK` + `GET` through `dos_output_stage` / `dos_output_get` (exercising `tx_cache` & `forbid_writes`).
+                // `TALK` + `GET` through `dos_output_stage` / `dos_output_get` (exercising `tx_cache` &
+                // `forbid_writes`).
                 const uint8_t use_sa = ((r >> 28u) & 7u) == 0u ? 15u : sa;
                 const unsigned int max_pull = (unsigned int)(1u + ((r >> 32u) % 80u));
                 const bool stop_on_eoi = ((r >> 40u) & 1u) != 0u;
@@ -1674,6 +1746,7 @@ Suite* dos_fuzz_suite(void) {
     add_fuzz_tcase(suite, "fndrel_differential", fndrel_differential);
     add_fuzz_tcase(suite, "nulbuf_differential", nulbuf_differential);
     add_fuzz_tcase(suite, "side_count_differential", side_count_differential);
+    add_single_fuzz_tcase(suite, "rdlg_mirrors_differential", rdlg_mirrors_differential);
     add_single_fuzz_tcase(suite, "session_nonrel_4040", session_nonrel_4040);
     add_single_fuzz_tcase(suite, "session_nonrel_8050", session_nonrel_8050);
     add_single_fuzz_tcase(suite, "session_nonrel_8250", session_nonrel_8250);

@@ -14,6 +14,12 @@
 /** Number of native 256-byte drive buffer pages (`0..11` pool, `12..13` BAM, `14` `$4300`). */
 #define DOS_PAGE_COUNT 15u
 
+/** Ignored SRAM address bits `A11:A10` in each four-page bank. */
+#define DOS_SRAM_MIRROR_MASK 0x0c00u
+
+/** Healthy 8250 controller startup flag at `$1000`, tested by `DSKINT:CTEST2`. */
+#define DOS_CONTROLLER_READY 1u
+
 /** Number of shared data/directory/side buffers in the `BUFUSE` pool (`0..11`). */
 #define DOS_POOL_BUFFER_COUNT 12u
 
@@ -88,6 +94,25 @@
 
 /** Maximum sector I/O budget per cooperative `dos_work()` slice. */
 #define DOS_SLICE_SECTORS 4u
+
+/** Yield boundaries within the native ADDREL data-block loop and final reposition. */
+typedef enum {
+    DOS_REL_GROW_BLOCK,
+    DOS_REL_GROW_SIDE,
+    DOS_REL_GROW_PUTSS,
+    DOS_REL_GROW_POSITION,
+} dos_rel_grow_phase_t;
+
+/** Yield boundaries preserving NEWSS's write/read order and 8250 group publication. */
+typedef enum {
+    DOS_NEWSS_BEGIN,
+    DOS_NEWSS_PATCH,
+    DOS_NEWSS_READ_PEER,
+    DOS_NEWSS_WRITE_OLD,
+    DOS_NEWSS_READ_SUPER,
+    DOS_NEWSS_WRITE_SUPER,
+    DOS_NEWSS_READ_FIRST,
+} dos_newss_phase_t;
 
 /** Maximum linked BAM sector hops per `SETMAP` lookup (`<= 4` BAM sectors on 8250). */
 #define DOS_MAX_BAM_HOPS 4u
@@ -788,8 +813,8 @@ void dos_new_metadata_work(dos_ctx_t* const ctx);
 
 /* --- dos_newss.c --- */
 
-/** Allocate and link a new side sector (and update prior SS / 8250 SSS tables) (`newss:NEWSS`). */
-void dos_newss(dos_ctx_t* const ctx);
+/** Allocate and link a new side sector (`NEWSS`), returning true while budgeted peer updates remain. */
+bool dos_newss(dos_ctx_t* const ctx);
 
 /* --- dos_nulbuf.c --- */
 

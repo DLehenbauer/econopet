@@ -101,26 +101,45 @@ uint8_t dos_rdss1d(dos_ctx_t* const ctx, const uint8_t grp) {
     return dos_rdss1c(ctx, grp);
 }
 
+/** Read an 8250 group-table byte through SRAM mirrors, including the controller prefix before buffer 0. */
+static uint8_t read_group_byte(const dos_unit_t* const unit, const uint16_t offset) {
+    // ROM sources:
+    // https://github.com/mist64/cbmsrc/blob/01bd60f162ef92212ef0cb67546ae8f42be34168/DOS_8250/system#L88
+    // https://github.com/mist64/cbmsrc/blob/01bd60f162ef92212ef0cb67546ae8f42be34168/DOS_8250/tst4#L240
+    //
+    // `(DIRBUF),Y` adds the index to the full BUFIND address before SRAM ignores A11:A10.
+    // Hardware mapping corroboration:
+    // https://github.com/mamedev/mame/blob/da83f4c8f88d992f7194391d6d5e99f87ce0a363/src/devices/bus/ieee488/c8050.cpp#L318-L324
+    const uint16_t address = ((uint16_t)dos_bufind[unit->dirbuf_buf] << 8u) + offset;
+    const uint16_t physical = address & (uint16_t)~DOS_SRAM_MIRROR_MASK;
+    const uint8_t page = (uint8_t)(((physical >> 12u) - 1u) * 4u + ((physical >> 8u) & 3u));
+    vet(page <= DOS_PAGE_COUNT, "group lookup outside shared SRAM");
+    if (page == 0u) {
+        const uint8_t byte = (uint8_t)physical;
+        vet(byte < DOS_CONTROLLER_PREFIX_SIZE, "group lookup outside controller prefix");
+        return unit->controller_prefix[byte];
+    }
+    return unit->bufs[page - 1u][(uint8_t)physical];
+}
+
 /** Read side sector 0 of `grp` from the resident super side sector at `DIRBUF` (`RDSS1C`). */
 static uint8_t dos_rdss1c(dos_ctx_t* const ctx, const uint8_t grp) {
     // ROM sources:
     // https://github.com/mist64/cbmsrc/blob/01bd60f162ef92212ef0cb67546ae8f42be34168/DOS_8250/system#L88
     //
     // `RDSS1C` indexes `(DIRBUF),Y` with `Y = (grp << 1)` (preserving 6502 page-crossing
-    // into the adjacent buffer page when `grp >= 127`), returning `$FF` if track is `0`
+    // through the hardware SRAM mirrors when the effective address crosses a page), returning `$FF` if track is `0`
     // or reading side sector 0 into `SS[LINDX]` and latching `SSSGRP = grp`.
     dos_unit_t* const unit = ctx->unit;
     const uint16_t off0 = (uint16_t)unit->dirbuf_off + (uint16_t)((uint8_t)(grp << 1u));
-    const uint8_t page0 = (uint8_t)((unit->dirbuf_buf + (off0 >> 8u)) % DOS_PAGE_COUNT);
-    const uint8_t trk = unit->bufs[page0][(uint8_t)off0];
+    const uint8_t trk = read_group_byte(unit, off0);
     if (trk == 0u) {
         return 0xffu;
     }
 
     const uint16_t off1 = off0 + 1u;
-    const uint8_t page1 = (uint8_t)((unit->dirbuf_buf + (off1 >> 8u)) % DOS_PAGE_COUNT);
     unit->track = trk;
-    unit->sector = unit->bufs[page1][(uint8_t)off1];
+    unit->sector = read_group_byte(unit, off1);
     const uint8_t lx = unit->lindx;
     unit->sssgrp[lx] = DOS_REL_GROUP_NONE;
     unit->jobnum = dos_ss_slot(unit);

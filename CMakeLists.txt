@@ -15,19 +15,19 @@ enable_testing()
 # Resolve ECONOPET_MEDIA_DIR and ECONOPET_ASSETS_DIR
 if(NOT DEFINED ECONOPET_MEDIA_DIR OR "${ECONOPET_MEDIA_DIR}" STREQUAL "")
     if(DEFINED ENV{ECONOPET_MEDIA_DIR} AND NOT "$ENV{ECONOPET_MEDIA_DIR}" STREQUAL "")
-        set(ECONOPET_MEDIA_DIR "$ENV{ECONOPET_MEDIA_DIR}" CACHE PATH "Path to SD card media files")
+        set(ECONOPET_MEDIA_DIR "$ENV{ECONOPET_MEDIA_DIR}" CACHE PATH "Path to SD card media files" FORCE)
     elseif(DEFINED ENV{ECONOPET_ASSETS_DIR} AND NOT "$ENV{ECONOPET_ASSETS_DIR}" STREQUAL "")
-        set(ECONOPET_MEDIA_DIR "$ENV{ECONOPET_ASSETS_DIR}/media" CACHE PATH "Path to SD card media files")
+        set(ECONOPET_MEDIA_DIR "$ENV{ECONOPET_ASSETS_DIR}/media" CACHE PATH "Path to SD card media files" FORCE)
     else()
         message(FATAL_ERROR "ECONOPET_MEDIA_DIR must be set (via preset cache variable or environment variable).")
     endif()
 endif()
 if(NOT DEFINED ECONOPET_ASSETS_DIR OR "${ECONOPET_ASSETS_DIR}" STREQUAL "")
     if(DEFINED ENV{ECONOPET_ASSETS_DIR} AND NOT "$ENV{ECONOPET_ASSETS_DIR}" STREQUAL "")
-        set(ECONOPET_ASSETS_DIR "$ENV{ECONOPET_ASSETS_DIR}" CACHE PATH "Path to cached developer assets")
+        set(ECONOPET_ASSETS_DIR "$ENV{ECONOPET_ASSETS_DIR}" CACHE PATH "Path to cached developer assets" FORCE)
     else()
         get_filename_component(_assets_default "${ECONOPET_MEDIA_DIR}" DIRECTORY)
-        set(ECONOPET_ASSETS_DIR "${_assets_default}" CACHE PATH "Path to cached developer assets")
+        set(ECONOPET_ASSETS_DIR "${_assets_default}" CACHE PATH "Path to cached developer assets" FORCE)
     endif()
 endif()
 message(STATUS "ECONOPET_ASSETS_DIR=${ECONOPET_ASSETS_DIR}")
@@ -40,9 +40,9 @@ message(STATUS "ECONOPET_ROMS_DIR=${ECONOPET_ROMS_DIR}")
 # Cached Zimmers drive ROM chips live under ${ECONOPET_ASSETS_DIR}/drive-roms (outside SD-card packaging).
 if(NOT DEFINED ECONOPET_DRIVE_ROMS_DIR OR "${ECONOPET_DRIVE_ROMS_DIR}" STREQUAL "")
     if(DEFINED ENV{ECONOPET_DRIVE_ROMS_DIR} AND NOT "$ENV{ECONOPET_DRIVE_ROMS_DIR}" STREQUAL "")
-        set(ECONOPET_DRIVE_ROMS_DIR "$ENV{ECONOPET_DRIVE_ROMS_DIR}" CACHE PATH "Path to cached drive ROM chips")
+        set(ECONOPET_DRIVE_ROMS_DIR "$ENV{ECONOPET_DRIVE_ROMS_DIR}" CACHE PATH "Path to cached drive ROM chips" FORCE)
     else()
-        set(ECONOPET_DRIVE_ROMS_DIR "${ECONOPET_ASSETS_DIR}/drive-roms" CACHE PATH "Path to cached drive ROM chips")
+        set(ECONOPET_DRIVE_ROMS_DIR "${ECONOPET_ASSETS_DIR}/drive-roms" CACHE PATH "Path to cached drive ROM chips" FORCE)
     endif()
 endif()
 message(STATUS "ECONOPET_DRIVE_ROMS_DIR=${ECONOPET_DRIVE_ROMS_DIR}")
@@ -467,6 +467,7 @@ if(BUILD_TESTS)
         fndrel_differential
         nulbuf_differential
         side_count_differential
+        rdlg_mirrors_differential
         session_nonrel_4040
         session_nonrel_8050
         session_nonrel_8250

@@ -114,8 +114,8 @@ static void mount_formatted(dos_media_bank_t* const bank, rel_disk_t* const disk
             unsigned int secs = 0u;
             ck_assert(diskimage_track_sectors(types[format], trk, &secs));
             for (unsigned int sec = 0u; sec < secs; ++sec) {
-                const bool reserved = (trk == dir_trk && sec < 2u) ||
-                                      (format != 0u && trk == 38u && sec % 3u == 0u && sec / 3u < parts);
+                const bool reserved =
+                    (trk == dir_trk && sec < 2u) || (format != 0u && trk == 38u && sec % 3u == 0u && sec / 3u < parts);
                 if (!reserved) {
                     ++entry[0];
                     entry[1u + sec / 8u] |= (uint8_t)(1u << (sec % 8u));
@@ -162,8 +162,8 @@ static void send_cmd_str(dos_unit_t* const unit, dos_media_bank_t* const bank, c
     send_cmd_bytes(unit, bank, text, strlen(text));
 }
 
-static void send_position(dos_unit_t* const unit, dos_media_bank_t* const bank, const uint8_t sa,
-                          const uint16_t record, const uint8_t offset) {
+static void send_position(dos_unit_t* const unit, dos_media_bank_t* const bank, const uint8_t sa, const uint16_t record,
+                          const uint8_t offset) {
     const uint8_t cmd[5] = {'P', sa, (uint8_t)record, (uint8_t)(record >> 8u), offset};
     send_cmd_bytes(unit, bank, cmd, sizeof(cmd));
 }
@@ -190,8 +190,8 @@ static void write_record_bytes(dos_unit_t* const unit, dos_media_bank_t* const b
     }
 }
 
-static size_t read_record(dos_unit_t* const unit, dos_media_bank_t* const bank, const uint8_t channel, uint8_t* const out,
-                          const size_t max_len) {
+static size_t read_record(dos_unit_t* const unit, dos_media_bank_t* const bank, const uint8_t channel,
+                          uint8_t* const out, const size_t max_len) {
     size_t total = 0u;
     while (total < max_len) {
         uint8_t chunk[DOS_STAGE_CAPACITY];
@@ -249,8 +249,7 @@ START_TEST(test_record_address_boundaries) {
         unit.recptr = off;
         dos_fndrel(&unit);
         const unsigned int side = cases[test].group * 6u + cases[test].side;
-        ck_assert_uint_eq(model == DOS_MODEL_8250 ? unit.grpnum : 0u,
-                          model == DOS_MODEL_8250 ? cases[test].group : 0u);
+        ck_assert_uint_eq(model == DOS_MODEL_8250 ? unit.grpnum : 0u, model == DOS_MODEL_8250 ? cases[test].group : 0u);
         ck_assert_uint_eq(unit.ssnum, model == DOS_MODEL_8250 ? cases[test].side : (uint8_t)side);
         ck_assert_uint_eq(unit.ssind, cases[test].index);
         ck_assert_uint_eq(unit.relptr, cases[test].offset);
@@ -543,10 +542,9 @@ START_TEST(test_rel_missing_record_deferred_50_and_preflight_52) {
     }
     char status_text[DOS_STATUS_TEXT_MAX + 1u];
     (void)peek_status(&unit, status_text, NULL);
-    ck_assert_str_eq(status_text,
-                     format == 0u   ? "66,ILLEGAL TRACK OR SECTOR,36,07\r"
-                     : format == 1u ? "66,ILLEGAL TRACK OR SECTOR,78,07,0\r"
-                                    : "66,ILLEGAL TRACK OR SECTOR,155,07,0\r");
+    ck_assert_str_eq(status_text, format == 0u   ? "66,ILLEGAL TRACK OR SECTOR,36,07\r"
+                                  : format == 1u ? "66,ILLEGAL TRACK OR SECTOR,78,07,0\r"
+                                                 : "66,ILLEGAL TRACK OR SECTOR,155,07,0\r");
 
     free(disk.bytes);
 }
@@ -582,7 +580,8 @@ START_TEST(test_rel_snapshot_stage_forbid_writes_and_partial_get) {
     ck_assert_uint_eq(disk.reads, reads0);
     ck_assert_uint_eq(disk.writes, writes0);
 
-    // Modify byte 1 of record 1 without EOI (leaving sector 0 dirty in RAM!), then position `(2, 54)` near sector 1->2 seam.
+    // Modify byte 1 of record 1 without EOI (leaving sector 0 dirty in RAM!), then position `(2, 54)` near sector 1->2
+    // seam.
     const uint8_t dirty_byte = '!';
     write_record_bytes(&unit, &bank, 2u, &dirty_byte, 1u, false);
     const unsigned int writes_before_stage = disk.writes;
@@ -618,7 +617,8 @@ START_TEST(test_rel_snapshot_stage_forbid_writes_and_partial_get) {
 }
 END_TEST
 
-/** Verify `NEWSS` (>120 records), 8250 `NEWSS4`+`WRTSSS`+`CLSBIG` (>720 records), `RS=0` stall, and `dos_finalize` rollback. */
+/** Verify `NEWSS` (>120 records), 8250 `NEWSS4`+`WRTSSS`+`CLSBIG` (>720 records), `RS=0` stall, and `dos_finalize`
+ * rollback. */
 START_TEST(test_rel_side_and_8250_super_side_growth_and_finalize) {
     const unsigned int format = (unsigned int)_i;
     rel_disk_t disk;
@@ -627,14 +627,16 @@ START_TEST(test_rel_side_and_8250_super_side_growth_and_finalize) {
     dos_unit_t unit;
     dos_reset(&unit, models[format]);
 
-    // `RS = 0` creation stalls in `NULBUF` (`dos_stalled == true`, `dos_work_pending == false`) and recovers on `dos_reset`.
+    // `RS = 0` creation stalls in `NULBUF` (`dos_stalled == true`, `dos_work_pending == false`) and recovers on
+    // `dos_reset`.
     (void)open_rel(&unit, &bank, 2u, 0u, "ZERO", 0);
     ck_assert(!dos_work_pending(&unit));
     ck_assert(dos_stalled(&unit));
     dos_reset(&unit, models[format]);
     ck_assert(!dos_stalled(&unit));
 
-    // Grow across side sector boundary (`record 130` at `RS = 254`), and on 8250 across super-side group 1 (`record 725`).
+    // Grow across side sector boundary (`record 130` at `RS = 254`), and on 8250 across super-side group 1 (`record
+    // 725`).
     const uint16_t target_rec = format == 2u ? 725u : 130u;
     const uint8_t ch = open_rel(&unit, &bank, 2u, 0u, "BIG", 254u);
     ck_assert_uint_ne(ch, DOS_UNUSED);
@@ -672,7 +674,50 @@ START_TEST(test_rel_side_and_8250_super_side_growth_and_finalize) {
 }
 END_TEST
 
-/** Bug 1 regression: `B-R`, `B-W`, `U1`, `U2`, `B-P` on open/modified REL channels never corrupt memory; `SA 14` -> `70`. */
+/** Bound every public work slice while back-patching SS5 and entering an 8250 super-side group. */
+START_TEST(test_rel_growth_slice_budget) {
+    const unsigned int format = (unsigned int)_i;
+    rel_disk_t disk;
+    dos_media_bank_t bank = {0};
+    mount_formatted(&bank, &disk, format, 0u);
+    dos_unit_t unit;
+    dos_reset(&unit, models[format]);
+
+    // A 254-byte record occupies one data sector, so these targets require SS5 or group 1.
+    const uint16_t target = format == 2u ? 725u : 605u;
+    const uint8_t channel = open_rel(&unit, &bank, 2u, 0u, "BUDGET", 254u);
+    ck_assert_uint_ne(channel, DOS_UNUSED);
+    send_position(&unit, &bank, 2u, target, 1u);
+    dos_input_address(&unit, &bank, models[format], IEEE_CMD_SECONDARY(2u), true);
+    ck_assert(dos_listen_put(&unit, &bank, 'B', false));
+
+    // Measure backing-image callbacks, not the internal counter used to enforce the budget.
+    unsigned int slices = 0u;
+    while (dos_work_pending(&unit)) {
+        const unsigned int before = disk.reads + disk.writes;
+        dos_work(&unit, &bank);
+        ck_assert_uint_le(disk.reads + disk.writes - before, DOS_SLICE_SECTORS);
+        ck_assert(!dos_stalled(&unit));
+        ck_assert_uint_lt(++slices, 4096u);
+    }
+    ck_assert_uint_gt(slices, 0u);
+    ck_assert(dos_close(&unit, &bank, models[format], 2u));
+
+    // Reopening observes completed side tables, BAM publication, and the deferred byte store.
+    dos_reset(&unit, models[format]);
+    const uint8_t reopened = open_rel(&unit, &bank, 2u, 0u, "BUDGET", -1);
+    ck_assert_uint_ne(reopened, DOS_UNUSED);
+    send_position(&unit, &bank, 2u, target, 1u);
+    uint8_t output[2] = {0};
+    ck_assert_uint_eq(read_record(&unit, &bank, reopened, output, sizeof(output)), 1u);
+    ck_assert_uint_eq(output[0], 'B');
+    ck_assert(dos_close(&unit, &bank, models[format], 2u));
+    free(disk.bytes);
+}
+END_TEST
+
+/** Bug 1 regression: `B-R`, `B-W`, `U1`, `U2`, `B-P` on open/modified REL channels never corrupt memory; `SA 14` ->
+ * `70`. */
 START_TEST(test_rel_block_commands_memory_safety_and_sa14_rejection) {
     static const char* const sa2_cmds[] = {"B-R:2,0,1,0", "B-W:2,0,1,1", "U1:2,0,1,0", "U2:2,0,1,1", "B-P:2,2"};
     static const char* const sa14_cmds[] = {"B-R:14,0,1,0", "B-W:14,0,1,1", "U1:14,0,1,0", "U2:14,0,1,1", "B-P:14,2"};
@@ -702,7 +747,8 @@ START_TEST(test_rel_block_commands_memory_safety_and_sa14_rejection) {
     ck_assert_uint_eq(peek_status_code(&unit), DOS_STATUS_NO_CHANNEL);
     ck_assert_uint_eq(unit.bufuse, bufuse_before);
 
-    // Executing the block command on `SA 2` operates on its flat buffer without out-of-bounds access or pool corruption.
+    // Executing the block command on `SA 2` operates on its flat buffer without out-of-bounds access or pool
+    // corruption.
     send_cmd_str(&unit, &bank, sa2_cmds[cmd_idx]);
     ck_assert_uint_eq(peek_status_code(&unit), DOS_STATUS_OK);
     ck_assert_uint_eq(unit.bufuse, bufuse_before);
@@ -725,6 +771,7 @@ Suite* dos_rel_suite(void) {
     tcase_add_loop_test(core, test_rel_missing_record_deferred_50_and_preflight_52, 0, 3);
     tcase_add_loop_test(core, test_rel_snapshot_stage_forbid_writes_and_partial_get, 0, 3);
     tcase_add_loop_test(core, test_rel_side_and_8250_super_side_growth_and_finalize, 0, 3);
+    tcase_add_loop_test(core, test_rel_growth_slice_budget, 0, 3);
     tcase_add_loop_test(core, test_rel_block_commands_memory_safety_and_sa14_rejection, 0, 30);
     suite_add_tcase(suite, core);
     return suite;

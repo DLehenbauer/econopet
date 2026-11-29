@@ -49,6 +49,9 @@ extern "C" {
 /** Per-unit RAM ceiling (`4096 + 2 * 256 = 4608` bytes) keeping `units[4] <= 18 KiB`. */
 #define DOS_UNIT_MAX_BYTES 4608u
 
+/** Shared controller prefix at `$1000..$1002`, before `JOBS` at `$1003`. */
+#define DOS_CONTROLLER_PREFIX_SIZE 3u
+
 /** Decimal status codes formatted by `dos_status()`. */
 typedef enum {
     DOS_STATUS_OK = 0,
@@ -90,11 +93,23 @@ typedef struct {
     unsigned int length;
 } dos_status_progress_t;
 
-/** Compact continuation state reserved for the 5 bounded O(N)-sector outer loops. */
+/** Host continuation for ADDREL and NEWSS, kept separate from the native ROM tables. */
+typedef struct {
+    /** Current ADDREL and NEWSS continuation phases. */
+    uint8_t phase, ss_phase;
+    /** Data block's forward link and own coordinates retained while NEWSS yields. */
+    uint8_t link_trk, link_sec, hdr_trk, hdr_sec;
+    /** NEWSS peer-table position, remaining peer index, and new side-sector coordinates. */
+    uint8_t ss_pos, ss_next, ss_trk, ss_sec;
+} dos_rel_bulk_t;
+
+/** Compact continuation state reserved for the bounded O(N)-sector outer loops. */
 typedef struct {
     uint8_t kind;
     uint8_t phase;
     uint16_t visited[2];
+    /** REL subroutine progress survives parking a COPY continuation in the union. */
+    dos_rel_bulk_t rel;
     union {
         struct {
             uint8_t drive;
@@ -153,6 +168,8 @@ typedef struct {
  */
 typedef struct {
     uint8_t bufs[15u][DISKIMAGE_SECTOR_SIZE];
+    /** 8250 prefix bytes observed by malformed SSS group lookups across the `$13FF` mirror. */
+    uint8_t controller_prefix[DOS_CONTROLLER_PREFIX_SIZE];
     uint8_t jobs[15u];
     uint8_t lstjob[15u];
     uint8_t hdr_id[15u][2];
