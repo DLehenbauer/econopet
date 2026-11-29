@@ -52,6 +52,22 @@ static void mount_image(const unsigned int slot, const unsigned int format, cons
         ck_assert_ptr_nonnull(expanded);
         image = expanded;
         memset(image + DISKIMAGE_D80_SIZE, 0, DISKIMAGE_D80_SIZE);
+        const size_t bam1 = ((38u - 1u) * 29u + 3u) * DISKIMAGE_SECTOR_SIZE;
+        image[bam1 + 0] = 38;
+        image[bam1 + 1] = 6;
+        image[bam1 + 5] = 101;
+        const size_t bam2 = ((38u - 1u) * 29u + 6u) * DISKIMAGE_SECTOR_SIZE;
+        image[bam2 + 0] = 38;
+        image[bam2 + 1] = 9;
+        image[bam2 + 2] = 'C';
+        image[bam2 + 4] = 101;
+        image[bam2 + 5] = 151;
+        const size_t bam3 = ((38u - 1u) * 29u + 9u) * DISKIMAGE_SECTOR_SIZE;
+        image[bam3 + 0] = 39;
+        image[bam3 + 1] = 1;
+        image[bam3 + 2] = 'C';
+        image[bam3 + 4] = 151;
+        image[bam3 + 5] = 155;
     }
     char path[SD_PATH_MAX];
     sd_make_path(path, SD_DIR_DISK, name);
@@ -241,12 +257,21 @@ START_TEST(test_failed_write_survives_lifecycle_and_remounts_persisted_bytes) {
     open_channel(8, 2, "0:FILE,S,R");
     commands(IEEE_CMD_TALK(8), IEEE_CMD_SECONDARY(2));
     service();
-    ck_assert_uint_eq(mock_ieee_data_count(), 22);
-    for (unsigned int index = 0; index < 22; ++index) {
-        ck_assert_uint_eq(mock_ieee_data_byte(index), index);
-        ck_assert_int_eq(mock_ieee_data_eoi(index), index == 21);
+    // Native CLSWRT's first failed WRTBUF/STRTIT resets BUFTAB to 0 before WATJOB unwinds,
+    // so a subsequent CLOSE 2 writes lstchr = 255 (254 bytes: 0..21 followed by zeroed tail).
+    size_t seen = 0;
+    while (seen < 254u) {
+        const size_t count = mock_ieee_data_count();
+        ck_assert_uint_gt(count, 0);
+        for (size_t index = 0; index < count; ++index) {
+            const size_t pos = seen + index;
+            ck_assert_uint_eq(mock_ieee_data_byte(index), pos < 22u ? (uint8_t)pos : 0u);
+            ck_assert_int_eq(mock_ieee_data_eoi(index), pos == 253u);
+        }
+        seen += count;
+        mock_ieee_clear_data();
+        service();
     }
-    mock_ieee_clear_data();
     commands(IEEE_CMD_UNTALK, IEEE_CMD_UNLISTEN);
     service();
 }
@@ -779,6 +804,63 @@ START_TEST(test_scratch_mount_confinement_and_coexistence) {
 }
 END_TEST
 
+// A stalled unit (`RS=0` `NULBUF`) must not starve peer units, and reset/unmount must recover it
+// while preserving any failed-write owner on that unit until storage recovers.
+START_TEST(test_stalled_unit_isolates_peer_and_recovers_while_preserving_failed_writer) {
+    mount_writable();
+    mount_image(2, 1, "peer.d80");
+
+    // Open an ordinary writer on unit 8 SA 2, write 10 bytes, then stall unit 8 on SA 3 (`0:ZERO,L,\x00`).
+    open_channel(8, 2, "0:LIVE,S,W");
+    write_payload(8, 10);
+    commands(IEEE_CMD_LISTEN(8), IEEE_CMD_OPEN(3));
+    static const uint8_t zero_rel[] = {'0', ':', 'Z', 'E', 'R', 'O', ',', 'L', ',', 0};
+    for (size_t i = 0; i < sizeof(zero_rel); ++i) {
+        mock_ieee_enqueue_rx_eoi(false, zero_rel[i], i + 1u == sizeof(zero_rel));
+    }
+    mock_ieee_enqueue_rx(true, IEEE_CMD_UNLISTEN);
+    mock_ieee_enqueue_atn_end();
+    service();
+
+    // Healthy peer unit 9 must continue servicing status, OPEN, and TALK without RX starvation!
+    status(9, "73,CBM DOS V2.7,00,00,0\r");
+    open_file(9, "0:BASIC,PRG,R");
+    commands(IEEE_CMD_TALK(9), IEEE_CMD_SECONDARY(IEEE_LOAD_CHANNEL));
+    service();
+    ck_assert_uint_eq(mock_ieee_data_count(), 4);
+    for (unsigned int i = 0; i < 4; ++i) {
+        ck_assert_uint_eq(mock_ieee_data_byte(i), 0x80 + i);
+        ck_assert_int_eq(mock_ieee_data_eoi(i), i == 3);
+    }
+    mock_ieee_clear_data();
+    commands(IEEE_CMD_UNTALK, IEEE_CMD_UNLISTEN);
+    service();
+
+    // Failing writes on unit 8 during `ieee_drive_reset` / `ieee_drive_unmount_all` retains `0:LIVE` and `stalled`!
+    test_fail_file_writes("/disk/writable.d64", true);
+    ck_assert(!ieee_drive_unmount_all());
+    ieee_drive_reset();
+    ck_assert_str_eq(ieee_drive_filename(0), "writable.d64");
+
+    // Re-enabling writes allows `ieee_drive_reset` to finalize `0:LIVE` (releasing unpublished `ZERO` without `CLSDIR`)
+    // and reset unit 8 back to healthy `73,CBM DOS V2,00,00`.
+    test_fail_file_writes("/disk/writable.d64", false);
+    ieee_drive_reset();
+    status(8, "73,CBM DOS V2,00,00\r");
+    open_channel(8, 2, "0:LIVE,S,R");
+    commands(IEEE_CMD_TALK(8), IEEE_CMD_SECONDARY(2));
+    service();
+    ck_assert_uint_eq(mock_ieee_data_count(), 10);
+    for (unsigned int i = 0; i < 10; ++i) {
+        ck_assert_uint_eq(mock_ieee_data_byte(i), i);
+        ck_assert_int_eq(mock_ieee_data_eoi(i), i == 9);
+    }
+    mock_ieee_clear_data();
+    commands(IEEE_CMD_UNTALK, IEEE_CMD_UNLISTEN);
+    service();
+}
+END_TEST
+
 Suite* ieee_drive_suite(void) {
     Suite* suite = suite_create("ieee_drive");
     TCase* test_case = tcase_create("replacement");
@@ -808,6 +890,7 @@ Suite* ieee_drive_suite(void) {
     tcase_add_loop_test(test_case, test_unit_presence_controls_enabled_readback, 0, TEST_UNIT_COUNT);
     tcase_add_test(test_case, test_writable_moves_reuse_storage_handle);
     tcase_add_loop_test(test_case, test_busy_lifecycle_preserves_earlier_unit, 0, 2);
+    tcase_add_test(test_case, test_stalled_unit_isolates_peer_and_recovers_while_preserving_failed_writer);
     suite_add_tcase(suite, test_case);
     return suite;
 }

@@ -883,6 +883,9 @@ static dos_media_result_t mount_resolved(const unsigned int slot, const char* co
             continue;
         }
         dos_reset(&units[current], media.units[current].model);
+        units[current].unit_index = (uint8_t)current;
+        units[current].lsnadr = (uint8_t)(0x28u | current);
+        units[current].tlkadr = (uint8_t)(0x48u | current);
         listening[current] = false;
         if (talker == current) {
             talker = NATIVE_UNIT_NONE;
@@ -1090,6 +1093,9 @@ void ieee_drive_reset(void) {
         // Failed finalization must survive a PET reset with its owner and error.
         if (dos_finalize(&units[unit], &media)) {
             dos_reset(&units[unit], media.units[unit].model);
+            units[unit].unit_index = (uint8_t)unit;
+            units[unit].lsnadr = (uint8_t)(0x28u | unit);
+            units[unit].tlkadr = (uint8_t)(0x48u | unit);
         }
         listening[unit] = false;
     }

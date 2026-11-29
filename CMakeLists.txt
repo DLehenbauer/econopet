@@ -12,19 +12,40 @@ include(ExternalProject)
 # Enable testing at the super-project level
 enable_testing()
 
-# Resolve ECONOPET_MEDIA_DIR (documented in CMakePresets.json)
+# Resolve ECONOPET_MEDIA_DIR and ECONOPET_ASSETS_DIR
 if(NOT DEFINED ECONOPET_MEDIA_DIR OR "${ECONOPET_MEDIA_DIR}" STREQUAL "")
     if(DEFINED ENV{ECONOPET_MEDIA_DIR} AND NOT "$ENV{ECONOPET_MEDIA_DIR}" STREQUAL "")
         set(ECONOPET_MEDIA_DIR "$ENV{ECONOPET_MEDIA_DIR}" CACHE PATH "Path to SD card media files")
+    elseif(DEFINED ENV{ECONOPET_ASSETS_DIR} AND NOT "$ENV{ECONOPET_ASSETS_DIR}" STREQUAL "")
+        set(ECONOPET_MEDIA_DIR "$ENV{ECONOPET_ASSETS_DIR}/media" CACHE PATH "Path to SD card media files")
     else()
         message(FATAL_ERROR "ECONOPET_MEDIA_DIR must be set (via preset cache variable or environment variable).")
     endif()
 endif()
+if(NOT DEFINED ECONOPET_ASSETS_DIR OR "${ECONOPET_ASSETS_DIR}" STREQUAL "")
+    if(DEFINED ENV{ECONOPET_ASSETS_DIR} AND NOT "$ENV{ECONOPET_ASSETS_DIR}" STREQUAL "")
+        set(ECONOPET_ASSETS_DIR "$ENV{ECONOPET_ASSETS_DIR}" CACHE PATH "Path to cached developer assets")
+    else()
+        get_filename_component(_assets_default "${ECONOPET_MEDIA_DIR}" DIRECTORY)
+        set(ECONOPET_ASSETS_DIR "${_assets_default}" CACHE PATH "Path to cached developer assets")
+    endif()
+endif()
+message(STATUS "ECONOPET_ASSETS_DIR=${ECONOPET_ASSETS_DIR}")
 message(STATUS "ECONOPET_MEDIA_DIR=${ECONOPET_MEDIA_DIR}")
 
 # ROMs always live in the rom/ subdirectory of the media tree.
 set(ECONOPET_ROMS_DIR "${ECONOPET_MEDIA_DIR}/rom")
 message(STATUS "ECONOPET_ROMS_DIR=${ECONOPET_ROMS_DIR}")
+
+# Cached Zimmers drive ROM chips live under ${ECONOPET_ASSETS_DIR}/drive-roms (outside SD-card packaging).
+if(NOT DEFINED ECONOPET_DRIVE_ROMS_DIR OR "${ECONOPET_DRIVE_ROMS_DIR}" STREQUAL "")
+    if(DEFINED ENV{ECONOPET_DRIVE_ROMS_DIR} AND NOT "$ENV{ECONOPET_DRIVE_ROMS_DIR}" STREQUAL "")
+        set(ECONOPET_DRIVE_ROMS_DIR "$ENV{ECONOPET_DRIVE_ROMS_DIR}" CACHE PATH "Path to cached drive ROM chips")
+    else()
+        set(ECONOPET_DRIVE_ROMS_DIR "${ECONOPET_ASSETS_DIR}/drive-roms" CACHE PATH "Path to cached drive ROM chips")
+    endif()
+endif()
+message(STATUS "ECONOPET_DRIVE_ROMS_DIR=${ECONOPET_DRIVE_ROMS_DIR}")
 
 # Determine if we should build all subprojects or specific ones
 option(BUILD_ROM "Build the 6502 ROM subproject" ON)
@@ -242,6 +263,7 @@ if(BUILD_TESTS)
         -DPICO_PLATFORM=host
         -DPICO_NO_HARDWARE=1
         -DPICO_SDK_PATH=$ENV{PICO_SDK_PATH}
+        -DECONOPET_DRIVE_ROMS_DIR=${ECONOPET_DRIVE_ROMS_DIR}
     )
     
     ExternalProject_Add(test_project
@@ -368,11 +390,18 @@ configure_file(
 # Applied to every test so seed.sh can resolve the shared seed and the gateware
 # scripts can derive the ROM path from the configured media tree.
 set(ECONOPET_TEST_ENV
-    "ECONOPET_TEST_SEED_FILE=${ECONOPET_TEST_SEED_FILE};ECONOPET_MEDIA_DIR=${ECONOPET_MEDIA_DIR}"
+    "ECONOPET_TEST_SEED_FILE=${ECONOPET_TEST_SEED_FILE};ECONOPET_MEDIA_DIR=${ECONOPET_MEDIA_DIR};ECONOPET_DRIVE_ROMS_DIR=${ECONOPET_DRIVE_ROMS_DIR}"
 )
 
 # Add firmware tests to root CTest
 if(BUILD_TESTS)
+    find_package(Python3 REQUIRED COMPONENTS Interpreter)
+    add_test(
+        NAME drive_rom_oracle_tools
+        COMMAND ${Python3_EXECUTABLE} -m unittest discover
+            -s "${CMAKE_SOURCE_DIR}/tools/drive-roms" -p test_export_test_oracle.py
+    )
+    set_tests_properties(drive_rom_oracle_tools PROPERTIES LABELS "fw;unit")
     add_test(
         NAME firmware_tests
         COMMAND ${SUPER_BUILD_DIR}/test/test/firmware-test
@@ -398,6 +427,63 @@ if(BUILD_TESTS)
         DEPENDS test_project
         ENVIRONMENT "ECONOPET_TEST_SDCARD_ROOT=${CMAKE_SOURCE_DIR}/sdcard;${ECONOPET_TEST_ENV}"
     )
+
+    add_test(
+        NAME dos_oracle_verify
+        COMMAND ${Python3_EXECUTABLE} "${CMAKE_SOURCE_DIR}/tools/drive-roms/export_test_oracle.py"
+            --verify-roms-dir "${ECONOPET_DRIVE_ROMS_DIR}"
+    )
+    set_tests_properties(dos_oracle_verify PROPERTIES
+        LABELS "fw;unit"
+        FIXTURES_SETUP dos_oracle_fixture
+        ENVIRONMENT "${ECONOPET_TEST_ENV}"
+    )
+    add_test(
+        NAME dos_oracle_tests
+        COMMAND ${SUPER_BUILD_DIR}/test/test/dos-oracle-test
+    )
+    set_tests_properties(dos_oracle_tests PROPERTIES
+        LABELS "fw;unit"
+        DEPENDS test_project
+        FIXTURES_REQUIRED dos_oracle_fixture
+        ENVIRONMENT "CK_RUN_SUITE=rom_oracle;${ECONOPET_TEST_ENV}"
+    )
+    add_test(
+        NAME dos_oracle_fatal_tests
+        COMMAND ${SUPER_BUILD_DIR}/test/test/dos-oracle-test
+    )
+    set_tests_properties(dos_oracle_fatal_tests PROPERTIES
+        LABELS "fw;unit"
+        DEPENDS test_project
+        FIXTURES_REQUIRED dos_oracle_fixture
+        ENVIRONMENT "CK_RUN_SUITE=rom_oracle_fatal;${ECONOPET_TEST_ENV}"
+    )
+    foreach(fuzz_case IN ITEMS
+        parse_tagcmd_differential
+        simprs_differential
+        trname_compar_differential
+        errmsg_geterc_differential
+        optsch_differential
+        fndrel_differential
+        nulbuf_differential
+        side_count_differential
+        session_nonrel_4040
+        session_nonrel_8050
+        session_nonrel_8250
+        session_rel_4040
+        session_rel_8050
+        session_rel_8250)
+        add_test(
+            NAME "dos_oracle_fuzz_${fuzz_case}"
+            COMMAND ${SUPER_BUILD_DIR}/test/test/dos-oracle-test
+        )
+        set_tests_properties("dos_oracle_fuzz_${fuzz_case}" PROPERTIES
+            LABELS "fw;unit"
+            DEPENDS test_project
+            FIXTURES_REQUIRED dos_oracle_fixture
+            ENVIRONMENT "CK_RUN_SUITE=dos_fuzz;CK_RUN_CASE=${fuzz_case};${ECONOPET_TEST_ENV}"
+        )
+    endforeach()
 endif()
 
 # Check the separately built firmware image and SD bootloader flash contract.

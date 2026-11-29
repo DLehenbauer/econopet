@@ -99,5 +99,6 @@ Include the SPDX license header in all new source files (see `fw/src/main.c` for
 
 | Variable | Purpose |
 |----------|---------|
+| `ECONOPET_ASSETS_DIR` | Path to the developer asset root (`/opt/econopet`) containing `media/` and `drive-roms/`. |
 | `ECONOPET_MEDIA_DIR` | Path to the developer media root containing `rom/` and `disk/` for the SD-card package. |
 | `PICO_SDK_PATH` | Path to Raspberry Pi Pico SDK (typically `/opt/pico-sdk`). Read files here to understand Pico SDK APIs, even though it is outside the workspace. |

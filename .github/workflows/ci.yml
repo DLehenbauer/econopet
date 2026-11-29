@@ -71,17 +71,15 @@ jobs:
         if: env.PUBLISH == 'true'
         run: echo "name=$(< build/sdcard/firmware-package-name.txt)" >> "${GITHUB_OUTPUT}"
 
-      # `actions/upload-artifact` always creates a zip archive. Upload the package
-      # directory to avoid wrapping the zip produced by CMake inside another zip.
-      #
-      # Keep this the last step of the job so that the download URL it prints is
-      # the last thing in the log.
+      # Publish the CMake-generated zip file. Keep this as the last step of the
+      # job so that the download URL it prints is easy to find at the end of the log.
       - name: Upload Firmware Package
         if: env.PUBLISH == 'true'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
-          name: ${{ steps.package.outputs.name }}
-          path: build/sdcard/sdcard_root
+          path: build/sdcard/${{ steps.package.outputs.name }}.zip
+          # Set `archive: false` to avoid wrapping the existing zip file in another archive.
+          archive: false
           if-no-files-found: error
           # Allow a re-run of the same commit to replace its package.
           overwrite: true
