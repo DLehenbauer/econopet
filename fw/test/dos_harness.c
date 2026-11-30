@@ -79,10 +79,17 @@ static bool sim_disk_write(void* const context, const uint32_t offset, const voi
         }
     }
     memcpy(disk->bytes + offset, input, length);
-    if (disk->owner_cluster != NULL &&
-        (disk->owner_cluster->oracles[disk->unit_index].dirty_fmt_mask != 0u ||
-         disk->owner_cluster->oracles[disk->unit_index].dirty_cntlri_buf0)) {
-        disk->owner_cluster->has_fmt_tail[disk->unit_index][disk->drive_index] = true;
+    if (disk->owner_cluster != NULL) {
+        if (disk->owner_unit != NULL && disk->owner_unit->bulk.kind == DOS_BULK_FORMAT) {
+            if (offset == 0u) {
+                disk->tail_prov = (rom_oracle_tail_prov_t){0};
+            }
+        } else {
+            const rom_oracle_t* const oracle = &disk->owner_cluster->oracles[disk->unit_index];
+            if (oracle->dirty_fmt_mask != 0u || oracle->dirty_cntlri_buf0) {
+                rom_oracle_record_tail_prov(oracle, &disk->tail_prov);
+            }
+        }
     }
     return true;
 }
@@ -414,8 +421,7 @@ static void assert_unit_disks_parity(const dos_cluster_t* const cluster, const u
     const dos_model_t model = cluster->models[u];
     const diskimage_type_t type = model_to_image_type(model);
     const unsigned int max_trk = model == DOS_MODEL_4040 ? 35u : model == DOS_MODEL_8050 ? 77u : 154u;
-    const unsigned int sys_trk_a = model == DOS_MODEL_4040 ? 18u : 38u;
-    const unsigned int sys_trk_b = model == DOS_MODEL_4040 ? 18u : 39u;
+    const unsigned int dir_trk = model == DOS_MODEL_4040 ? 18u : 39u;
 
     for (unsigned int d = 0u; d < DOS_CLUSTER_DRIVES; ++d) {
         const dos_sim_disk_t* const cd = &cluster->c_disks[u][d];
@@ -424,7 +430,7 @@ static void assert_unit_disks_parity(const dos_cluster_t* const cluster, const u
         if (!cd->mounted) {
             continue;
         }
-        const bool check_fmt_tail = cluster->has_fmt_tail[u][d];
+        const bool check_fmt_tail = cd->tail_prov.fmt_mask != 0u || cd->tail_prov.cntlri_buf0;
         for (unsigned int trk = 1u; trk <= max_trk; ++trk) {
             unsigned int secs = 0u;
             ck_assert(diskimage_track_sectors(type, trk, &secs));
@@ -433,14 +439,16 @@ static void assert_unit_disks_parity(const dos_cluster_t* const cluster, const u
                 ck_assert(diskimage_sector_offset(type, trk, sec, &off));
                 const uint8_t* const cs = cd->bytes + off;
                 const uint8_t* const rs = cluster->r_disks[u][d] + off;
+                const bool is_bam_38 = model != DOS_MODEL_4040 && trk == 38u &&
+                                       sec <= (model == DOS_MODEL_8050 ? 3u : 9u) && (sec % 3u) == 0u;
                 const bool terminal_data_sec =
-                    check_fmt_tail && trk != sys_trk_a && trk != sys_trk_b && cs[0] == 0u && rs[0] == 0u &&
+                    check_fmt_tail && trk != dir_trk && !is_bam_38 && cs[0] == 0u && rs[0] == 0u &&
                     cs[1] == rs[1] && cs[1] >= 2u;
                 if (memcmp(cs, rs, DISKIMAGE_SECTOR_SIZE) != 0) {
                     for (size_t b = 0u; b < DISKIMAGE_SECTOR_SIZE; ++b) {
                         if (cs[b] != rs[b]) {
                             if (terminal_data_sec && b > cs[1] && cs[b] == 0u &&
-                                rom_oracle_matches_any_fmt_byte(&cluster->oracles[u], (uint8_t)b, rs[b])) {
+                                rom_oracle_matches_tail_prov(&cluster->oracles[u], &cd->tail_prov, (uint8_t)b, rs[b])) {
                                 continue;
                             }
                             const char* const c_err =
@@ -736,6 +744,7 @@ static void reset_unit_pair(dos_cluster_t* const cluster, const uint8_t u, const
             prev_size[d] = cluster->c_disks[u][d].size;
         } else {
             cluster->c_disks[u][d].mounted = false;
+            cluster->c_disks[u][d].tail_prov = (rom_oracle_tail_prov_t){0};
             cluster->bank.units[u].slots[d] = (dos_media_slot_t){0};
         }
     }
@@ -752,8 +761,6 @@ static void reset_unit_pair(dos_cluster_t* const cluster, const uint8_t u, const
     }
     ck_assert_int_eq(rom_oracle_boot(&cluster->oracles[u]), ROM_ORACLE_IDLE);
 
-    cluster->has_fmt_tail[u][0] = false;
-    cluster->has_fmt_tail[u][1] = false;
     for (unsigned int d = 0u; d < DOS_CLUSTER_DRIVES; ++d) {
         if (was_mounted[d]) {
             (void)dos_sync_wpsw(&cluster->units[u], &cluster->bank, u, (uint8_t)d);
@@ -883,7 +890,7 @@ void dos_cluster_step(dos_cluster_t* const cluster, const dos_step_t* const step
             cluster->r_disks[u][d][hdr_off + id_off + 1u] = id1;
         }
 
-        cluster->has_fmt_tail[u][d] = false;
+        cluster->c_disks[u][d].tail_prov = (rom_oracle_tail_prov_t){0};
         rom_oracle_mount(&cluster->oracles[u], d, cluster->r_disks[u][d], disk_size, step->flag);
         bind_physical_slot_event(cluster, u, d, new_gen, true);
         break;
@@ -900,7 +907,7 @@ void dos_cluster_step(dos_cluster_t* const cluster, const dos_step_t* const step
         cluster->c_disks[u][d].fail_read_count = 0u;
         cluster->c_disks[u][d].fail_write_after = 0u;
         cluster->c_disks[u][d].fail_write_count = 0u;
-        cluster->has_fmt_tail[u][d] = false;
+        cluster->c_disks[u][d].tail_prov = (rom_oracle_tail_prov_t){0};
         rom_oracle_mount(&cluster->oracles[u], d, NULL, 0u, false);
         bind_physical_slot_event(cluster, u, d, 0u, was_mounted);
         break;

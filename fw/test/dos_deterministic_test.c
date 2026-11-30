@@ -1474,6 +1474,43 @@ START_TEST(det_edge_and_recovery_paths) {
     }
     dos_cluster_expect_status_code(&c, 0u, model == DOS_MODEL_4040 ? 21u : 23u);
 
+    // (p) Format-residue disk tail provenance across `HOST_FINALIZE`, `CONFIG_UNIT`, and `RESET_STALLED` (plus DOS 2.7
+    // `MAXGAP = TLGAP` at `$2075` = `bufs[3]+0x75`):
+    // After `(l)`'s failed `FORMAT` on drive 1 left formatter code + `TLGAP` (`$4C`) in `bufs[0..2]` (4040) /
+    // `bufs[0..3]` (DOS 2.7), claim pool buffers `11..4` (DOS 2.7) or `11..3` (4040) with `#` channels so an ordinary
+    // short file write on drive 0 uses `bufs[3]`/`bufs[2]`, embedding the formatter tail (including `0x75 = TLGAP`)
+    // onto disk, then verify disk parity survives `HOST_FINALIZE`, `CONFIG_UNIT`, and `RESET_STALLED`!
+    {
+        // Hold `11..6` (plus `5` via `#` on 4040) so `FFST` (`IRSA`) takes the next 2 buffers and `OPNWCH` (`SA 7`)
+        // gets `BUF0 = 3` (`$2000`, holding `$2075 = TLGAP` on DOS 2.7) or `BUF0 = 2` (`$1300` on 4040)!
+        dos_cluster_open(&c, 0u, 2u, "0:TAIL1,S,R");
+        dos_cluster_open(&c, 0u, 3u, "0:TAIL1,S,R");
+        dos_cluster_open(&c, 0u, 4u, "0:TAIL1,S,R");
+        if (model == DOS_MODEL_4040) {
+            dos_cluster_open(&c, 0u, 5u, "#");
+        }
+        dos_cluster_open(&c, 0u, 7u, "0:RESIDUE,S,W");
+        dos_cluster_write(&c, 0u, 7u, (const uint8_t*)"SHORT", 5u, true);
+        dos_cluster_close(&c, 0u, 7u);
+        if (model == DOS_MODEL_4040) {
+            dos_cluster_close(&c, 0u, 5u);
+        }
+        for (uint8_t sa = 2u; sa <= 4u; ++sa) {
+            dos_cluster_close(&c, 0u, sa);
+        }
+        ck_assert_uint_ne(c.c_disks[0][0].tail_prov.fmt_mask, 0u);
+
+        const dos_step_t fin_prov = {.op = DOS_STEP_HOST_FINALIZE, .unit = 0u, .flag = false};
+        dos_cluster_step(&c, &fin_prov, "host_finalize_preserves_tail_prov");
+        const dos_step_t cfg_prov = {.op = DOS_STEP_CONFIG_UNIT, .unit = 0u, .model = model};
+        dos_cluster_step(&c, &cfg_prov, "config_unit_preserves_tail_prov");
+        const uint8_t stall_rs0[] = {'0', ':', 'R', 'S', 'Z', 'E', 'R', 'O', ',', 'L', ',', 0u};
+        dos_cluster_open_bytes(&c, 0u, 2u, stall_rs0, sizeof(stall_rs0));
+        ck_assert(dos_stalled(&c.units[0]));
+        const dos_step_t rst_prov = {.op = DOS_STEP_RESET_STALLED, .unit = 0u, .unit_mask = 1u};
+        dos_cluster_step(&c, &rst_prov, "reset_stalled_preserves_tail_prov");
+    }
+
     // (o) 4040 `MO10` (`DOS_4040/close#L133-L143`): `STY SECTOR` (`0`) precedes `JSR AVCK`, so `71,DIR ERROR`
     // during `MAPOUT` reports `01,00` (not `01,05`) when `SECTOR` was previously nonzero (`B-A:9,0,2,5`)!
     if (model == DOS_MODEL_4040) {

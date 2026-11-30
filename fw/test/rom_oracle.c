@@ -204,8 +204,9 @@ bool rom_oracle_is_fmt_residue_byte(const rom_oracle_t* const oracle, const unsi
     const unsigned int limit = oracle->model == DOS_MODEL_4040 ? 3u : 4u;
     if (buf_index < limit && (oracle->dirty_fmt_mask & (1u << buf_index)) != 0u) {
         if (oracle->model != DOS_MODEL_4040 && buf_index == 3u) {
-            // DOS 2.7 `$CFE7..$D006` copies `$C000..$C3FF` into `VBAMS` (`$1D00..$20FF` = `bufs[0..3]`),
-            // then sets `$2073 = 0` (`FMTDAT`), `$2070..$2071` (`FMTTRK`), and `$2075 = MAXTRK`.
+            // DOS 2.7 `duplct:FORMAT` (`$CFE7..$D010`) copies `$C000..$C3FF` into `VBAMS`
+            // (`$1D00..$20FF` = `bufs[0..3]`), then sets `$2073 = 0` (`FMTDAT`), `$2070..$2071`
+            // (`FMTTRK`), and `$2075 = TLGAP` (`MAXGAP`, loaded from `$10AD`).
             if (offset == 0x70u) {
                 return value == oracle->dos27_fmt_ts[0];
             }
@@ -216,8 +217,7 @@ bool rom_oracle_is_fmt_residue_byte(const rom_oracle_t* const oracle, const unsi
                 return value == 0u;
             }
             if (offset == 0x75u) {
-                const uint8_t maxtrk = oracle->model == DOS_MODEL_8050 ? 78u : 155u;
-                return value == maxtrk;
+                return value == oracle->dos27_fmt_tlgap;
             }
         }
         if (value == oracle->image->rom[buf_index * 256u + offset]) {
@@ -232,29 +232,83 @@ bool rom_oracle_is_fmt_residue_byte(const rom_oracle_t* const oracle, const unsi
     return false;
 }
 
-/** Return true if `value` matches any uploaded formatter page (`0..2` on 4040, `0..3` on DOS 2.7) at `offset`. */
-bool rom_oracle_matches_any_fmt_byte(const rom_oracle_t* const oracle, const uint8_t offset, const uint8_t value) {
-    if (oracle == NULL || oracle->image == NULL) {
+/** Record `oracle`'s active formatter/diagnostic buffer provenance into `*prov` when a sector is written. */
+void rom_oracle_record_tail_prov(const rom_oracle_t* const oracle, rom_oracle_tail_prov_t* const prov) {
+    if (oracle == NULL || prov == NULL) {
+        return;
+    }
+    const unsigned int limit = oracle->model == DOS_MODEL_4040 ? 3u : 4u;
+    uint8_t active_mask = 0u;
+    for (unsigned int b = 0u; b < limit; ++b) {
+        if ((oracle->dirty_fmt_mask & (1u << b)) == 0u) {
+            continue;
+        }
+        const uint8_t* const page = rom_oracle_buf_ptr(oracle, b);
+        for (unsigned int off = 0u; off < DISKIMAGE_SECTOR_SIZE; ++off) {
+            if (page[off] != 0u) {
+                active_mask |= (uint8_t)(1u << b);
+                break;
+            }
+        }
+    }
+    prov->fmt_mask |= active_mask;
+    if (oracle->dirty_cntlri_buf0) {
+        const uint8_t* const page0 = rom_oracle_buf_ptr(oracle, 0u);
+        for (unsigned int off = 0u; off < DISKIMAGE_SECTOR_SIZE; ++off) {
+            if (page0[off] != 0u) {
+                prov->cntlri_buf0 = true;
+                break;
+            }
+        }
+    }
+    if (oracle->model != DOS_MODEL_4040 && (active_mask & 0x08u) != 0u) {
+        for (uint8_t i = 0u; i < prov->dos27_snap_count; ++i) {
+            if (prov->dos27_snaps[i][0] == oracle->dos27_fmt_ts[0] &&
+                prov->dos27_snaps[i][1] == oracle->dos27_fmt_ts[1] &&
+                prov->dos27_snaps[i][2] == oracle->dos27_fmt_tlgap) {
+                return;
+            }
+        }
+        if (prov->dos27_snap_count < count_of(prov->dos27_snaps)) {
+            const uint8_t idx = prov->dos27_snap_count++;
+            prov->dos27_snaps[idx][0] = oracle->dos27_fmt_ts[0];
+            prov->dos27_snaps[idx][1] = oracle->dos27_fmt_ts[1];
+            prov->dos27_snaps[idx][2] = oracle->dos27_fmt_tlgap;
+        }
+    }
+}
+
+/** Return true if `value` matches recorded formatter/diagnostic residue provenance `prov` at `offset`. */
+bool rom_oracle_matches_tail_prov(const rom_oracle_t* const oracle, const rom_oracle_tail_prov_t* const prov,
+                                  const uint8_t offset, const uint8_t value) {
+    if (oracle == NULL || oracle->image == NULL || prov == NULL) {
         return false;
     }
     const unsigned int limit = oracle->model == DOS_MODEL_4040 ? 3u : 4u;
     for (unsigned int b = 0u; b < limit; ++b) {
+        if ((prov->fmt_mask & (1u << b)) == 0u) {
+            continue;
+        }
+        if (oracle->model != DOS_MODEL_4040 && b == 3u &&
+            (offset == 0x70u || offset == 0x71u || offset == 0x73u || offset == 0x75u)) {
+            if (offset == 0x73u && value == 0u) {
+                return true;
+            }
+            for (uint8_t i = 0u; i < prov->dos27_snap_count; ++i) {
+                if ((offset == 0x70u && value == prov->dos27_snaps[i][0]) ||
+                    (offset == 0x71u && value == prov->dos27_snaps[i][1]) ||
+                    (offset == 0x75u && value == prov->dos27_snaps[i][2])) {
+                    return true;
+                }
+            }
+            continue;
+        }
         if (value == oracle->image->rom[b * 256u + offset]) {
             return true;
         }
     }
-    if (oracle->model != DOS_MODEL_4040 && oracle->dirty_cntlri_buf0 &&
-        value == oracle->image->rom[0x370u + offset]) {
+    if (oracle->model != DOS_MODEL_4040 && prov->cntlri_buf0 && value == oracle->image->rom[0x370u + offset]) {
         return true;
-    }
-    if (oracle->model != DOS_MODEL_4040 &&
-        (offset == 0x70u || offset == 0x71u || offset == 0x73u || offset == 0x75u)) {
-        const uint8_t maxtrk = oracle->model == DOS_MODEL_8050 ? 78u : 155u;
-        if ((offset == 0x70u && value == oracle->dos27_fmt_ts[0]) ||
-            (offset == 0x71u && value == oracle->dos27_fmt_ts[1]) || (offset == 0x73u && value == 0u) ||
-            (offset == 0x75u && value == maxtrk)) {
-            return true;
-        }
     }
     return false;
 }
@@ -366,6 +420,7 @@ static const rom_oracle_image_t* load_family_image(const char* const directory, 
         .sssgrp = is_4040 ? 0 : image_symbol(image, "SSSGRP"),
         .ssstrk = is_4040 ? 0 : image_symbol(image, "SSSTRK"),
         .ssssec = is_4040 ? 0 : image_symbol(image, "SSSSEC"),
+        .tlgap = is_4040 ? 0 : image_symbol(image, "TLGAP"),
     };
     vet(strlen(directory) < sizeof(image->directory), "oracle directory path overflow");
     strcpy(image->directory, directory);
@@ -511,6 +566,10 @@ static void controller_job(rom_oracle_t* const oracle, const unsigned int job, c
             oracle->dirty_fmt_mask |= 0x0fu;
             oracle->dos27_fmt_ts[0] = *sram_byte(oracle, 0x2070u);
             oracle->dos27_fmt_ts[1] = *sram_byte(oracle, 0x2071u);
+            oracle->dos27_fmt_tlgap = rom_oracle_read(oracle, oracle->image->addrs.tlgap);
+            vet(*sram_byte(oracle, 0x2075u) == oracle->dos27_fmt_tlgap,
+                "MAXGAP ($2075 = $%02x) did not match TLGAP ($10AD = $%02x)", *sram_byte(oracle, 0x2075u),
+                oracle->dos27_fmt_tlgap);
         }
         if (disk->bytes == NULL) {
             if (oracle->model != DOS_MODEL_4040) {
@@ -827,6 +886,7 @@ rom_oracle_result_t rom_oracle_boot(rom_oracle_t* const oracle) {
     oracle->dirty_fmt_mask = 0u;
     oracle->dirty_cntlri_buf0 = false;
     memset(oracle->dos27_fmt_ts, 0, sizeof(oracle->dos27_fmt_ts));
+    oracle->dos27_fmt_tlgap = 0u;
     oracle->ieeedi = 0xff;
     oracle->riot_io[0][3] = 0xff;
     oracle->riot_io[1][1] = 0x1f;

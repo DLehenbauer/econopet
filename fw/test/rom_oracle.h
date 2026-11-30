@@ -150,7 +150,21 @@ typedef struct {
     uint16_t ssstrk;
     /** 8250 `$1000`-page `SSSSEC` super-side sector table (`0` on 4040). */
     uint16_t ssssec;
+    /** DOS 2.7 `$1000`-page `TLGAP` inter-sector gap variable copied to `MAXGAP` (`$2075`, `0` on 4040). */
+    uint16_t tlgap;
 } rom_oracle_addrs_t;
+
+/** Per-image formatter/diagnostic residue provenance preserved across unit resets until remount/unmount. */
+typedef struct {
+    /** Bitmask of formatter pages (`0..2` on 4040, `0..3` on DOS 2.7) written onto this disk image. */
+    uint8_t fmt_mask;
+    /** True when DOS 2.7 `DSKINT:CTEST1` `CNTLRI` (`$C370..$C46F`) residue was written onto this disk image. */
+    bool cntlri_buf0;
+    /** Number of recorded `(trk, sec, tlgap)` DOS 2.7 `bufs[3]` parameter snapshots (`0..8`). */
+    uint8_t dos27_snap_count;
+    /** Recorded `(FMTTRK, FMTTRK+1, TLGAP)` triples active when `bufs[3]` wrote to this disk image. */
+    uint8_t dos27_snaps[8][3];
+} rom_oracle_tail_prov_t;
 
 /** One ACME symbol name and 16-bit value parsed from a generated `.sym` file. */
 typedef struct {
@@ -223,6 +237,8 @@ typedef struct {
     bool dirty_cntlri_buf0;
     /** Last `(trk, sec)` written into `$2070..$2071` (`FMTTRK`) during DOS 2.7 `ORACLE_EXEC`. */
     uint8_t dos27_fmt_ts[2];
+    /** `TLGAP` (`$10AD`) value copied into `MAXGAP` (`$2075`) during DOS 2.7 `ORACLE_EXEC`. */
+    uint8_t dos27_fmt_tlgap;
     /** Nonzero controller error code injected on matching `forced_operation` jobs across retries. */
     uint8_t forced_result;
     /** Masked job opcode (`0x80` `READ`, etc.) targeted by `forced_result`. */
@@ -260,8 +276,12 @@ const uint8_t* rom_oracle_buf_ptr(const rom_oracle_t* oracle, unsigned int buf_i
 /** Return true if `value` equals the ROM formatter residue byte at `(buf_index, offset)`. */
 bool rom_oracle_is_fmt_residue_byte(const rom_oracle_t* oracle, unsigned int buf_index, uint8_t offset, uint8_t value);
 
-/** Return true if `value` matches any uploaded formatter page (`0..2` on 4040, `0..3` on DOS 2.7) at `offset`. */
-bool rom_oracle_matches_any_fmt_byte(const rom_oracle_t* oracle, uint8_t offset, uint8_t value);
+/** Record `oracle`'s active formatter/diagnostic buffer provenance into `*prov` when a sector is written. */
+void rom_oracle_record_tail_prov(const rom_oracle_t* oracle, rom_oracle_tail_prov_t* prov);
+
+/** Return true if `value` matches recorded formatter/diagnostic residue provenance `prov` at `offset`. */
+bool rom_oracle_matches_tail_prov(const rom_oracle_t* oracle, const rom_oracle_tail_prov_t* prov, uint8_t offset,
+                                  uint8_t value);
 
 /** Latch `WPSW[drive] = 1` on a quiescent DOS 2.7 oracle and execute one `IDL1..IDL9` `CLDCHN` pass. */
 void rom_oracle_step_idle_wpsw(rom_oracle_t* oracle, unsigned int drive);
