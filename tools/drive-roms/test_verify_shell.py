@@ -2,9 +2,9 @@
 """Test verify.sh acquisition using a local Git repository and synthetic ROM.
 
 Run the real shell wrapper from outside a temporary repository whose path
-contains spaces. Check pinned cloning, file-URL downloads, cache reuse,
-script-relative paths, output preservation, corrupt-input rejection, partial
-download cleanup, argument handling, and propagation of verification failures.
+contains spaces. Check pinned cloning, installed ROM reuse, script-relative
+paths, output preservation, missing or corrupt input rejection, argument
+handling, and propagation of verification failures.
 Also require missing prerequisites to fail suite setup rather than skip tests.
 
 The Python verifier is replaced by an asserting test double that checks its
@@ -12,8 +12,8 @@ arguments and writes a synthetic artifact. This tests acquisition and delegation
 not actual ROM assembly. Fixtures are removed after each test, with no external
 network access or proprietary ROM inputs.
 
-Suite setup fails and lists missing tools unless Bash, Git, curl, Python 3,
-ACME, da65, ca65, ld65, and mktemp are available. The ROM tools are checked
+Suite setup fails and lists missing tools unless Bash, Git, Python 3,
+ACME, da65, ca65, and ld65 are available. The ROM tools are checked
 by the wrapper but are not invoked here.
 
 Run this suite from the repository root:
@@ -33,7 +33,7 @@ import unittest
 
 
 REQUIRED_TOOLS = (
-    "bash", "git", "curl", "python3", "acme", "da65", "ca65", "ld65", "mktemp",
+    "bash", "git", "python3", "acme", "da65", "ca65", "ld65",
 )
 
 
@@ -49,7 +49,7 @@ class ShellTests(unittest.TestCase):
             raise RuntimeError("Missing required tools: " + ", ".join(missing))
 
     def setUp(self):
-        """Create a local pinned repository, ROM download and asserting runner."""
+        """Create a local pinned repository, installed chip and asserting runner."""
         self.temporary = tempfile.TemporaryDirectory()
         self.addCleanup(self.temporary.cleanup)
         self.root = Path(self.temporary.name)
@@ -58,9 +58,14 @@ class ShellTests(unittest.TestCase):
         self.tools.mkdir(parents=True)
         self.script = self.tools / "verify.sh"
         shutil.copyfile(Path(__file__).with_name("verify.sh"), self.script)
+        shutil.copyfile(Path(__file__).with_name("drive_rom_verify.py"),
+                        self.tools / "drive_rom_verify.py")
         self.workspace = self.repository / ".tmp" / "ai"
         self.output = self.workspace / "drive-roms" / "out"
-        self.download = self.workspace / "drive-roms" / "download" / "fixture.bin"
+        self.assets = self.root / "installed assets"
+        self.chip = self.assets / "drive-roms" / "fixture.bin"
+        self.chip.parent.mkdir(parents=True)
+        self.chip.write_bytes(b"synthetic ROM")
         self.source = self.workspace / "cbmsrc"
         self.origin = self.root / "origin"
         self.origin.mkdir()
@@ -73,15 +78,12 @@ class ShellTests(unittest.TestCase):
         self.git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
                  "-c", "commit.gpgsign=false", "commit", "--quiet", "-m", "fixture")
         self.commit = self.git("rev-parse", "HEAD").stdout.strip()
-        self.payload = self.root / "fixture.bin"
-        self.payload.write_bytes(b"synthetic ROM")
         manifest = {
             "source": {"repository": str(self.origin), "commit": self.commit},
             "drive_roms": [{
                 "part": "fixture",
-                "size": self.payload.stat().st_size,
-                "sha256": hashlib.sha256(self.payload.read_bytes()).hexdigest(),
-                "url": self.payload.as_uri(),
+                "size": self.chip.stat().st_size,
+                "sha256": hashlib.sha256(self.chip.read_bytes()).hexdigest(),
             }],
         }
         (self.tools / "drive-emulation-roms.json").write_text(
@@ -92,6 +94,7 @@ class ShellTests(unittest.TestCase):
 """Assert shell delegation and retain a synthetic compiled artifact."""
 import hashlib
 import json
+import os
 from pathlib import Path
 import sys
 
@@ -99,7 +102,7 @@ root = Path(__file__).resolve().parents[2]
 workspace = root / ".tmp" / "ai"
 expected = [
     "--source-root", str(workspace / "cbmsrc"),
-    "--rom-dir", str(workspace / "drive-roms" / "download"),
+    "--rom-dir", os.environ["EXPECTED_ROM_DIR"],
     "--manifest", str(Path(__file__).with_name("drive-emulation-roms.json")),
     "--output-dir", str(workspace / "drive-roms" / "out"),
 ]
@@ -108,7 +111,7 @@ manifest = json.loads(Path(expected[5]).read_text(encoding="ascii"))
 rom = (Path(expected[3]) / "fixture.bin").read_bytes()
 assert hashlib.sha256(rom).hexdigest() == manifest["drive_roms"][0]["sha256"], "Wrong ROM"
 output = Path(expected[7])
-output.mkdir()
+output.mkdir(parents=True)
 (output / "source.prg").write_bytes(b"synthetic assembled image")
 if (root / "fail-verification").exists():
     raise SystemExit(1)
@@ -122,18 +125,26 @@ if (root / "fail-verification").exists():
             check=True, capture_output=True, text=True,
         )
 
-    def run_script(self, *arguments):
+    def run_script(self, *arguments, use_assets=False):
         """Invoke from outside the repository to exercise script-relative paths."""
+        env = {**os.environ, "EXPECTED_ROM_DIR": str(self.chip.parent)}
+        if use_assets:
+            env.pop("ECONOPET_DRIVE_ROMS_DIR", None)
+            env["ECONOPET_ASSETS_DIR"] = str(self.assets)
+        else:
+            env["ECONOPET_DRIVE_ROMS_DIR"] = str(self.chip.parent)
+            env["ECONOPET_ASSETS_DIR"] = str(self.root / "unused assets")
         return subprocess.run(
             ["bash", str(self.script), *arguments], cwd=self.root,
+            env=env,
             capture_output=True, text=True, check=False,
         )
 
-    def test_acquisition_output_and_cache_reuse(self):
-        """Pin the clone, verify downloaded bytes and retain compiled output."""
+    def test_acquisition_output_and_installed_rom_reuse(self):
+        """Pin the clone and use the installed ROM without creating a cache."""
         result = self.run_script()
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertEqual(self.download.read_bytes(), self.payload.read_bytes())
+        self.assertEqual(self.chip.read_bytes(), b"synthetic ROM")
         self.assertEqual(
             subprocess.check_output(["git", "-C", str(self.source), "rev-parse", "HEAD"],
                                     text=True).strip(),
@@ -141,13 +152,18 @@ if (root / "fail-verification").exists():
         )
         self.assertEqual((self.output / "source.prg").read_bytes(), b"synthetic assembled image")
         self.assertFalse((self.output.parent / "src").exists())
-        self.assertFalse(list(self.download.parent.glob("*.part.*")))
+        self.assertEqual(list(self.output.parent.iterdir()), [self.output])
 
-        # A second run needs no upstream repository or ROM download.
+        # A second run needs no upstream source repository.
         self.output.rename(self.root / "prior-output")
         self.origin.rename(self.root / "unavailable-origin")
-        self.payload.unlink()
         result = self.run_script()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertTrue((self.output / "source.prg").is_file())
+
+    def test_asset_root_supplies_roms_without_explicit_override(self):
+        """Find installed chips at a custom asset root, even if it contains spaces."""
+        result = self.run_script(use_assets=True)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertTrue((self.output / "source.prg").is_file())
 
@@ -161,19 +177,18 @@ if (root / "fail-verification").exists():
         self.assertIn("Output already exists", result.stderr)
         self.assertEqual(marker.read_bytes(), b"prior compiled ROM")
         self.assertFalse(self.source.exists())
-        self.assertFalse(self.download.exists())
+        self.assertEqual(self.chip.read_bytes(), b"synthetic ROM")
 
-    def test_wrong_download_is_rejected_and_partial_removed(self):
-        """Never publish a hash-mismatched download or invoke reconstruction."""
-        self.payload.write_bytes(b"corrupt")
+    def test_missing_installed_rom_is_rejected(self):
+        """Report how to supply missing chips without acquiring any inputs."""
+        self.chip.unlink()
         result = self.run_script()
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn("ROM identity mismatch", result.stderr)
-        self.assertFalse(self.download.exists())
-        self.assertFalse(list(self.download.parent.glob("*.part.*")))
-        self.assertFalse(self.output.exists())
+        self.assertIn(f"Cannot read ROM fixture {self.chip}", result.stderr)
+        self.assertIn("ECONOPET_DRIVE_ROMS_DIR", result.stderr)
+        self.assertFalse(self.workspace.exists())
 
-    def test_dirty_source_and_corrupt_cache_are_preserved(self):
+    def test_dirty_source_and_corrupt_rom_are_preserved(self):
         """Reject changed inputs rather than resetting or replacing them."""
         result = self.run_script()
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
@@ -186,11 +201,11 @@ if (root / "fail-verification").exists():
         self.assertIn("must be clean", result.stderr)
         self.assertEqual(dirty.read_bytes(), b"local edits")
         dirty.write_bytes(original)
-        self.download.write_bytes(b"bad cache")
+        self.chip.write_bytes(b"corrupted ROM")
         result = self.run_script()
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("ROM identity mismatch", result.stderr)
-        self.assertEqual(self.download.read_bytes(), b"bad cache")
+        self.assertEqual(self.chip.read_bytes(), b"corrupted ROM")
         self.assertFalse(self.output.exists())
 
     def test_verification_failure_propagates_with_evidence(self):

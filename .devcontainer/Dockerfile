@@ -291,10 +291,11 @@ ENV PATH="/root/.local/bin:${PATH}"
 
 # Download required ROMs and disks (with MD5 verification)
 # Note: Build context is the .devcontainer folder, so copy relative to it.
-ENV ECONOPET_MEDIA_DIR="/opt/econopet/media"
+ENV ECONOPET_ASSETS_DIR="/opt/econopet"
+ENV ECONOPET_MEDIA_DIR="${ECONOPET_ASSETS_DIR}/media"
 COPY download.sh /tmp/download.sh
 COPY merge-disks.py /tmp/merge-disks.py
 COPY patch-os9-keyboard.py /tmp/patch-os9-keyboard.py
 RUN chmod +x /tmp/download.sh && \
-    /tmp/download.sh /opt/econopet && \
+    /tmp/download.sh "${ECONOPET_ASSETS_DIR}" && \
     rm -f /tmp/download.sh /tmp/merge-disks.py /tmp/patch-os9-keyboard.py

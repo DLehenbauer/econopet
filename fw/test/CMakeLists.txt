@@ -71,8 +71,57 @@ add_executable(${PROJECT_NAME}
     ${SRC_DIR}/ieee/diskimage.c
     ${SRC_DIR}/ieee/diskimage_file.c
     ${SRC_DIR}/ieee/dos_media.c
-    ${SRC_DIR}/ieee/dos_rel.c
-    ${SRC_DIR}/ieee/dos.c
+    ${SRC_DIR}/ieee/dos_addfil.c
+    ${SRC_DIR}/ieee/dos_addrel.c
+    ${SRC_DIR}/ieee/dos_begin.c
+    ${SRC_DIR}/ieee/dos_block.c
+    ${SRC_DIR}/ieee/dos_close.c
+    ${SRC_DIR}/ieee/dos_controller.c
+    ${SRC_DIR}/ieee/dos_copyall.c
+    ${SRC_DIR}/ieee/dos_copysetup.c
+    ${SRC_DIR}/ieee/dos_dskint.c
+    ${SRC_DIR}/ieee/dos_duplct.c
+    ${SRC_DIR}/ieee/dos_erproc.c
+    ${SRC_DIR}/ieee/dos_fndrel.c
+    ${SRC_DIR}/ieee/dos_frets.c
+    ${SRC_DIR}/ieee/dos_getact.c
+    ${SRC_DIR}/ieee/dos_host.c
+    ${SRC_DIR}/ieee/dos_idle.c
+    ${SRC_DIR}/ieee/dos_ieee.c
+    ${SRC_DIR}/ieee/dos_jobs.c
+    ${SRC_DIR}/ieee/dos_lookup.c
+    ${SRC_DIR}/ieee/dos_lstdir.c
+    ${SRC_DIR}/ieee/dos_map.c
+    ${SRC_DIR}/ieee/dos_new.c
+    ${SRC_DIR}/ieee/dos_newss.c
+    ${SRC_DIR}/ieee/dos_nulbuf.c
+    ${SRC_DIR}/ieee/dos_opchnl.c
+    ${SRC_DIR}/ieee/dos_open.c
+    ${SRC_DIR}/ieee/dos_parsex.c
+    ${SRC_DIR}/ieee/dos_ramvar.c
+    ${SRC_DIR}/ieee/dos_record.c
+    ${SRC_DIR}/ieee/dos_rel1.c
+    ${SRC_DIR}/ieee/dos_rel2.c
+    ${SRC_DIR}/ieee/dos_rel3.c
+    ${SRC_DIR}/ieee/dos_rel4.c
+    ${SRC_DIR}/ieee/dos_rename.c
+    ${SRC_DIR}/ieee/dos_romtbl.c
+    ${SRC_DIR}/ieee/dos_schedule.c
+    ${SRC_DIR}/ieee/dos_scrtch.c
+    ${SRC_DIR}/ieee/dos_setdrv.c
+    ${SRC_DIR}/ieee/dos_ssend.c
+    ${SRC_DIR}/ieee/dos_sstest.c
+    ${SRC_DIR}/ieee/dos_ssutil.c
+    ${SRC_DIR}/ieee/dos_system.c
+    ${SRC_DIR}/ieee/dos_trnsfr.c
+    ${SRC_DIR}/ieee/dos_tst2.c
+    ${SRC_DIR}/ieee/dos_tst3.c
+    ${SRC_DIR}/ieee/dos_tst4.c
+    ${SRC_DIR}/ieee/dos_tstflg.c
+    ${SRC_DIR}/ieee/dos_tstfnd.c
+    ${SRC_DIR}/ieee/dos_tsutil.c
+    ${SRC_DIR}/ieee/dos_vector.c
+    ${SRC_DIR}/ieee/dos_verdir.c
     ${SRC_DIR}/ieee/ieee_drive.c
     ${SRC_DIR}/usb/keyscan.c
     ${SRC_DIR}/usb/keyboard.c
@@ -91,6 +140,7 @@ add_executable(${PROJECT_NAME}
     ${TEST_DIR}/dos_media_test.c
     ${TEST_DIR}/dos_rel_test.c
     ${TEST_DIR}/dos_test.c
+    ${TEST_DIR}/dos_core_test.c
     ${TEST_DIR}/global_test.c
     ${TEST_DIR}/fpga_image_test.c
     ${TEST_DIR}/ieee_drive_test.c
@@ -295,3 +345,85 @@ target_link_options(diag-drive-test PRIVATE
     -Wl,--wrap=remove -Wl,--wrap=fopen)
 target_link_libraries(diag-drive-test PRIVATE ${CHECK_LIBRARIES} subunit m)
 add_test(NAME diag_drive_tests COMMAND diag-drive-test)
+
+# Isolate the 6502 reference oracle model in a separate optimized library
+# (-O2 -g) while preserving all m6502.h/oracle assertions (no NDEBUG) and keeping
+# linked test and firmware sources in Debug.
+if(NOT DEFINED ECONOPET_DRIVE_ROMS_DIR OR "${ECONOPET_DRIVE_ROMS_DIR}" STREQUAL "")
+    set(ECONOPET_DRIVE_ROMS_DIR "/opt/econopet/drive-roms")
+endif()
+add_library(rom_oracle_model STATIC rom_oracle.c)
+target_include_directories(rom_oracle_model PRIVATE
+    "${TEST_DIR}" "${TEST_SUPPORT_DIR}" "${SRC_DIR}"
+    "${FW_DIR}/../test/external/chips")
+target_compile_options(rom_oracle_model PRIVATE -O2 -g -fno-omit-frame-pointer)
+target_compile_definitions(rom_oracle_model PRIVATE
+    ECONOPET_DRIVE_ROMS_DEFAULT_DIR="${ECONOPET_DRIVE_ROMS_DIR}")
+
+# Build 6502 ROM oracle and differential fuzz tests as part of fw-test (no skipping).
+add_executable(dos-oracle-test
+    dos_oracle_main.c
+    rom_oracle_test.c
+    dos_fuzz_test.c
+    "${SRC_DIR}/ieee/diskimage.c"
+    "${SRC_DIR}/ieee/dos_media.c"
+    "${SRC_DIR}/ieee/dos_addfil.c"
+    "${SRC_DIR}/ieee/dos_addrel.c"
+    "${SRC_DIR}/ieee/dos_begin.c"
+    "${SRC_DIR}/ieee/dos_block.c"
+    "${SRC_DIR}/ieee/dos_close.c"
+    "${SRC_DIR}/ieee/dos_controller.c"
+    "${SRC_DIR}/ieee/dos_copyall.c"
+    "${SRC_DIR}/ieee/dos_copysetup.c"
+    "${SRC_DIR}/ieee/dos_dskint.c"
+    "${SRC_DIR}/ieee/dos_duplct.c"
+    "${SRC_DIR}/ieee/dos_erproc.c"
+    "${SRC_DIR}/ieee/dos_fndrel.c"
+    "${SRC_DIR}/ieee/dos_frets.c"
+    "${SRC_DIR}/ieee/dos_getact.c"
+    "${SRC_DIR}/ieee/dos_host.c"
+    "${SRC_DIR}/ieee/dos_idle.c"
+    "${SRC_DIR}/ieee/dos_ieee.c"
+    "${SRC_DIR}/ieee/dos_jobs.c"
+    "${SRC_DIR}/ieee/dos_lookup.c"
+    "${SRC_DIR}/ieee/dos_lstdir.c"
+    "${SRC_DIR}/ieee/dos_map.c"
+    "${SRC_DIR}/ieee/dos_new.c"
+    "${SRC_DIR}/ieee/dos_newss.c"
+    "${SRC_DIR}/ieee/dos_nulbuf.c"
+    "${SRC_DIR}/ieee/dos_opchnl.c"
+    "${SRC_DIR}/ieee/dos_open.c"
+    "${SRC_DIR}/ieee/dos_parsex.c"
+    "${SRC_DIR}/ieee/dos_ramvar.c"
+    "${SRC_DIR}/ieee/dos_record.c"
+    "${SRC_DIR}/ieee/dos_rel1.c"
+    "${SRC_DIR}/ieee/dos_rel2.c"
+    "${SRC_DIR}/ieee/dos_rel3.c"
+    "${SRC_DIR}/ieee/dos_rel4.c"
+    "${SRC_DIR}/ieee/dos_rename.c"
+    "${SRC_DIR}/ieee/dos_romtbl.c"
+    "${SRC_DIR}/ieee/dos_schedule.c"
+    "${SRC_DIR}/ieee/dos_scrtch.c"
+    "${SRC_DIR}/ieee/dos_setdrv.c"
+    "${SRC_DIR}/ieee/dos_ssend.c"
+    "${SRC_DIR}/ieee/dos_sstest.c"
+    "${SRC_DIR}/ieee/dos_ssutil.c"
+    "${SRC_DIR}/ieee/dos_system.c"
+    "${SRC_DIR}/ieee/dos_trnsfr.c"
+    "${SRC_DIR}/ieee/dos_tst2.c"
+    "${SRC_DIR}/ieee/dos_tst3.c"
+    "${SRC_DIR}/ieee/dos_tst4.c"
+    "${SRC_DIR}/ieee/dos_tstflg.c"
+    "${SRC_DIR}/ieee/dos_tstfnd.c"
+    "${SRC_DIR}/ieee/dos_tsutil.c"
+    "${SRC_DIR}/ieee/dos_vector.c"
+    "${SRC_DIR}/ieee/dos_verdir.c"
+    "${TEST_SUPPORT_DIR}/test_support.c"
+    "${TEST_SUPPORT_DIR}/test_fatal.c")
+target_include_directories(dos-oracle-test PRIVATE
+    "${TEST_DIR}" "${TEST_SUPPORT_DIR}" "${SRC_DIR}"
+    "${EXTERNAL_DIR}/pico-vfs/include"
+    "${FW_DIR}/../test/external/chips")
+target_compile_options(dos-oracle-test PRIVATE -fno-omit-frame-pointer)
+target_link_libraries(dos-oracle-test PRIVATE rom_oracle_model ${CHECK_LIBRARIES} subunit m)
+add_test(NAME dos_oracle_tests COMMAND dos-oracle-test)

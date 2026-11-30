@@ -195,6 +195,15 @@ def compare(built, origin, rom, start, emitted, checksums):
     }
 
 
+def read_rom_chip(directory, item):
+    """Read one manifest-listed chip and verify the bytes before returning them."""
+    path = directory / (item["part"] + ".bin")
+    data = path.read_bytes()
+    if len(data) != item["size"] or hashlib.sha256(data).hexdigest() != item["sha256"]:
+        raise ValueError(f"ROM identity mismatch: {path}")
+    return data
+
+
 def load_rom(manifest, directory, family):
     """Validate approved main-ROM files before concatenating them in address order."""
     profile = next(
@@ -207,12 +216,9 @@ def load_rom(manifest, directory, family):
         item = parts[part]
         if not item["role"].startswith("main DOS"):
             continue
-        data = (directory / (part + ".bin")).read_bytes()
-        digest = hashlib.sha256(data).hexdigest()
-        if len(data) != item["size"] or digest != item["sha256"]:
-            raise ValueError(f"ROM identity mismatch: {part}")
+        data = read_rom_chip(directory, item)
         result.extend(data)
-        identities.append({"part": part, "sha256": digest, "size": len(data)})
+        identities.append({"part": part, "sha256": item["sha256"], "size": len(data)})
     if family["start"] + len(result) != ADDRESS_SPACE_SIZE:
         raise ValueError("main-ROM manifest has an unexpected size or composition")
     return bytes(result), identities

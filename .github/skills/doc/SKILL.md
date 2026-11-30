@@ -1,77 +1,110 @@
 ---
 name: doc
-description: 'Document source code or refine existing comments and documentation. Use /doc to add IntelliSense documentation, explain intent and reasoning, or improve accuracy and clarity without fixing code.'
+description: 'Review and improve source documentation. Use /doc to refine comments, review documentation added in the git diff, add missing IntelliSense documentation, and clarify contracts and implementation rationale without fixing code.'
 user-invocable: true
 ---
 
-# Document source code
+# Review and improve source documentation
 
-Document the indicated source or refine an indicated comment or documentation
-passage for a senior engineer familiar with the language but not the code.
-Explain intent, relevant contracts, and why non-obvious operations are correct.
-Prefer clarity over brevity, but avoid unnecessary verbosity.
+Review and improve source comments for a developer familiar with the language
+but not this codebase. Refine existing and newly added documentation, fill
+meaningful gaps, and prefer clarity over brevity without unnecessary verbosity.
+Keep all documentation in source comments. Do not create separate Markdown
+files.
 
 ## Identify the scope
 
-- Follow instructions supplied with `/doc` when they identify a region, file,
-  or files.
-- Otherwise, use the current IDE selection if one is available. If there is no
-  selection, use the entire active file.
-- If neither a target nor an active file is available, ask the user to identify
-  the target. Read surrounding code as needed for context, but restrict edits to
-  the target. A documentation comment may sit immediately outside a selected
-  declaration when required by the language or IntelliSense.
-- Treat attached editor snapshots as read-only evidence. Find the corresponding
-  writable file and verify that it matches before editing. If it is missing or
-  materially different, provide suggested documentation instead.
+- Use the target specified with `/doc`, otherwise the IDE selection, otherwise
+  the entire active file. If none is available, ask the user.
+- Read surrounding code for context, but edit only the target (plus a
+  doc-comment immediately outside a selected declaration when required by the
+  language or IntelliSense).
+- Treat attached editor snapshots as read-only. Locate the matching writable
+  file and verify it matches before editing, or provide suggested text if it is
+  missing or materially different.
 
-## Understand and document
+## Understand, review, and improve
 
-- Read applicable repository and file-specific instructions. Trace relevant
+- **Verify claims with bounded tracing:** Read applicable repository, file, and
+  domain instructions (including ROM, hardware, or timing evidence rules). Trace
   definitions, callers, signal drivers, consumers, invariants, ownership, and
-  error handling before describing them. Do not infer correctness from names or
-  existing comments. Distinguish current behavior from intent, requirements, and
-  hardware guarantees. Follow applicable domain guidance for claims requiring
-  ROM, hardware, or timing evidence.
-- Give every type, member, global field, and function in scope documentation
-  using the language's IntelliSense-compatible doc-comment convention. This
-  includes classes, structs, enums, fields, methods, and enum values. Place
-  documentation where the language tooling associates it with the declaration.
-  Use the language's recognized documentation form, such as a Python docstring,
-  when it has no doc-comment syntax.
-- Explain purpose, contracts, and non-obvious rationale where useful. Document
-  parameters, return values, side effects, ownership, constraints, and failure
-  behavior when relevant. Avoid filler, tautologies, and unsupported claims.
-- When refining existing documentation, correct factual errors, misleading
-  omissions, ambiguous scope, and inconsistent terminology. Preserve useful
-  rationale, conditions, units, exceptions, and limitations. Use precise domain
-  terminology, active and direct language, and US English spelling, grammar,
-  punctuation, and capitalization.
-- In function and method bodies, precede each step of a multi-step procedure
-  with an unnumbered comment describing what it does and any non-obvious
-  rationale. Also explain other non-obvious logic. Separate a body comment from
-  preceding code with one blank line. Do not insert a blank line between the
-  opening brace and the first comment. Treat consecutive comment lines as one
-  block.
-- After writing each comment, ask whether there is a clearer way to describe
-  it, then refine it. Use multiple sentences when they improve clarity.
-- Follow local comment syntax, indentation, wrapping, and documentation format.
-  Use plain ASCII prose and preserve identifiers, API names, established
-  abbreviations, documentation tags, and intentional quotations.
+  error handling only far enough to support a specific claim, then stop. Never
+  infer correctness from names or existing comments, and distinguish current
+  behavior from intent, requirements, and hardware guarantees.
+- **Review diffs and existing comments:** Inspect staged and unstaged git diffs
+  in scope against the surrounding implementation, not in isolation, and
+  consider clearer ways to explain each concept. Correct factual errors,
+  misleading omissions, ambiguous scope, unexplained codebase jargon, and
+  inconsistent terminology. Preserve valid comments and exact conditions, units,
+  exceptions, and limitations (never trade precision for smoother prose).
+- **Document interfaces at declarations:** Give every type, member, global
+  field, and function in scope concise IntelliSense-compatible documentation
+  (classes, structs, enums, fields, methods, enum values, or language
+  equivalents such as Python docstrings) where tooling associates it with the
+  declaration. Cover purpose, parameters, return values, side effects,
+  ownership, constraints, and failure behavior when relevant. Keep
+  implementation details out of declaration doc-comments and move misplaced ones
+  beside the relevant code.
+- **Document implementation beside the code:** Group multi-step function or
+  method bodies into conceptual phases rather than individual statements, and
+  precede each phase with an unnumbered comment stating its intent and
+  non-obvious rationale. Explain other non-obvious logic beside the lines that
+  implement it. Put one blank line before a body comment except immediately
+  after an opening brace, and keep consecutive comment lines as one block.
+- **Enforce usefulness and style:** Every comment must explain a purpose,
+  contract, constraint, ownership rule, failure condition, or non-obvious
+  reason. Remove code-by-code narration and do not add filler just to satisfy
+  coverage rules. Follow local comment syntax, indentation, wrapping, and
+  documentation format. Use plain ASCII and active, direct US English (using
+  multiple sentences when clearer), preserving identifiers, API names,
+  established abbreviations, tags, and intentional quotations.
+
+### Interface versus implementation example
+
+The doc-comment states caller-facing contracts, while body comments explain
+internal sequencing verified against the implementation:
+
+```c
+/**
+ * Change the device mode, preserving whether processing is enabled.
+ * The caller must serialize access and supply a supported mode.
+ */
+void device_set_mode(device_t *device, device_mode_t mode) {
+    // Pause processing so no work observes a partially configured device.
+    bool was_enabled = device_is_enabled(device);
+    device_disable(device);
+
+    // Apply the mode before restoring the caller's previous processing state.
+    device_write_mode(device, mode);
+    if (was_enabled) {
+        device_enable(device);
+    }
+}
+```
 
 ## Apply and report
 
-- Change only documentation, comments, and whitespace needed to format them.
-  Do not fix or otherwise edit non-comment code. A language-recognized
-  docstring may change documentation metadata, but must not change executable
-  behavior. Preserve licenses, directives, annotations, and machine-significant
-  comments.
-- Report errors found in the code separately, with evidence and locations. Do
-  not fix them or claim unverified intent or guarantees. If a fact cannot be
-  established, state the uncertainty rather than inventing an explanation.
-- Verify that the diff stays within scope and preserves executable behavior.
-  Run existing documentation checks when applicable. Do not build or run code
-  tests solely for ordinary documentation edits.
-- Summarize substantive corrections. If no edit is needed, say so. If the
-  target cannot be edited, show the suggested replacement and say that no file
-  changed.
+- Edit only documentation, comments, and formatting whitespace without changing
+  executable behavior (a language docstring may update documentation metadata).
+  Preserve licenses, directives, annotations, and machine-significant comments.
+- Omit unsupported rationale from comments. Report code defects or unresolved
+  uncertainties separately with locations and evidence instead of fixing code
+  or speculating.
+- Run existing documentation checks when applicable, without building or running
+  code tests solely for ordinary documentation edits. Complete the checklist
+  below and stop once it passes rather than repeatedly polishing prose.
+- Summarize substantive changes, state if no edit was needed, or show suggested
+  text and note that no file changed when the target could not be edited.
+
+### Final checklist
+
+- [ ] Claims are supported by code or required domain evidence, and precise
+  conditions, units, exceptions, and limitations are preserved.
+- [ ] Interface contracts are at declarations, and implementation explanations
+  are beside the relevant code.
+- [ ] Existing and newly added documentation is clear to a developer familiar
+  with the language but not this code.
+- [ ] Comments add useful information without filler, code narration, or
+  unnecessary repetition.
+- [ ] Changes stay within scope and affect only documentation and its formatting,
+  preserving executable behavior and machine-significant comments.

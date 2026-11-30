@@ -70,8 +70,57 @@ add_executable(${FW_EXECUTABLE_NAME}
     ${FW_SRC_DIR}/ieee/diskimage.c
     ${FW_SRC_DIR}/ieee/diskimage_file.c
     ${FW_SRC_DIR}/ieee/dos_media.c
-    ieee/dos_rel.c
-    ieee/dos.c
+    ${FW_SRC_DIR}/ieee/dos_addfil.c
+    ${FW_SRC_DIR}/ieee/dos_addrel.c
+    ${FW_SRC_DIR}/ieee/dos_begin.c
+    ${FW_SRC_DIR}/ieee/dos_block.c
+    ${FW_SRC_DIR}/ieee/dos_close.c
+    ${FW_SRC_DIR}/ieee/dos_controller.c
+    ${FW_SRC_DIR}/ieee/dos_copyall.c
+    ${FW_SRC_DIR}/ieee/dos_copysetup.c
+    ${FW_SRC_DIR}/ieee/dos_dskint.c
+    ${FW_SRC_DIR}/ieee/dos_duplct.c
+    ${FW_SRC_DIR}/ieee/dos_erproc.c
+    ${FW_SRC_DIR}/ieee/dos_fndrel.c
+    ${FW_SRC_DIR}/ieee/dos_frets.c
+    ${FW_SRC_DIR}/ieee/dos_getact.c
+    ${FW_SRC_DIR}/ieee/dos_host.c
+    ${FW_SRC_DIR}/ieee/dos_idle.c
+    ${FW_SRC_DIR}/ieee/dos_ieee.c
+    ${FW_SRC_DIR}/ieee/dos_jobs.c
+    ${FW_SRC_DIR}/ieee/dos_lookup.c
+    ${FW_SRC_DIR}/ieee/dos_lstdir.c
+    ${FW_SRC_DIR}/ieee/dos_map.c
+    ${FW_SRC_DIR}/ieee/dos_new.c
+    ${FW_SRC_DIR}/ieee/dos_newss.c
+    ${FW_SRC_DIR}/ieee/dos_nulbuf.c
+    ${FW_SRC_DIR}/ieee/dos_opchnl.c
+    ${FW_SRC_DIR}/ieee/dos_open.c
+    ${FW_SRC_DIR}/ieee/dos_parsex.c
+    ${FW_SRC_DIR}/ieee/dos_ramvar.c
+    ${FW_SRC_DIR}/ieee/dos_record.c
+    ${FW_SRC_DIR}/ieee/dos_rel1.c
+    ${FW_SRC_DIR}/ieee/dos_rel2.c
+    ${FW_SRC_DIR}/ieee/dos_rel3.c
+    ${FW_SRC_DIR}/ieee/dos_rel4.c
+    ${FW_SRC_DIR}/ieee/dos_rename.c
+    ${FW_SRC_DIR}/ieee/dos_romtbl.c
+    ${FW_SRC_DIR}/ieee/dos_schedule.c
+    ${FW_SRC_DIR}/ieee/dos_scrtch.c
+    ${FW_SRC_DIR}/ieee/dos_setdrv.c
+    ${FW_SRC_DIR}/ieee/dos_ssend.c
+    ${FW_SRC_DIR}/ieee/dos_sstest.c
+    ${FW_SRC_DIR}/ieee/dos_ssutil.c
+    ${FW_SRC_DIR}/ieee/dos_system.c
+    ${FW_SRC_DIR}/ieee/dos_trnsfr.c
+    ${FW_SRC_DIR}/ieee/dos_tst2.c
+    ${FW_SRC_DIR}/ieee/dos_tst3.c
+    ${FW_SRC_DIR}/ieee/dos_tst4.c
+    ${FW_SRC_DIR}/ieee/dos_tstflg.c
+    ${FW_SRC_DIR}/ieee/dos_tstfnd.c
+    ${FW_SRC_DIR}/ieee/dos_tsutil.c
+    ${FW_SRC_DIR}/ieee/dos_vector.c
+    ${FW_SRC_DIR}/ieee/dos_verdir.c
     ${FW_SRC_DIR}/ieee/ieee_drive.c
     ${FW_SRC_DIR}/tape_dir.c
     ${FW_SRC_DIR}/input/term_inject.c

@@ -1,15 +1,15 @@
 // SPDX-License-Identifier: CC0-1.0
 // https://github.com/dlehenbauer/econopet
 
-#include "pch.h"
 #include "ieee_drive_test.h"
+#include "pch.h"
 
 #include <signal.h>
 #include <stdlib.h>
 #include <string.h>
 
-#include "diag/log/log.h"
 #include "d64_fixture.h"
+#include "diag/log/log.h"
 #include "diskimage_test.h"
 #include "driver.h"
 #include "fatal.h"
@@ -36,8 +36,9 @@ static void setup(void) {
 
 // Settles pending work before retiring the borrowed mock file storage.
 static void teardown(void) {
-    for (unsigned int pass = 0; pass < TEST_SERVICE_PASSES; ++pass)
+    for (unsigned int pass = 0; pass < TEST_SERVICE_PASSES; ++pass) {
         ieee_drive_task();
+    }
     ck_assert(ieee_drive_unmount_all());
     test_clear_files();
 }
@@ -52,6 +53,22 @@ static void mount_image(const unsigned int slot, const unsigned int format, cons
         ck_assert_ptr_nonnull(expanded);
         image = expanded;
         memset(image + DISKIMAGE_D80_SIZE, 0, DISKIMAGE_D80_SIZE);
+        const size_t bam1 = ((38u - 1u) * 29u + 3u) * DISKIMAGE_SECTOR_SIZE;
+        image[bam1 + 0] = 38;
+        image[bam1 + 1] = 6;
+        image[bam1 + 5] = 101;
+        const size_t bam2 = ((38u - 1u) * 29u + 6u) * DISKIMAGE_SECTOR_SIZE;
+        image[bam2 + 0] = 38;
+        image[bam2 + 1] = 9;
+        image[bam2 + 2] = 'C';
+        image[bam2 + 4] = 101;
+        image[bam2 + 5] = 151;
+        const size_t bam3 = ((38u - 1u) * 29u + 9u) * DISKIMAGE_SECTOR_SIZE;
+        image[bam3 + 0] = 39;
+        image[bam3 + 1] = 1;
+        image[bam3 + 2] = 'C';
+        image[bam3 + 4] = 151;
+        image[bam3 + 5] = 155;
     }
     char path[SD_PATH_MAX];
     sd_make_path(path, SD_DIR_DISK, name);
@@ -69,8 +86,9 @@ static void commands(const uint8_t first, const uint8_t second) {
 
 // Advances bounded cooperative jobs as well as ordered mock RX work.
 static void service(void) {
-    for (unsigned int pass = 0; pass < TEST_SERVICE_PASSES; ++pass)
+    for (unsigned int pass = 0; pass < TEST_SERVICE_PASSES; ++pass) {
         ieee_drive_task();
+    }
     ck_assert_uint_eq(spi_read_at(ECONOPET_WB_IEEE_STATUS_ADDR) & ECONOPET_IEEE_ST_RX_AVAIL_MASK, 0);
 }
 
@@ -95,9 +113,11 @@ static void expect_status_log(const log_level_t expected_level, const char* expe
     log_iter_init(&iterator, LOG_LEVEL_DEBUG);
     log_level_t level;
     const log_entry_t* entry;
-    while ((entry = log_iter_next(&iterator, &level)) != NULL)
-        if (level == expected_level && strstr(entry->message, expected) != NULL)
+    while ((entry = log_iter_next(&iterator, &level)) != NULL) {
+        if (level == expected_level && strstr(entry->message, expected) != NULL) {
             return;
+        }
+    }
     ck_abort_msg("missing IEEE diagnostic: %s", expected);
 }
 
@@ -175,8 +195,9 @@ END_TEST
 // Schedules an ordinary OPEN through the facade, never a direct DOS call.
 static void open_channel(const unsigned int device, const unsigned int channel, const char* name) {
     commands(IEEE_CMD_LISTEN(device), IEEE_CMD_OPEN(channel));
-    for (size_t index = 0; index < strlen(name); ++index)
+    for (size_t index = 0; index < strlen(name); ++index) {
         mock_ieee_enqueue_rx_eoi(false, (uint8_t)name[index], name[index + 1] == '\0');
+    }
     mock_ieee_enqueue_rx(true, IEEE_CMD_UNLISTEN);
     mock_ieee_enqueue_atn_end();
     service();
@@ -188,8 +209,9 @@ static void open_file(const unsigned int device, const char* name) { open_channe
 // Persist ordinary bytes through decoded LISTEN/RX, never direct DOS access.
 static void write_payload(const unsigned int device, const unsigned int count) {
     commands(IEEE_CMD_LISTEN(device), IEEE_CMD_SECONDARY(2));
-    for (unsigned int index = 0; index < count; ++index)
+    for (unsigned int index = 0; index < count; ++index) {
         mock_ieee_enqueue_rx_eoi(false, (uint8_t)index, index + 1u == count);
+    }
     mock_ieee_enqueue_rx(true, IEEE_CMD_UNLISTEN);
     mock_ieee_enqueue_atn_end();
     service();
@@ -241,12 +263,23 @@ START_TEST(test_failed_write_survives_lifecycle_and_remounts_persisted_bytes) {
     open_channel(8, 2, "0:FILE,S,R");
     commands(IEEE_CMD_TALK(8), IEEE_CMD_SECONDARY(2));
     service();
-    ck_assert_uint_eq(mock_ieee_data_count(), 22);
-    for (unsigned int index = 0; index < 22; ++index) {
-        ck_assert_uint_eq(mock_ieee_data_byte(index), index);
-        ck_assert_int_eq(mock_ieee_data_eoi(index), index == 21);
+    // Native CLSWRT's first failed WRTBUF/STRTIT resets BUFTAB to 0 before WATJOB unwinds,
+    // so a subsequent CLOSE 2 writes lstchr = 255 (254 bytes: 0..21 followed by zeroed tail).
+    size_t seen = 0;
+    while (seen < 254u) {
+        const size_t count = mock_ieee_data_count();
+        ck_assert_uint_gt(count, 0);
+        ck_assert_uint_le(seen + count, 254u);
+        for (size_t index = 0; index < count; ++index) {
+            const size_t pos = seen + index;
+            ck_assert_uint_eq(mock_ieee_data_byte(index), pos < 22u ? (uint8_t)pos : 0u);
+            ck_assert_int_eq(mock_ieee_data_eoi(index), pos == 253u);
+        }
+        seen += count;
+        mock_ieee_clear_data();
+        service();
     }
-    mock_ieee_clear_data();
+    ck_assert_uint_eq(mock_ieee_data_count(), 0);
     commands(IEEE_CMD_UNTALK, IEEE_CMD_UNLISTEN);
     service();
 }
@@ -406,8 +439,9 @@ START_TEST(test_mount_pair_policy) {
     ck_assert_str_eq(ieee_drive_filename(2), "");
     ck_assert_uint_eq(test_open_file_count(), open_files - 1 - (existing != replacement));
     expect_status_log(LOG_LEVEL_WARN, "implicit eject: move candidate.img 1-0 ->");
-    if (existing != replacement)
+    if (existing != replacement) {
         expect_status_log(LOG_LEVEL_WARN, "implicit eject: partner 0-");
+    }
 
     // Removing the new disk must not eject a compatible partner or another unit.
     ck_assert_int_eq(ieee_drive_try_mount(slot, NULL, &outcome), DOS_MEDIA_OK);
@@ -425,8 +459,9 @@ START_TEST(test_moving_image_keeps_one_mount) {
     const unsigned int destination = 7;
     const unsigned int format = (unsigned int)_i / 2;
     mount_image(source, format, "moving.img");
-    if (source != (destination ^ 1u))
+    if (source != (destination ^ 1u)) {
         mount_image(source ^ 1u, format, "source-partner.img");
+    }
     mount_image(destination, format, "old.img");
     mount_image(0, format, "unrelated.img");
     const size_t open_files = test_open_file_count();
@@ -435,8 +470,9 @@ START_TEST(test_moving_image_keeps_one_mount) {
     ck_assert_str_eq(ieee_drive_filename(source), "");
     ck_assert_str_eq(ieee_drive_filename(destination), "moving.img");
     ck_assert_str_eq(ieee_drive_filename(0), "unrelated.img");
-    if (source != (destination ^ 1u))
+    if (source != (destination ^ 1u)) {
         ck_assert_str_eq(ieee_drive_filename(source ^ 1u), "source-partner.img");
+    }
     ck_assert_uint_eq(test_open_file_count(), open_files - 1);
     status(11, format == 0 ? "73,CBM DOS V2,00,00\r" : "73,CBM DOS V2.7,00,00,0\r");
     open_file(11, "1:BASIC,PRG,R");
@@ -545,7 +581,9 @@ START_TEST(test_writable_moves_reuse_storage_handle) {
         ck_assert_int_eq(ieee_drive_try_mount(destination, ieee_drive_filename(source), NULL), DOS_MEDIA_OK);
         ck_assert_uint_eq(test_file_open_calls("/disk/writable.d64"), 1);
         ck_assert_str_eq(ieee_drive_filename(destination), "writable.d64");
-        if (source != destination) ck_assert_str_eq(ieee_drive_filename(source), "");
+        if (source != destination) {
+            ck_assert_str_eq(ieee_drive_filename(source), "");
+        }
         ck_assert_uint_eq(test_open_file_count(), open_files - index);
         source = destination;
     }
@@ -575,8 +613,9 @@ START_TEST(test_busy_lifecycle_preserves_earlier_unit) {
     // Dispatch the format on the last RX entry, leaving DOS busy but transport idle.
     commands(IEEE_CMD_LISTEN(9), IEEE_CMD_SECONDARY(IEEE_COMMAND_CHANNEL));
     const char* const format = "N:BUSY,ID";
-    for (size_t index = 0; index < strlen(format); ++index)
+    for (size_t index = 0; index < strlen(format); ++index) {
         mock_ieee_enqueue_rx_eoi(false, (uint8_t)format[index], format[index + 1] == '\0');
+    }
     mock_ieee_enqueue_rx(true, IEEE_CMD_UNLISTEN);
     ieee_drive_task();
     ck_assert_uint_eq(spi_read_at(ECONOPET_WB_IEEE_STATUS_ADDR) & ECONOPET_IEEE_ST_RX_AVAIL_MASK, 0);
@@ -611,8 +650,9 @@ START_TEST(test_failed_image_move_preserves_source_until_retry) {
     const unsigned int destination = source ^ 2u;
     const unsigned int device = 8 + source / TEST_SLOTS_PER_UNIT;
     mount_writable();
-    if (source != 0)
+    if (source != 0) {
         ck_assert_int_eq(ieee_drive_try_mount(source, "writable.d64", NULL), DOS_MEDIA_OK);
+    }
     mount_image(source ^ 1u, 0, "source-partner.d64");
     mount_image(destination, 1, "destination.d80");
     mount_image(destination ^ 1u, 1, "destination-partner.d80");
@@ -652,6 +692,8 @@ START_TEST(test_failed_image_move_preserves_source_until_retry) {
         ck_assert_int_eq(mock_ieee_data_eoi(index), index == 21);
     }
     mock_ieee_clear_data();
+    service();
+    ck_assert_uint_eq(mock_ieee_data_count(), 0);
     commands(IEEE_CMD_UNTALK, IEEE_CMD_UNLISTEN);
     service();
 }
@@ -703,8 +745,9 @@ START_TEST(test_full_owner_population_and_candidate_overlap) {
         ck_assert_int_eq(ieee_drive_try_mount(0, "invalid.d64", NULL), DOS_MEDIA_UNSUPPORTED);
         ck_assert_int_eq(ieee_drive_try_mount(0, "missing.d64", NULL), DOS_MEDIA_IO_ERROR);
         ck_assert_uint_eq(test_open_file_count(), count_of(names));
-        for (unsigned int slot = 0; slot < count_of(names); ++slot)
+        for (unsigned int slot = 0; slot < count_of(names); ++slot) {
             ck_assert_str_eq(ieee_drive_filename(slot), names[slot]);
+        }
     }
     ck_assert_uint_eq(test_peak_open_file_count(), count_of(names) + 1);
 
@@ -721,8 +764,9 @@ START_TEST(test_full_owner_population_and_candidate_overlap) {
     mount_image(0, 0, "replacement.d64");
     ck_assert_uint_eq(test_open_file_count(), count_of(names));
     ck_assert_str_eq(ieee_drive_filename(0), "replacement.d64");
-    for (unsigned int slot = 1; slot < count_of(names); ++slot)
+    for (unsigned int slot = 1; slot < count_of(names); ++slot) {
         ck_assert_str_eq(ieee_drive_filename(slot), names[slot]);
+    }
     const size_t opens = test_file_open_calls("/disk/replacement.d64");
     ck_assert_int_eq(ieee_drive_try_mount(0, "replacement.d64", NULL), DOS_MEDIA_OK);
     ck_assert_int_eq(ieee_drive_try_mount(2, "replacement.d64", NULL), DOS_MEDIA_OK);
@@ -779,6 +823,67 @@ START_TEST(test_scratch_mount_confinement_and_coexistence) {
 }
 END_TEST
 
+// A stalled unit (`RS=0` `NULBUF`) must not starve peer units, and reset/unmount must recover it
+// while preserving any failed-write owner on that unit until storage recovers.
+START_TEST(test_stalled_unit_isolates_peer_and_recovers_while_preserving_failed_writer) {
+    mount_writable();
+    mount_image(2, 1, "peer.d80");
+
+    // Open an ordinary writer on unit 8 SA 2, write 10 bytes, then stall unit 8 on SA 3 (`0:ZERO,L,\x00`).
+    open_channel(8, 2, "0:LIVE,S,W");
+    write_payload(8, 10);
+    commands(IEEE_CMD_LISTEN(8), IEEE_CMD_OPEN(3));
+    static const uint8_t zero_rel[] = {'0', ':', 'Z', 'E', 'R', 'O', ',', 'L', ',', 0};
+    for (size_t i = 0; i < sizeof(zero_rel); ++i) {
+        mock_ieee_enqueue_rx_eoi(false, zero_rel[i], i + 1u == sizeof(zero_rel));
+    }
+    mock_ieee_enqueue_rx(true, IEEE_CMD_UNLISTEN);
+    mock_ieee_enqueue_atn_end();
+    service();
+
+    // Healthy peer unit 9 must continue servicing status, OPEN, and TALK without RX starvation!
+    status(9, "73,CBM DOS V2.7,00,00,0\r");
+    open_file(9, "0:BASIC,PRG,R");
+    commands(IEEE_CMD_TALK(9), IEEE_CMD_SECONDARY(IEEE_LOAD_CHANNEL));
+    service();
+    ck_assert_uint_eq(mock_ieee_data_count(), 4);
+    for (unsigned int i = 0; i < 4; ++i) {
+        ck_assert_uint_eq(mock_ieee_data_byte(i), 0x80 + i);
+        ck_assert_int_eq(mock_ieee_data_eoi(i), i == 3);
+    }
+    mock_ieee_clear_data();
+    service();
+    ck_assert_uint_eq(mock_ieee_data_count(), 0);
+    commands(IEEE_CMD_UNTALK, IEEE_CMD_UNLISTEN);
+    service();
+
+    // Failing writes on unit 8 during `ieee_drive_reset` / `ieee_drive_unmount_all` retains `0:LIVE` and `stalled`!
+    test_fail_file_writes("/disk/writable.d64", true);
+    ck_assert(!ieee_drive_unmount_all());
+    ieee_drive_reset();
+    ck_assert_str_eq(ieee_drive_filename(0), "writable.d64");
+
+    // Re-enabling writes allows `ieee_drive_reset` to finalize `0:LIVE` (releasing unpublished `ZERO` without `CLSDIR`)
+    // and reset unit 8 back to healthy `73,CBM DOS V2,00,00`.
+    test_fail_file_writes("/disk/writable.d64", false);
+    ieee_drive_reset();
+    status(8, "73,CBM DOS V2,00,00\r");
+    open_channel(8, 2, "0:LIVE,S,R");
+    commands(IEEE_CMD_TALK(8), IEEE_CMD_SECONDARY(2));
+    service();
+    ck_assert_uint_eq(mock_ieee_data_count(), 10);
+    for (unsigned int i = 0; i < 10; ++i) {
+        ck_assert_uint_eq(mock_ieee_data_byte(i), i);
+        ck_assert_int_eq(mock_ieee_data_eoi(i), i == 9);
+    }
+    mock_ieee_clear_data();
+    service();
+    ck_assert_uint_eq(mock_ieee_data_count(), 0);
+    commands(IEEE_CMD_UNTALK, IEEE_CMD_UNLISTEN);
+    service();
+}
+END_TEST
+
 Suite* ieee_drive_suite(void) {
     Suite* suite = suite_create("ieee_drive");
     TCase* test_case = tcase_create("replacement");
@@ -791,7 +896,7 @@ Suite* ieee_drive_suite(void) {
     tcase_add_test(test_case, test_command_diagnostics_are_bounded_and_rearmed);
     tcase_add_test(test_case, test_invalid_image_preserves_mounted_unit);
     tcase_add_loop_test(test_case, test_mount_pair_policy, 0,
-                       TEST_SLOTS_PER_UNIT * TEST_FORMAT_COUNT * TEST_FORMAT_COUNT);
+                        TEST_SLOTS_PER_UNIT * TEST_FORMAT_COUNT * TEST_FORMAT_COUNT);
     tcase_add_loop_test(test_case, test_moving_image_keeps_one_mount, 0, 2 * TEST_FORMAT_COUNT);
     tcase_add_test(test_case, test_mounted_image_path_aliases);
     tcase_add_test(test_case, test_scratch_mount_confinement_and_coexistence);
@@ -808,6 +913,7 @@ Suite* ieee_drive_suite(void) {
     tcase_add_loop_test(test_case, test_unit_presence_controls_enabled_readback, 0, TEST_UNIT_COUNT);
     tcase_add_test(test_case, test_writable_moves_reuse_storage_handle);
     tcase_add_loop_test(test_case, test_busy_lifecycle_preserves_earlier_unit, 0, 2);
+    tcase_add_test(test_case, test_stalled_unit_isolates_peer_and_recovers_while_preserving_failed_writer);
     suite_add_tcase(suite, test_case);
     return suite;
 }

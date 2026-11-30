@@ -4,6 +4,7 @@
 
 """Exercise SD-card staging across builds without reconfiguring."""
 
+import os
 import shutil
 import struct
 import subprocess
@@ -19,6 +20,50 @@ ROOT = Path(__file__).resolve().parents[2]
 
 class SdcardBuildTests(unittest.TestCase):
     """Build packages with small stand-ins for firmware, gateware, and media."""
+
+    def test_empty_asset_paths_resolve_without_replacing_explicit_overrides(self):
+        """Resolve preset-created empty cache entries before deriving package and ROM paths."""
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            assets = root / "assets"
+            media = root / "custom-media"
+            explicit = root / "explicit"
+            cases = (
+                ("assets environment", {"ECONOPET_ASSETS_DIR": str(assets)},
+                 ("", "", ""), (assets / "media", assets, assets / "drive-roms")),
+                ("media environment", {"ECONOPET_MEDIA_DIR": str(media)},
+                 ("", "", ""), (media, root, root / "drive-roms")),
+                ("cache assets only", {}, ("", str(explicit), ""),
+                 (explicit / "media", explicit, explicit / "drive-roms")),
+                ("cache assets beat asset environment", {"ECONOPET_ASSETS_DIR": str(assets)},
+                 ("", str(explicit), ""), (explicit / "media", explicit, explicit / "drive-roms")),
+                ("media environment overrides cache asset default", {"ECONOPET_MEDIA_DIR": str(media)},
+                 ("", str(explicit), ""), (media, explicit, explicit / "drive-roms")),
+                ("cache overrides", {"ECONOPET_ASSETS_DIR": str(assets)},
+                 (str(explicit / "media"), str(explicit), str(explicit / "chips")),
+                 (explicit / "media", explicit, explicit / "chips")),
+            )
+            variables = ("ECONOPET_MEDIA_DIR", "ECONOPET_ASSETS_DIR", "ECONOPET_DRIVE_ROMS_DIR")
+            for name, overrides, cached, expected in cases:
+                with self.subTest(name=name):
+                    environment = os.environ.copy()
+                    for variable in variables:
+                        environment.pop(variable, None)
+                    environment.update(overrides)
+                    build = root / name.replace(" ", "-")
+                    result = subprocess.run(
+                        ["cmake", "--preset", "default", "-B", str(build),
+                         *[f"-D{variable}:PATH={value}" for variable, value in zip(variables, cached)],
+                         *[f"-DBUILD_{component}=OFF" for component in
+                           ("ROM", "FPGA", "FIRMWARE", "BOOTLOADER", "TESTS",
+                            "SYSTEM_TESTS", "PRGS", "SDCARD")]],
+                        cwd=ROOT, env=environment, capture_output=True, text=True, timeout=120,
+                    )
+                    self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                    cache = (build / "CMakeCache.txt").read_text()
+                    for variable, value in zip(variables, expected):
+                        self.assertIn(f"{variable}:PATH={value}\n", cache)
+                    self.assertIn(f"ECONOPET_ROMS_DIR={expected[0] / 'rom'}", result.stdout)
 
     def test_unused_sdcard_target_does_not_require_drive_test_prg(self):
         """Allow host-only configuration when no SD-card package target can be created."""
