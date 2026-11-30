@@ -357,7 +357,7 @@ add_test(NAME diag_ieee_fs_tests COMMAND diag-ieee-fs-test)
 if(NOT DEFINED ECONOPET_DRIVE_ROMS_DIR OR "${ECONOPET_DRIVE_ROMS_DIR}" STREQUAL "")
     set(ECONOPET_DRIVE_ROMS_DIR "/opt/econopet/drive-roms")
 endif()
-add_library(rom_oracle_model STATIC rom_oracle.c)
+add_library(rom_oracle_model STATIC rom_oracle.c rom_oracle_fdc.c)
 target_include_directories(rom_oracle_model PRIVATE
     "${TEST_DIR}" "${TEST_SUPPORT_DIR}" "${SRC_DIR}"
     "${FW_DIR}/../test/external/chips")

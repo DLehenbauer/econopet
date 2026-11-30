@@ -103,6 +103,7 @@ typedef struct {
             uint8_t drive;
             uint8_t track;
             uint8_t sector;
+            uint8_t fault_sec;
             bool for_duplicate;
         } format;
         struct {

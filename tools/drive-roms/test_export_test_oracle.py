@@ -127,7 +127,9 @@ class ChecksumTest(unittest.TestCase):
             root = Path(tmp)
             fake_manifest = {"drive_roms": []}
             for chips, size in ((oracle.FAMILY_CHIPS["4040"], 4096),
-                                (oracle.FAMILY_CHIPS["8250"], 8192)):
+                                (oracle.FAMILY_CHIPS["8250"], 8192),
+                                (oracle.CONTROLLER_CHIPS["4040"], 1024),
+                                (oracle.CONTROLLER_CHIPS["8250"], 1024)):
                 for idx, chip_name in enumerate(chips):
                     payload = bytes([0x10 + idx]) * size
                     (root / chip_name).write_bytes(payload)

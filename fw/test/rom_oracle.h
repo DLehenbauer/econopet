@@ -20,6 +20,12 @@
 /** Byte capacity for the largest supported main-DOS ROM window (`$C000..$FFFF`). */
 #define ROM_ORACLE_ROM_SIZE 16384u
 
+/** Byte size of the 6504 controller RRIOT/MIOT ROM (`$FC00..$FFFF`, `901466-04` / `901869-01`). */
+#define ROM_ORACLE_FDC_ROM_SIZE 1024u
+
+/** Maximum plain GCR-decoded byte capacity of a single physical track revolution (`9,230` on D80/D82 zone 3). */
+#define ROM_ORACLE_MAX_TRACK_BYTES 9600u
+
 /** Stopping reason for a bounded 6502 execution slice in the host ROM oracle. */
 typedef enum {
     /** Execution fetched the caller's stop/return trap address (`RTS` completed). */
@@ -156,14 +162,10 @@ typedef struct {
 
 /** Per-image formatter/diagnostic residue provenance preserved across unit resets until remount/unmount. */
 typedef struct {
-    /** Bitmask of formatter pages (`0..2` on 4040, `0..3` on DOS 2.7) written onto this disk image. */
-    uint8_t fmt_mask;
-    /** True when DOS 2.7 `DSKINT:CTEST1` `CNTLRI` (`$C370..$C46F`) residue was written onto this disk image. */
-    bool cntlri_buf0;
-    /** Exact 256-value bitsets of DOS 2.7 `FMTTRK` (`$2070`), `FMTTRK+1` (`$2071`), and `TLGAP` (`$2075`) seen. */
-    uint8_t fmt_trk_seen[32];
-    uint8_t fmt_sec_seen[32];
-    uint8_t fmt_tlgap_seen[32];
+    /** True when at least one 6504-uploaded buffer page contributed to sectors written onto this disk image. */
+    bool active;
+    /** Per-offset (`0..255`) 256-value bitset of real 6504 residue bytes written onto this disk image. */
+    uint8_t allowed[256][32];
 } rom_oracle_tail_prov_t;
 
 /** One ACME symbol name and 16-bit value parsed from a generated `.sym` file. */
@@ -198,17 +200,22 @@ typedef struct {
 } rom_oracle_disk_t;
 
 /**
- * In-process 6502 hardware model for Commodore 4040r2 and 8050/8250 MPI main DOS.
+ * Dual-CPU 6502 + 6504 hardware model for Commodore 4040r2 and 8050/8250 MPI drives.
  *
- * Executes the main 6502 DOS ROM via `m6502.h` against hardware-mirrored 6532
- * RIOT RAM/ports and four 1 KiB shared SRAM banks while servicing `$1003..$1011`
- * controller jobs synchronously in C instead of running the 6504 controller CPU.
+ * Executes both the main 6502 DOS ROM (`901468-14/-15/-16` or `901887-01` + `901888-01`)
+ * and the 6504 disk-controller ROM (`901466-04` or `901869-01`, plus uploaded SRAM
+ * formatter and initialization payloads) via `m6502.h` over shared 4x1 KiB SRAM,
+ * 6532 RIOTs, 6522 VIA, 6530 RRIOT/MIOT, stepper phases, and rotational track buffers.
  */
 typedef struct {
-    /** Cycle-stepped NMOS 6502 CPU state (`bcd_disabled = false`). */
+    /** Cycle-stepped main DOS NMOS 6502 CPU state (`bcd_disabled = false`). */
     m6502_t cpu;
-    /** Active 64-bit `m6502.h` address, data, and control pin mask. */
+    /** Active 64-bit `m6502.h` pin mask for the main 6502 CPU. */
     uint64_t pins;
+    /** Cycle-stepped disk-controller 6504 CPU state (`bcd_disabled = false`). */
+    m6502_t fdc_cpu;
+    /** Active 64-bit `m6502.h` pin mask for the 6504 controller CPU. */
+    uint64_t fdc_pins;
     /** Selected peripheral profile (`DOS_MODEL_4040`, `DOS_MODEL_8050`, or `DOS_MODEL_8250`). */
     dos_model_t model;
     /** Device-address jumper offset `0..3` corresponding to IEEE devices `8..11`. */
@@ -219,8 +226,56 @@ typedef struct {
     uint8_t riot_io[2][32];
     /** External IEEE-488 data bus input lines sampled at `IEEEDI` (`$0200`, `0xFF` = idle). */
     uint8_t ieeedi;
-    /** Four 1 KiB shared SRAM banks at `$1000`, `$2000`, `$3000`, and `$4000` (mirrored `& 0x03FF`). */
+    /** Four 1 KiB shared SRAM banks at `$1000`, `$2000`, `$3000`, and `$4000` (`$0400..$13FF` on 6504). */
     uint8_t sram[4][1024];
+    /** 64-byte 6530 RRIOT/MIOT private RAM (`$0000..$003F` and stack `$0100..$013F` on 6504). */
+    uint8_t fdc_ram[64];
+    /** 6522 VIA registers (`$0040..$004F` on 6504) driving stepper phases, motors, GCR mode, and T1. */
+    uint8_t via_orb;
+    uint8_t via_ddrb;
+    uint8_t via_ora;
+    uint8_t via_ddra;
+    uint8_t via_pa_in;
+    uint8_t via_acr;
+    uint8_t via_pcr;
+    uint8_t via_ifr;
+    uint8_t via_ier;
+    uint8_t via_t1ll;
+    uint8_t via_t1lh;
+    uint16_t via_t1c;
+    bool via_t1_armed;
+    /** 6530 RRIOT/MIOT registers (`$0080..$008F` on 6504) driving GCR write data, zone, side, WP, and `/IRQ`. */
+    uint8_t rriot_ora;
+    uint8_t rriot_ddra;
+    uint8_t rriot_orb;
+    uint8_t rriot_ddrb;
+    uint32_t rriot_timer_cycles;
+    uint8_t rriot_timer_shift;
+    bool rriot_irq_enabled;
+    bool rriot_irq_flag;
+    /** Physical head position per drive (`2..70` half-tracks on 4040, `1..77` cylinders on 8050/8250). */
+    uint8_t head_step_pos[2];
+    /** Last 2-bit stepper coil phase (`0..3`) observed per drive on `VIA PB`. */
+    uint8_t last_stepper_phase[2];
+    /** Remaining optical WP-sensor transition stages (`2 -> 1 -> 0`) for physical media insert/eject. */
+    uint8_t wp_pulse_stage[2];
+    /** Pending media/WP sensor transitions deferred while main DOS is mid-bus-frame (`0` = none, `1` = WP, `2` = sleeve). */
+    uint8_t pending_wpsw[2];
+    /** Monotonic per-drive mount generation used to invalidate the cached rotational track buffer. */
+    uint32_t disk_mount_gen[2];
+    /** Per-drive (`0..1`) rotational plain-GCR byte ring buffers, sync marks, and write-gate bitmaps. */
+    uint8_t trk_data[2][ROM_ORACLE_MAX_TRACK_BYTES];
+    uint8_t trk_sync[2][ROM_ORACLE_MAX_TRACK_BYTES / 8u];
+    uint8_t trk_written[2][ROM_ORACLE_MAX_TRACK_BYTES / 8u];
+    uint16_t trk_len[2];
+    uint16_t trk_pos[2];
+    uint16_t trk_subticks[2];
+    uint8_t trk_logical[2];
+    uint8_t trk_zone[2];
+    uint32_t trk_mount_gen[2];
+    bool trk_valid[2];
+    bool trk_has_writes[2];
+    bool fdc_on_sync;
     /** Shared immutable ROM bytes, ACME symbol list, and pre-resolved core addresses. */
     const rom_oracle_image_t* image;
     /** Lowest 16-bit CPU address mapped to ROM (`$D000` on 4040, `$C000` on 8050/8250). */
@@ -229,31 +284,44 @@ typedef struct {
     rom_oracle_disk_t disk[2];
     /** Per-job (`0..14`) latched fault returned across `TSTJOB`/`JTSTJB`/`RECOV` retries of the same job. */
     uint8_t latched_job_fault[ROM_ORACLE_JOB_COUNT];
-    /** Pending DOS 2.7 `WPSW` media-transition flags materialized on the next IEEE ATN boundary. */
-    bool pending_wpsw[2];
-    /** Mask of buffers `0..2` (4040 `FMT102`) or `0..3` (DOS 2.7 `VBAMS`) holding uploaded formatter code. */
-    uint8_t dirty_fmt_mask;
-    /** True when `bufs[0]` (`$1100`) holds DOS 2.7 `DSKINT:CTEST1` `CNTLRI` (`$C370..$C46F`) 6504 code. */
-    bool dirty_cntlri_buf0;
-    /** Last `(trk, sec)` written into `$2070..$2071` (`FMTTRK`) during DOS 2.7 `ORACLE_EXEC`. */
-    uint8_t dos27_fmt_ts[2];
-    /** `TLGAP` (`$10AD`) value copied into `MAXGAP` (`$2075`) during DOS 2.7 `ORACLE_EXEC`. */
-    uint8_t dos27_fmt_tlgap;
+    /** Active job index (`0..14`, or `0xFF`) and header coordinates for platter read-checksum fault injection. */
+    uint8_t active_fdc_job;
+    uint8_t active_fdc_op;
+    uint8_t last_hdr_ring[6];
+    uint8_t last_hdr_trk;
+    uint8_t last_hdr_sec;
+    uint16_t fault_read_idx;
+    uint8_t fault_read_xor;
+    /** Per-sector write tracking and bad-spot fault map during uploaded 6504 `FORMAT` (`EXEC` `$E0`). */
+    bool fmt_sector_counted[155][32];
+    bool fmt_sector_failed[155][32];
+    /** Bitmask and exact 256-byte snapshots of `bufs[0..3]` holding uploaded 6504 `FORMAT` or `CNTLRI` code/scratch. */
+    uint8_t page_is_6504_upload;
+    uint8_t upload_snapshot[4][256];
     /** Nonzero controller error code injected on matching `forced_operation` jobs across retries. */
     uint8_t forced_result;
-    /** Masked job opcode (`0x80` `READ`, etc.) targeted by `forced_result`. */
+    /** Masked job opcode (`0x80` `READ`, etc.) targeted by `forced_operation`. */
     uint8_t forced_operation;
-    /** Total 6502 clock ticks executed since `rom_oracle_load` (preserved across `rom_oracle_boot`). */
+    /** Total main-6502 clock ticks executed since `rom_oracle_load` (preserved across `rom_oracle_boot`). */
     uint64_t cycles;
-    /** Number of controller jobs intercepted since `rom_oracle_load`. */
+    /** Total 6504 controller clock ticks executed since `rom_oracle_load`. */
+    uint64_t fdc_cycles;
+    /** Number of controller jobs executed since `rom_oracle_load`. */
     unsigned int job_count;
+    /** Last executed controller job metadata for distinguishing forward read progress from cyclic stalls. */
+    uint8_t last_job_op;
+    uint8_t last_job_drive;
+    uint8_t last_job_trk;
+    uint8_t last_job_sec;
+    uint8_t last_job_status;
     /** Number of successful controller `WRITE` and `EXEC` mutations since `rom_oracle_load`. */
     unsigned int write_count;
-    /** Remaining `$1000` handshake writes expected before re-enabling controller job interception after `JUMPC`. */
-    uint8_t controller_reset_signals;
     /** Outcome of the most recent `rom_oracle_run` invocation. */
     rom_oracle_result_t last_result;
 } rom_oracle_t;
+
+/** Pulse the 6504 optical write-protect sensor (`sleeve_pass` = disk insert/eject, else WP-tab toggle) on `drive`. */
+void rom_oracle_notify_media_event(rom_oracle_t* oracle, unsigned int drive, bool sleeve_pass, bool run_idle_loop);
 
 /**
  * Bind `oracle` to the RM10-verified ROM chips and static symbol table for `model`.

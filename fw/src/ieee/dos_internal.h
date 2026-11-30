@@ -669,8 +669,14 @@ uint8_t dos_gaflgs(dos_unit_t* unit, bool* unassigned, bool* dirty);
 /** Synchronize slot `drv` mount/WP state (`++epoch` on change; latch `WPSW` on DOS 2.7), returning true on change. */
 bool dos_sync_wpsw(dos_unit_t* unit, const dos_media_bank_t* media, unsigned int unit_index, uint8_t drv);
 
-/** Synchronize `WPSW` across both slots of `unit` and run idle `CLDCHN` when quiescent. */
+/** Synchronize `WPSW` across both slots of `unit` and run idle `CLDCHN` when in the foreground idle loop. */
 void dos_sync_wpsw_unit(dos_unit_t* unit, const dos_media_bank_t* media);
+
+/** Synchronize host media `WPSW` latches and run DOS 2.7 `CLDCHN` on a new media transition. */
+void dos_poll_wpsw(dos_unit_t* unit, dos_media_bank_t* media);
+
+/** Execute foreground `IDLE`/`VIDLE` step (`CMDWAT` -> `PARSXQ`, then `IDLE2`/`IDL1` housekeeping). */
+void dos_idle_step(dos_unit_t* unit, dos_media_bank_t* media);
 
 /** Run `IDLE2..FILO4` (4040) / `IDL1..IDL9` (DOS 2.7) open-channel scan and `WPSW` cleanup (`IDLE`). */
 void dos_idle_housekeeping(dos_unit_t* const unit, const dos_media_bank_t* const media, const unsigned int unit_index);
@@ -679,6 +685,9 @@ void dos_idle_housekeeping(dos_unit_t* const unit, const dos_media_bank_t* const
 
 /** Apply DOS 2.7 `ATNIRQ` `CMDNUM = $FF` reset at an ATN boundary. */
 void dos_atn_begin(dos_unit_t* unit);
+
+/** Decode one IEEE-488 ATN command byte (`UNLISTEN`, `UNTALK`, `LISTEN`, `TALK`, `SECOND`/`OPEN`/`CLOSE`). */
+bool dos_ieee_atn_byte(dos_unit_t* unit, dos_media_bank_t* media, uint8_t atn_cmd);
 
 /* --- dos_jobs.c --- */
 

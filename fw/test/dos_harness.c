@@ -106,7 +106,7 @@ static bool sim_disk_write(void* const context, const uint32_t offset, const voi
                                    (sec38 % 3u) == 0u && sec38 <= (model == DOS_MODEL_8050 ? 3u : 9u);
             if (!(offset >= dir_off && offset < dir_end) && !is_bam_38) {
                 const rom_oracle_t* const oracle = &disk->owner_cluster->oracles[disk->unit_index];
-                if (oracle->dirty_fmt_mask != 0u || oracle->dirty_cntlri_buf0) {
+                if (oracle->page_is_6504_upload != 0u) {
                     rom_oracle_record_tail_prov(oracle, &disk->tail_prov);
                 }
             }
@@ -451,7 +451,7 @@ static void assert_unit_disks_parity(const dos_cluster_t* const cluster, const u
         if (!cd->mounted) {
             continue;
         }
-        const bool check_fmt_tail = cd->tail_prov.fmt_mask != 0u || cd->tail_prov.cntlri_buf0;
+        const bool check_fmt_tail = cd->tail_prov.active;
         for (unsigned int trk = 1u; trk <= max_trk; ++trk) {
             unsigned int secs = 0u;
             ck_assert(diskimage_track_sectors(type, trk, &secs));
@@ -793,9 +793,7 @@ static void reset_unit_pair(dos_cluster_t* const cluster, const uint8_t u, const
     ck_assert_int_eq(rom_oracle_boot(&cluster->oracles[u]), ROM_ORACLE_IDLE);
 
     for (unsigned int d = 0u; d < DOS_CLUSTER_DRIVES; ++d) {
-        if (was_mounted[d]) {
-            (void)dos_sync_wpsw(&cluster->units[u], &cluster->bank, u, (uint8_t)d);
-        }
+        (void)dos_sync_wpsw(&cluster->units[u], &cluster->bank, u, (uint8_t)d);
     }
     cluster->active_listeners &= (uint8_t)~(1u << u);
     if (cluster->active_talker == u) {
@@ -811,7 +809,7 @@ static void reset_unit_pair(dos_cluster_t* const cluster, const uint8_t u, const
  * `ieee_drive.c` invokes `dos_finalize` + `dos_reset`).
  */
 static void bind_physical_slot_event(dos_cluster_t* const cluster, const uint8_t u, const uint8_t d,
-                                     const uint32_t identity, const bool trigger_wpsw) {
+                                     const uint32_t identity, const bool trigger_wpsw, const bool sleeve_pass) {
     dos_sim_disk_t* const cd = &cluster->c_disks[u][d];
     const dos_model_t model = cluster->models[u];
     cluster->bank.units[u].model = model;
@@ -830,6 +828,9 @@ static void bind_physical_slot_event(dos_cluster_t* const cluster, const uint8_t
     if (unit->wpsw_gen[d] == UINT64_MAX) {
         if (unit_idle_loop) {
             (void)dos_sync_wpsw(unit, &cluster->bank, u, d);
+            if (model != DOS_MODEL_4040) {
+                rom_oracle_notify_media_event(&cluster->oracles[u], d, false, true);
+            }
         }
         return;
     }
@@ -839,10 +840,10 @@ static void bind_physical_slot_event(dos_cluster_t* const cluster, const uint8_t
     if (unit_idle_loop) {
         dos_sync_wpsw_unit(unit, &cluster->bank);
         if (model != DOS_MODEL_4040) {
-            rom_oracle_step_idle_wpsw(&cluster->oracles[u], d);
+            rom_oracle_notify_media_event(&cluster->oracles[u], d, sleeve_pass, true);
         }
     } else if (model != DOS_MODEL_4040) {
-        cluster->oracles[u].pending_wpsw[d] = true;
+        rom_oracle_notify_media_event(&cluster->oracles[u], d, sleeve_pass, false);
     }
 }
 
@@ -923,7 +924,7 @@ void dos_cluster_step(dos_cluster_t* const cluster, const dos_step_t* const step
 
         cluster->c_disks[u][d].tail_prov = (rom_oracle_tail_prov_t){0};
         rom_oracle_mount(&cluster->oracles[u], d, cluster->r_disks[u][d], disk_size, step->flag);
-        bind_physical_slot_event(cluster, u, d, new_gen, true);
+        bind_physical_slot_event(cluster, u, d, new_gen, true, true);
         break;
     }
 
@@ -940,7 +941,7 @@ void dos_cluster_step(dos_cluster_t* const cluster, const dos_step_t* const step
         cluster->c_disks[u][d].fail_write_count = 0u;
         cluster->c_disks[u][d].tail_prov = (rom_oracle_tail_prov_t){0};
         rom_oracle_mount(&cluster->oracles[u], d, NULL, 0u, false);
-        bind_physical_slot_event(cluster, u, d, 0u, was_mounted);
+        bind_physical_slot_event(cluster, u, d, 0u, was_mounted, true);
         break;
     }
 
@@ -952,7 +953,7 @@ void dos_cluster_step(dos_cluster_t* const cluster, const dos_step_t* const step
             const bool wp_changed = cluster->c_disks[u][d].write_protected != step->flag;
             cluster->c_disks[u][d].write_protected = step->flag;
             cluster->oracles[u].disk[d].write_protected = step->flag;
-            bind_physical_slot_event(cluster, u, d, cluster->bank.units[u].slots[d].identity, wp_changed);
+            bind_physical_slot_event(cluster, u, d, cluster->bank.units[u].slots[d].identity, wp_changed, false);
         }
         break;
     }
@@ -982,7 +983,7 @@ void dos_cluster_step(dos_cluster_t* const cluster, const dos_step_t* const step
 
         const uint32_t new_gen = ++cluster->bank.generation;
         rom_oracle_mount(&cluster->oracles[u], d, cluster->r_disks[u][d], cd->size, cd->write_protected);
-        bind_physical_slot_event(cluster, u, d, new_gen, true);
+        bind_physical_slot_event(cluster, u, d, new_gen, true, true);
         break;
     }
 

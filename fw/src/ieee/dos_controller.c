@@ -108,17 +108,17 @@ uint8_t dos_execute_controller_io(dos_ctx_t* const ctx, const uint8_t cmd, const
         return DOS_CTL_CHECKSUM;
     }
 
-    // Reject tracks outside physical geometry with `2` (`CAN'T FIND BLOCK HEADER`).
     const uint8_t trk = unit->hdr_ts[job][0];
     const uint8_t sec = unit->hdr_ts[job][1];
     uint32_t dummy_offset;
-    if (!diskimage_sector_offset(model_image_type(unit->model), trk, 0u, &dummy_offset)) {
-        return DOS_CTL_NO_HEADER;
-    }
 
-    // `ESEEK` (`$B0` in `CONTROLLER_8250/cmds`) copies the next header's ID and coordinates
-    // into `HDRS[job]` without comparing against the previous `HDRS` ID.
+    // `ESEEK` (`$B0` in `901466-04:LFE82..LFEBE` and `CONTROLLER_8250/cmds:SEEK..ESEEK`)
+    // copies the physical track header's ID and coordinates into `HDRS[job]` without
+    // comparing against the previous `HDRS` ID.
     if (op == DOS_JOB_SEEK) {
+        if (!diskimage_sector_offset(model_image_type(unit->model), trk, 0u, &dummy_offset)) {
+            return DOS_CTL_NO_HEADER;
+        }
         if (!ensure_media_id(ctx, drive, current_ref)) {
             return DOS_CTL_CHECKSUM;
         }
@@ -128,8 +128,10 @@ uint8_t dos_execute_controller_io(dos_ctx_t* const ctx, const uint8_t cmd, const
         return DOS_CTL_OK;
     }
 
-    // Guard against uninitialized host media replacements (`11` -> `29,DISK ID MISMATCH`)
-    // and verify both header ID bytes (`L252..L253`) and sector range (`SRCH` -> `2`).
+    // On real 4040 (`901466-04:LFEAF..LFECF`) and 8050/8250 (`901869-01:LFE86..LFEA5`),
+    // the stepper clamps at physical track stops (`1..max_trk`) and `HEADER` verifies
+    // `HDRS` disk ID (`11` -> `29,DISK ID MISMATCH`) BEFORE `SRCH` matches `(trk, sec)`
+    // (`2` -> `20,READ ERROR`).
     if (unit->slot_ref[drive].identity != 0u && unit->slot_ref[drive].identity != current_ref.identity) {
         return DOS_CTL_ID_MISMATCH;
     }
