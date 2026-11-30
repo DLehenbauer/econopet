@@ -74,21 +74,63 @@ static void close_channel(const uint8_t secondary) {
     ck_assert_int_ne(rom_oracle_close(&oracle, secondary), ROM_ORACLE_BUDGET_EXHAUSTED);
 }
 
+/** Cached post-`NEW` 6502+6504 oracle and disk templates per model (`0..2`), built once via real 6504 `FORMAT`. */
+static rom_oracle_t formatted_oracle_cache[3];
+static uint8_t* formatted_image_cache[3][2];
+static bool formatted_cache_ready[3];
+
+/** Free cached `format_disks` templates at process exit so LeakSanitizer stays clean. */
+static void free_formatted_cache(void) {
+    for (unsigned int m = 0; m < 3; ++m) {
+        for (unsigned int d = 0; d < 2; ++d) {
+            free(formatted_image_cache[m][d]);
+            formatted_image_cache[m][d] = NULL;
+        }
+        formatted_cache_ready[m] = false;
+    }
+}
+
 /** Allocate blank media for both drives and format them using the ROM's own `N0:` and `N1:` commands. */
 static void format_disks(const unsigned int model) {
-    // Mount fresh zero-filled D64, D80, or D82 images in slots 0 and 1.
-    const size_t size = model == 0 ? DISKIMAGE_D64_SIZE : model == 1 ? DISKIMAGE_D80_SIZE : DISKIMAGE_D82_SIZE;
-    for (unsigned int drive = 0; drive < count_of(images); ++drive) {
-        images[drive] = calloc(1, size);
-        ck_assert_ptr_nonnull(images[drive]);
-        rom_oracle_mount(&oracle, drive, images[drive], size, false);
+    static bool atexit_registered = false;
+    if (!atexit_registered) {
+        atexit(free_formatted_cache);
+        atexit_registered = true;
     }
 
-    // Format both drives through `NEW` and verify their `00, OK` completions.
-    command("N0:ORACLE,ID");
-    expect_status(model == 0 ? "00, OK,00,00\r" : "00, OK,00,00,0\r");
-    command("N1:SECOND,XY");
-    expect_status(model == 0 ? "00, OK,00,00\r" : "00, OK,00,00,1\r");
+    const size_t size = model == 0 ? DISKIMAGE_D64_SIZE : model == 1 ? DISKIMAGE_D80_SIZE : DISKIMAGE_D82_SIZE;
+    for (unsigned int drive = 0; drive < count_of(images); ++drive) {
+        images[drive] = malloc(size);
+        ck_assert_ptr_nonnull(images[drive]);
+    }
+
+    if (!formatted_cache_ready[model]) {
+        for (unsigned int drive = 0; drive < count_of(images); ++drive) {
+            memset(images[drive], 0, size);
+            rom_oracle_mount(&oracle, drive, images[drive], size, false);
+        }
+
+        // Format both drives through real 6502 + 6504 `NEW` and verify their `00, OK` completions.
+        command("N0:ORACLE,ID");
+        expect_status(model == 0 ? "00, OK,00,00\r" : "00, OK,00,00,0\r");
+        command("N1:SECOND,XY");
+        expect_status(model == 0 ? "00, OK,00,00\r" : "00, OK,00,00,1\r");
+
+        for (unsigned int drive = 0; drive < count_of(images); ++drive) {
+            formatted_image_cache[model][drive] = malloc(size);
+            ck_assert_ptr_nonnull(formatted_image_cache[model][drive]);
+            memcpy(formatted_image_cache[model][drive], images[drive], size);
+        }
+        formatted_oracle_cache[model] = oracle;
+        formatted_cache_ready[model] = true;
+        return;
+    }
+
+    oracle = formatted_oracle_cache[model];
+    for (unsigned int drive = 0; drive < count_of(images); ++drive) {
+        memcpy(images[drive], formatted_image_cache[model][drive], size);
+        oracle.disk[drive].bytes = images[drive];
+    }
 }
 
 /** Verify cold-boot state, power-on status auto-clear, RIOT/SRAM hardware mirrors, ROM write ignore, and unit jumpers.
@@ -675,7 +717,7 @@ START_TEST(warm_and_cold_reset) {
     command("U:");
     expect_status(_i == 0 ? "73,CBM DOS V2,00,00\r" : "73,CBM DOS V2.7,00,00,0\r");
     ck_assert_uint_eq(value("LSNADR"), 0x2b);
-    ck_assert_uint_eq(oracle.controller_reset_signals, 0);
+    ck_assert_uint_eq(M6502_GET_ADDR(oracle.fdc_pins) & 0x1fffu, (_i == 0 ? 0xfc54u : 0xfc17u) & 0x1fffu);
     command("I0");
     expect_status(_i == 0 ? "00, OK,00,00\r" : "00, OK,00,00,0\r");
 }
@@ -784,7 +826,7 @@ Suite* rom_oracle_suite(void) {
 Suite* rom_oracle_fatal_suite(void) {
     Suite* const suite = suite_create("rom_oracle_fatal");
     TCase* const cases = tcase_create("invariants");
-    tcase_set_timeout(cases, 30);
+    tcase_set_timeout(cases, 90);
     tcase_add_checked_fixture(cases, NULL, teardown);
     tcase_add_test_raise_signal(cases, stalled_get_aborts, SIGABRT);
     tcase_add_test_raise_signal(cases, missing_oracle_aborts, SIGABRT);

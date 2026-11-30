@@ -82,55 +82,28 @@ void dos_input_address(dos_unit_t* const unit, dos_media_bank_t* const media, co
     // https://github.com/mist64/cbmsrc/blob/01bd60f162ef92212ef0cb67546ae8f42be34168/DOS_4040/ieee#L64
     // https://github.com/mist64/cbmsrc/blob/01bd60f162ef92212ef0cb67546ae8f42be34168/DOS_8250/ieee#L65
     //
-    // `DCDE70` updates `ORGSA` and `SA`, invoking `CLOSE` immediately on `$E0 | sa`.
-    // Reselecting before `UNLISTEN` clears an undispatched EOI (`cmdwat`), while
-    // retaining non-EOI `BUFTAB[CBPTR]` progress for split multi-frame commands.
+    // Routes primary `LISTEN`/`TALK` selection plus `command` through `dos_ieee_atn_byte`
+    // (`DCDE40`/`DCDE50` -> `DCDE70`), completing trailing `UNLISTEN` + `IDLE` on synchronous `CLOSE`.
     ++unit->epoch;
     if (model != DOS_MODEL_NONE && unit->model == DOS_MODEL_NONE) {
         const uint8_t saved_idx = unit->unit_index;
         dos_init(unit, model, saved_idx);
     }
-    if (dos_busy(unit)) {
-        return;
-    }
-    dos_sync_wpsw_unit(unit, media);
-
-    if (unit->cmdwat) {
-        unit->cmdwat = false;
-        unit->buftab[DOS_CMD_BUF] = 0u;
-    }
-    unit->collecting = false;
-    dos_atn_begin(unit);
-
     const uint8_t cls = command & 0xe0u;
     if (cls == 0xe0u) {
         vet(listening, "native OPEN/CLOSE requires a routed listener");
-        unit->lsnact = unit->lsnadr;
-        unit->tlkact = 0u;
-        unit->adrsed = 0x20u;
-        unit->orgsa = command;
-        unit->sa = command & 0x0fu;
-        if ((command & 0xf0u) == 0xf0u) {
-            unit->collecting = true;
-        } else {
-            (void)dos_close(unit, media, model, command & 0x0fu);
-        }
+    } else {
+        vet((command & 0xf0u) == 0x60u, "invalid native secondary command $%02x", command);
+    }
+    if (dos_busy(unit)) {
         return;
     }
 
-    vet((command & 0xf0u) == 0x60u, "invalid native secondary command $%02x", command);
-    unit->adrsed = 0x20u;
-    unit->orgsa = command;
-    unit->sa = command & 0x0fu;
-    if (listening) {
-        unit->lsnact = unit->lsnadr;
-        unit->tlkact = 0u;
-        if ((command & 0x0fu) == DOS_CMDSA) {
-            unit->collecting = true;
-        }
-    } else {
-        unit->tlkact = unit->tlkadr;
-        unit->lsnact = 0u;
+    (void)dos_ieee_atn_byte(unit, media, listening ? unit->lsnadr : unit->tlkadr);
+    const bool ok = dos_ieee_atn_byte(unit, media, command);
+    if ((command & 0xf0u) == 0xe0u && ok && !dos_work_pending(unit)) {
+        (void)dos_ieee_atn_byte(unit, media, 0x3fu);
+        dos_idle_step(unit, media, false);
     }
 }
 
@@ -209,31 +182,18 @@ void dos_input_dispatch(dos_unit_t* const unit, dos_media_bank_t* const media, c
     // https://github.com/mist64/cbmsrc/blob/01bd60f162ef92212ef0cb67546ae8f42be34168/DOS_4040/idle#L4
     // https://github.com/mist64/cbmsrc/blob/01bd60f162ef92212ef0cb67546ae8f42be34168/DOS_8250/idle#L5
     //
-    // Models `DCDE20` (`UNLSN` clearing `LSNACT` and `ADRSED`) followed by `IDLE`/`VIDLE`
-    // clearing `CMDWAT` and invoking `PARSXQ` before `IDLE2`/`IDL1` housekeeping.
+    // Feeds `$3F` (`UNLISTEN`) through `dos_ieee_atn_byte` and steps foreground `IDLE`/`VIDLE`.
     if (dos_busy(unit)) {
         return;
     }
-    ++unit->epoch;
-    unit->unit_index = (uint8_t)(index & 0x07u);
-    unit->lsnadr = (uint8_t)(0x28u | unit->unit_index);
-    unit->tlkadr = (uint8_t)(0x48u | unit->unit_index);
-    unit->collecting = false;
-    dos_sync_wpsw_unit(unit, media);
-    dos_atn_begin(unit);
-    unit->lsnact = 0u;
-    unit->adrsed = 0u;
-
-    if (unit->cmdwat) {
-        unit->cmdwat = false;
-        dos_ctx_t ctx = {.unit = unit, .media = media, .unit_index = unit->unit_index, .trap_armed = true};
-        if (setjmp(ctx.cmderr_env) == 0) {
-            dos_parsxq(&ctx);
-        }
+    const uint8_t uid = (uint8_t)(index & 0x07u);
+    if (unit->unit_index != uid || unit->lsnadr == 0u) {
+        unit->unit_index = uid;
+        unit->lsnadr = (uint8_t)(0x28u | uid);
+        unit->tlkadr = (uint8_t)(0x48u | uid);
     }
-    if (!dos_busy(unit)) {
-        dos_idle_housekeeping(unit, media, unit->unit_index);
-    }
+    (void)dos_ieee_atn_byte(unit, media, 0x3fu);
+    dos_idle_step(unit, media, true);
 }
 
 /** Start a direct, directory, ordinary-file, or REL OPEN on `secondary`. */
@@ -245,29 +205,31 @@ void dos_open(dos_unit_t* const unit, dos_media_bank_t* const media, const unsig
     // https://github.com/mist64/cbmsrc/blob/01bd60f162ef92212ef0cb67546ae8f42be34168/DOS_4040/open#L9
     // https://github.com/mist64/cbmsrc/blob/01bd60f162ef92212ef0cb67546ae8f42be34168/DOS_8250/open#L9
     //
-    // Stages up to `DOS_CMD_CAPACITY` (`59`) bytes into `CMDBUF` with `ORGSA = $F0 | sa`
-    // and `CMDWAT = true`, then dispatches through `dos_input_dispatch` (`PARSXQ -> OPEN`).
+    // Addresses `unit` with `LISTEN` + `OPEN secondary` via `dos_ieee_atn_byte`, streams
+    // `name[0..length)` via `dos_input_put` with EOI on the final byte (or latches empty
+    // `CMDWAT`), and dispatches `UNLISTEN` + `IDLE` via `dos_input_dispatch`.
     vet(!dos_busy(unit), "dos_open requires idle unit");
     if (media != NULL && index < DOS_MEDIA_UNIT_COUNT && media->units[index].model != DOS_MODEL_NONE &&
         unit->model == DOS_MODEL_NONE) {
         dos_init(unit, media->units[index].model, index);
     }
-    ++unit->epoch;
-    unit->unit_index = (uint8_t)(index & 0x07u);
-    unit->lsnadr = (uint8_t)(0x28u | unit->unit_index);
-    unit->tlkadr = (uint8_t)(0x48u | unit->unit_index);
-
-    const unsigned int copy_len = length > DOS_CMD_CAPACITY ? DOS_CMD_CAPACITY : length;
-    if (copy_len != 0u) {
-        memcpy(unit->bufs[DOS_CMD_BUF], name, copy_len);
+    const uint8_t uid = (uint8_t)(index & 0x07u);
+    if (unit->unit_index != uid || unit->lsnadr == 0u) {
+        unit->unit_index = uid;
+        unit->lsnadr = (uint8_t)(0x28u | uid);
+        unit->tlkadr = (uint8_t)(0x48u | uid);
     }
-    unit->buftab[DOS_CMD_BUF] = (uint8_t)copy_len;
-    unit->orgsa = (uint8_t)(0xf0u | (secondary & 0x0fu));
-    unit->sa = secondary & 0x0fu;
-    unit->lsnact = 0u;
-    unit->tlkact = 0u;
-    unit->collecting = false;
-    unit->cmdwat = true;
+
+    (void)dos_ieee_atn_byte(unit, media, unit->lsnadr);
+    (void)dos_ieee_atn_byte(unit, media, (uint8_t)(0xf0u | (secondary & 0x0fu)));
+    if (length == 0u) {
+        unit->buftab[DOS_CMD_BUF] = 0u;
+        unit->cmdwat = true;
+    } else {
+        for (unsigned int i = 0u; i < length; ++i) {
+            dos_input_put(unit, name[i], i + 1u == length);
+        }
+    }
     dos_input_dispatch(unit, media, unit->unit_index);
 }
 
@@ -280,37 +242,21 @@ bool dos_close(dos_unit_t* const unit, dos_media_bank_t* const media, const dos_
     // https://github.com/mist64/cbmsrc/blob/01bd60f162ef92212ef0cb67546ae8f42be34168/DOS_4040/close#L4
     // https://github.com/mist64/cbmsrc/blob/01bd60f162ef92212ef0cb67546ae8f42be34168/DOS_8250/close#L5
     //
-    // Executes `DCDE70 -> CLOSE` under an armed `cmderr_env` guard, returning `false`
-    // if `CMDERR`/`ERROR` unwound or if an `@:` `CLSDIR` `DELFIL` yielded across slices.
+    // Addresses `unit` with `LISTEN` + `$E0 | secondary` via `dos_ieee_atn_byte` followed by
+    // `UNLISTEN` + `IDLE` when synchronous, returning `false` on error unwind or pending slices.
     (void)model;
     if (dos_busy(unit)) {
         return false;
     }
-    ++unit->epoch;
-    dos_sync_wpsw_unit(unit, media);
-    dos_atn_begin(unit);
-    unit->orgsa = (uint8_t)(0xe0u | (secondary & 0x0fu));
-    unit->sa = secondary & 0x0fu;
-    // `DOS_4040/ieee#L48-L77` and `DOS_8250/ieee#L50-L78`: `DCDE70` executes `JSR CLOSE`
-    // while `LSNACT == LSNADR` (before `UNLISTEN` clears `LSNACT`), which 4040 `CMDER3`
-    // (`DOS_4040/erproc#L235-L269`) requires to run `LSNERR -> FRECHN` on `CLOSE` errors.
-    unit->lsnact = unit->lsnadr;
-    unit->tlkact = 0u;
-    unit->adrsed = 0x20u;
-
-    dos_ctx_t ctx = {.unit = unit, .media = media, .unit_index = unit->unit_index, .trap_armed = true};
-    if (setjmp(ctx.cmderr_env) != 0) {
-        unit->adrsed = 0u;
-        dos_idle_housekeeping(unit, media, unit->unit_index);
+    (void)dos_ieee_atn_byte(unit, media, unit->lsnadr);
+    if (!dos_ieee_atn_byte(unit, media, (uint8_t)(0xe0u | (secondary & 0x0fu)))) {
         return false;
     }
-    dos_rom_close(&ctx);
     if (dos_work_pending(unit)) {
         return false;
     }
-    unit->lsnact = 0u;
-    unit->adrsed = 0u;
-    dos_idle_housekeeping(unit, media, unit->unit_index);
+    (void)dos_ieee_atn_byte(unit, media, 0x3fu);
+    dos_idle_step(unit, media, false);
     return true;
 }
 
@@ -539,9 +485,7 @@ unsigned int dos_output_stage(dos_unit_t* const unit, dos_media_bank_t* const me
                               uint8_t* const output, const unsigned int capacity, bool* const eoi,
                               dos_source_t* const source) {
     // Host transport talker router selecting `ERRCHN` (`SA == 15`) or open file channel `0..5`.
-    if (!dos_busy(unit)) {
-        dos_sync_wpsw_unit(unit, media);
-    }
+    dos_idle_step(unit, media, false);
     source->status = secondary == DOS_CMDSA;
     source->channel = source->status ? DOS_UNUSED : dos_find_channel(unit, secondary);
     if (source->status) {
@@ -558,9 +502,7 @@ unsigned int dos_output_stage(dos_unit_t* const unit, dos_media_bank_t* const me
 void dos_output_get(dos_unit_t* const unit, dos_media_bank_t* const media, const dos_model_t model,
                     const dos_source_t source, const unsigned int count) {
     // Host transport commit router matching `dos_output_stage`.
-    if (!dos_busy(unit)) {
-        dos_sync_wpsw_unit(unit, media);
-    }
+    dos_idle_step(unit, media, false);
     if (source.status) {
         dos_status_get(unit, model, count);
     } else {

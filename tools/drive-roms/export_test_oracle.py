@@ -39,6 +39,12 @@ FAMILY_CHIPS = {
     "8250": ("901887-01.bin", "901888-01.bin"),
 }
 
+# 1 KiB 6504 controller RRIOT/MIOT ROM chips executed alongside each family.
+CONTROLLER_CHIPS = {
+    "4040": ("901466-04.bin",),
+    "8250": ("901869-01.bin",),
+}
+
 
 def parse_acme_symbols(symbols_bytes):
     """Parse ACME `--labeldump` lines into sorted `(name, address)` pairs.
@@ -106,11 +112,12 @@ def verify_drive_roms_dir(rom_dir, manifest=None):
     """Verify SHA-256 digests and sizes of cached Zimmers drive ROM chips in `rom_dir`.
 
     Args:
-        rom_dir: Directory containing `901468-14/-15/-16.bin` and `901887-01/901888-01.bin`.
+        rom_dir: Directory containing `901468-14/-15/-16.bin`, `901466-04.bin`,
+            `901887-01/901888-01.bin`, and `901869-01.bin`.
         manifest: Optional parsed `drive-emulation-roms.json` dictionary.
 
     Raises:
-        ValueError: If any required main-DOS ROM chip is missing or fails SHA-256 verification.
+        ValueError: If any required main-DOS or 6504 controller ROM chip is missing or corrupt.
     """
     if manifest is None:
         manifest = json.loads(
@@ -118,12 +125,13 @@ def verify_drive_roms_dir(rom_dir, manifest=None):
         )
     expected = {f"{entry['part']}.bin": entry for entry in manifest["drive_roms"]}
     root = Path(rom_dir)
-    for chips in FAMILY_CHIPS.values():
-        for chip_name in chips:
-            try:
-                verify.read_rom_chip(root, expected[chip_name])
-            except FileNotFoundError as error:
-                raise ValueError(f"missing drive ROM chip {root / chip_name}") from error
+    for chip_group in (FAMILY_CHIPS, CONTROLLER_CHIPS):
+        for chips in chip_group.values():
+            for chip_name in chips:
+                try:
+                    verify.read_rom_chip(root, expected[chip_name])
+                except FileNotFoundError as error:
+                    raise ValueError(f"missing drive ROM chip {root / chip_name}") from error
 
 
 def rom_checksum(data):

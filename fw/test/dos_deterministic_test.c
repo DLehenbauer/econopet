@@ -1425,13 +1425,24 @@ START_TEST(det_edge_and_recovery_paths) {
         dos_cluster_expect_status_code(&c, 0u, 0u);
     }
 
-    // (j) `FORMAT` (`N1:UNMNT,UM` and `D1=0`) on an unmounted target drive reports `21, READ ERROR` (`NO_SYNC`), not `20`.
+    // (j) `FORMAT` (`N1:UNMNT,UM` and `D1=0`) on an unmounted target drive:
+    // 4040 `FMT102` (`$073E..$0757` + `FMT105`) times out to `21, READ ERROR` (`NO_SYNC`), whereas
+    // DOS 2.7 `901887-01.bin` `$0565: LDA $40 / BMI $0565` spins forever waiting for sync on empty air!
     const dos_step_t unm_d1 = {.op = DOS_STEP_UNMOUNT, .unit = 0u, .drive = 1u};
     dos_cluster_step(&c, &unm_d1, "unmount_d1_for_format_nosync");
     dos_cluster_cmd(&c, 0u, "N1:UNMNT,UM");
-    dos_cluster_expect_status_code(&c, 0u, 21u);
-    dos_cluster_cmd(&c, 0u, "D1=0");
-    dos_cluster_expect_status_code(&c, 0u, 21u);
+    if (model == DOS_MODEL_4040) {
+        dos_cluster_expect_status_code(&c, 0u, 21u);
+        dos_cluster_cmd(&c, 0u, "D1=0");
+        dos_cluster_expect_status_code(&c, 0u, 21u);
+    } else {
+        ck_assert(dos_stalled(&c.units[0]));
+        const dos_step_t rst_fmt1 = {.op = DOS_STEP_RESET_STALLED, .unit = 0u, .unit_mask = 1u};
+        dos_cluster_step(&c, &rst_fmt1, "reset_stalled_empty_n1");
+        dos_cluster_cmd(&c, 0u, "D1=0");
+        ck_assert(dos_stalled(&c.units[0]));
+        dos_cluster_step(&c, &rst_fmt1, "reset_stalled_empty_d1");
+    }
     // Subsequent `LOAD "$1"` (`SA 0`, `LOADIR -> OPTSCH -> JAUTOI`) on still-unmounted drive 1 verifies `WPSW` stays `0`
     // after `JAUTOI` sets `NODRV = $FF` (`74` on DOS 2.7, `21` on 4040)!
     dos_cluster_open(&c, 0u, 0u, "$1");
@@ -1453,26 +1464,56 @@ START_TEST(det_edge_and_recovery_paths) {
     dos_cluster_cmd(&c, 0u, "R1:NEWNM=1:NOEXIST");
     dos_cluster_expect_status_code(&c, 0u, 62u);
 
-    // (l) `FORMAT` write fault on track 2 (`fail_write_after` past track 1's 21/29 sectors, `fail_write_count = 1`):
-    // 4040 `901468-14.bin` + `FMT105` reports `21,READ ERROR,02,00`, whereas DOS 2.7 `901887-01.bin` `$06D3/$07F8`
-    // reports `23,READ ERROR,02,02,1`, with exact `HDRS[0]` and partial-erase parity!
-    const unsigned int trk1_secs = model == DOS_MODEL_4040 ? 21u : 29u;
-    const dos_step_t arm_fmt_wr = {
-        .op = DOS_STEP_ARM_FAULT, .unit = 0u, .drive = 1u, .fail_write_after = trk1_secs + 2u, .fail_write_count = 1u};
-    dos_cluster_step(&c, &arm_fmt_wr, "arm_format_track2_write_fault");
-    dos_cluster_cmd(&c, 0u, "N1:FMTFLT,FF");
+    // (l) `FORMAT` write fault on 2nd formatted track (`fail_write_after` past track 1's 21/29 sectors, `fail_write_count = 1`):
+    // 4040 `901468-14.bin` + `FMT105` reports `21,READ ERROR,02,00`, 8050 reports `23,READ ERROR,02,02,1`, and
+    // double-sided 8250 (`901887-01.bin` `$0718..$072F` cylinder-interleaved Side 1) reports `23,READ ERROR,78,02,1`
+    // while leaving Track 2 untouched!
     {
+        const diskimage_type_t d1_type = c.bank.units[0].slots[1].io.image.type;
+        uint32_t t1s0 = 0u, t2s0 = 0u, t2s3 = 0u, t78s0 = 0u, t78s3 = 0u;
+        ck_assert(diskimage_sector_offset(d1_type, 1u, 0u, &t1s0));
+        ck_assert(diskimage_sector_offset(d1_type, 2u, 0u, &t2s0));
+        ck_assert(diskimage_sector_offset(d1_type, 2u, 3u, &t2s3));
+        c.c_disks[0][1].bytes[t1s0] = 0xa5u;
+        c.r_disks[0][1][t1s0] = 0xa5u;
+        c.c_disks[0][1].bytes[t2s0] = 0xa5u;
+        c.r_disks[0][1][t2s0] = 0xa5u;
+        c.c_disks[0][1].bytes[t2s3] = 0xa5u;
+        c.r_disks[0][1][t2s3] = 0xa5u;
+        if (model == DOS_MODEL_8250) {
+            ck_assert(diskimage_sector_offset(d1_type, 78u, 0u, &t78s0));
+            ck_assert(diskimage_sector_offset(d1_type, 78u, 3u, &t78s3));
+            c.c_disks[0][1].bytes[t78s0] = 0xa5u;
+            c.r_disks[0][1][t78s0] = 0xa5u;
+            c.c_disks[0][1].bytes[t78s3] = 0xa5u;
+            c.r_disks[0][1][t78s3] = 0xa5u;
+        }
+        const unsigned int trk1_secs = model == DOS_MODEL_4040 ? 21u : 29u;
+        const dos_step_t arm_fmt_wr = {
+            .op = DOS_STEP_ARM_FAULT, .unit = 0u, .drive = 1u, .fail_write_after = trk1_secs + 2u, .fail_write_count = 1u};
+        dos_cluster_step(&c, &arm_fmt_wr, "arm_format_track2_write_fault");
+        dos_cluster_cmd(&c, 0u, "N1:FMTFLT,FF");
         uint8_t st_buf[64] = {0};
         bool st_eoi = false;
         const size_t st_n = dos_status_stage(&c.units[0], st_buf, sizeof(st_buf) - 1u, &st_eoi);
         ck_assert_uint_gt(st_n, 16u);
+        ck_assert_uint_eq(c.c_disks[0][1].bytes[t1s0], 0x00u);
         if (model == DOS_MODEL_4040) {
             ck_assert_ptr_nonnull(strstr((const char*)st_buf, "21,READ ERROR,02,00\r"));
-        } else {
+            ck_assert_uint_eq(c.c_disks[0][1].bytes[t2s0], 0x00u);
+            ck_assert_uint_eq(c.c_disks[0][1].bytes[t2s3], 0xa5u);
+        } else if (model == DOS_MODEL_8050) {
             ck_assert_ptr_nonnull(strstr((const char*)st_buf, "23,READ ERROR,02,02,1\r"));
+            ck_assert_uint_eq(c.c_disks[0][1].bytes[t2s0], 0x00u);
+            ck_assert_uint_eq(c.c_disks[0][1].bytes[t2s3], 0xa5u);
+        } else {
+            ck_assert_ptr_nonnull(strstr((const char*)st_buf, "23,READ ERROR,78,02,1\r"));
+            ck_assert_uint_eq(c.c_disks[0][1].bytes[t78s0], 0x00u);
+            ck_assert_uint_eq(c.c_disks[0][1].bytes[t78s3], 0xa5u);
+            ck_assert_uint_eq(c.c_disks[0][1].bytes[t2s0], 0xa5u);
         }
+        dos_cluster_expect_status_code(&c, 0u, model == DOS_MODEL_4040 ? 21u : 23u);
     }
-    dos_cluster_expect_status_code(&c, 0u, model == DOS_MODEL_4040 ? 21u : 23u);
 
     // (p) Format-residue disk tail provenance across `HOST_FINALIZE`, `CONFIG_UNIT`, and `RESET_STALLED` (plus DOS 2.7
     // `MAXGAP = TLGAP` at `$2075` = `bufs[3]+0x75`):
@@ -1498,7 +1539,7 @@ START_TEST(det_edge_and_recovery_paths) {
         for (uint8_t sa = 2u; sa <= 4u; ++sa) {
             dos_cluster_close(&c, 0u, sa);
         }
-        ck_assert_uint_ne(c.c_disks[0][0].tail_prov.fmt_mask, 0u);
+        ck_assert(c.c_disks[0][0].tail_prov.active);
 
         const dos_step_t fin_prov = {.op = DOS_STEP_HOST_FINALIZE, .unit = 0u, .flag = false};
         dos_cluster_step(&c, &fin_prov, "host_finalize_preserves_tail_prov");
@@ -1537,6 +1578,167 @@ START_TEST(det_edge_and_recovery_paths) {
         c.c_disks[0][0].bytes[bam18_off + 4u] = saved_t1_free;
         c.r_disks[0][0][bam18_off + 4u] = saved_t1_free;
         dos_cluster_cmd(&c, 0u, "I0");
+    }
+
+    // (q) 6504 `HEADER` precedes `SRCH`: when a chained sector links to an out-of-range sector `(1, 99)`,
+    // matching disk IDs report `20,READ ERROR` (`NO_HEADER`), whereas a mid-open disk-ID swap reports
+    // `29, DISK ID MISMATCH` (`ID_MISMATCH` checked before `SRCH`) across 4040, 8050, and 8250!
+    {
+        uint8_t chain_payload[600];
+        memset(chain_payload, 0x5au, sizeof(chain_payload));
+        dos_cluster_open(&c, 0u, 2u, "0:BADLNK,S,W");
+        dos_cluster_write(&c, 0u, 2u, chain_payload, sizeof(chain_payload), true);
+        dos_cluster_close(&c, 0u, 2u);
+
+        const diskimage_type_t img_t = c.bank.units[0].slots[0].io.image.type;
+        const uint8_t d_trk = model == DOS_MODEL_4040 ? 18u : 39u;
+        uint32_t d1_off = 0u;
+        ck_assert(diskimage_sector_offset(img_t, d_trk, 1u, &d1_off));
+        uint8_t s1_trk = 0u, s1_sec = 0u;
+        for (unsigned int ent = 0u; ent < 8u; ++ent) {
+            const uint8_t* const de = c.c_disks[0][0].bytes + d1_off + ent * 32u + 2u;
+            if ((de[0] & 0x07u) != 0u && memcmp(de + 3u, "BADLNK", 6u) == 0) {
+                s1_trk = de[1];
+                s1_sec = de[2];
+                break;
+            }
+        }
+        ck_assert_uint_ne(s1_trk, 0u);
+        uint32_t s1_off = 0u, s2_off = 0u;
+        ck_assert(diskimage_sector_offset(img_t, s1_trk, s1_sec, &s1_off));
+        const uint8_t s2_trk = c.c_disks[0][0].bytes[s1_off];
+        const uint8_t s2_sec = c.c_disks[0][0].bytes[s1_off + 1u];
+        ck_assert(diskimage_sector_offset(img_t, s2_trk, s2_sec, &s2_off));
+        const uint8_t orig_s3_trk = c.c_disks[0][0].bytes[s2_off];
+        const uint8_t orig_s3_sec = c.c_disks[0][0].bytes[s2_off + 1u];
+
+        const uint8_t bad_trk = 1u;
+        const uint8_t bad_sec = 99u;
+        c.c_disks[0][0].bytes[s2_off] = bad_trk;
+        c.c_disks[0][0].bytes[s2_off + 1u] = bad_sec;
+        c.r_disks[0][0][s2_off] = bad_trk;
+        c.r_disks[0][0][s2_off + 1u] = bad_sec;
+
+        uint8_t sink[600];
+        dos_cluster_open(&c, 0u, 2u, "0:BADLNK,S,R");
+        (void)dos_cluster_read(&c, 0u, 2u, sink, sizeof(sink), 64u, true);
+        dos_cluster_expect_status_code(&c, 0u, 20u);
+
+        // Re-open `0:BADLNK,S,R`, consume 200 bytes while keep-alive `TLKACT` prevents DOS 2.7 `CLDCHN`
+        // (by swapping ID mid-burst before reading across the sector-2 boundary!), and verify `29`!
+        dos_cluster_open(&c, 0u, 2u, "0:BADLNK,S,R");
+        (void)dos_cluster_read(&c, 0u, 2u, sink, 200u, 64u, false);
+        const uint8_t id_off = model == DOS_MODEL_4040 ? 162u : 24u;
+        uint32_t hdr0_off = 0u;
+        ck_assert(diskimage_sector_offset(img_t, d_trk, 0u, &hdr0_off));
+        const uint8_t prev_id0 = c.c_disks[0][0].bytes[hdr0_off + id_off];
+        const uint8_t prev_id1 = c.c_disks[0][0].bytes[hdr0_off + id_off + 1u];
+        // Mutate the disk header ID directly without running `IDL1` `CLDCHN` (modeling a hot disk swap while `TLKACT != 0`).
+        c.c_disks[0][0].bytes[hdr0_off + id_off] = (uint8_t)(prev_id0 ^ 0x01u);
+        c.r_disks[0][0][hdr0_off + id_off] = (uint8_t)(prev_id0 ^ 0x01u);
+        c.oracles[0].disk[0].id[0] = (uint8_t)(prev_id0 ^ 0x01u);
+        c.units[0].media_id[0][0] = (uint8_t)(prev_id0 ^ 0x01u);
+        (void)dos_cluster_read(&c, 0u, 2u, sink, 400u, 64u, true);
+        dos_cluster_expect_status_code(&c, 0u, 29u);
+
+        c.c_disks[0][0].bytes[hdr0_off + id_off] = prev_id0;
+        c.r_disks[0][0][hdr0_off + id_off] = prev_id0;
+        c.oracles[0].disk[0].id[0] = prev_id0;
+        c.units[0].media_id[0][0] = prev_id0;
+        c.c_disks[0][0].bytes[hdr0_off + id_off + 1u] = prev_id1;
+        c.r_disks[0][0][hdr0_off + id_off + 1u] = prev_id1;
+        c.c_disks[0][0].bytes[s2_off] = orig_s3_trk;
+        c.c_disks[0][0].bytes[s2_off + 1u] = orig_s3_sec;
+        c.r_disks[0][0][s2_off] = orig_s3_trk;
+        c.r_disks[0][0][s2_off + 1u] = orig_s3_sec;
+
+        // Also verify `dos_execute_controller_io` directly on `track = 0`: mismatched `HDRS` ID returns `11`
+        // (`ID_MISMATCH`), whereas matching `HDRS` ID (populated by `SEEK` on track 1) returns `2` (`NO_HEADER`)!
+        dos_ctx_t ctl_ctx = {.unit = &c.units[0], .media = &c.bank, .unit_index = 0u, .trap_armed = true};
+        c.units[0].hdr_id[0][0] = 0u;
+        c.units[0].hdr_id[0][1] = 0u;
+        c.units[0].hdr_ts[0][0] = 0u;
+        c.units[0].hdr_ts[0][1] = 0u;
+        rom_oracle_write(&c.oracles[0], 0x1021u, 0u);
+        rom_oracle_write(&c.oracles[0], 0x1022u, 0u);
+        rom_oracle_write(&c.oracles[0], 0x1023u, 0u);
+        rom_oracle_write(&c.oracles[0], 0x1024u, 0u);
+        rom_oracle_write(&c.oracles[0], 0x1003u, DOS_JOB_READ);
+        ck_assert_uint_eq(rom_oracle_read(&c.oracles[0], 0x1003u), DOS_CTL_ID_MISMATCH);
+        ck_assert_uint_eq(dos_execute_controller_io(&ctl_ctx, DOS_JOB_READ, 0u), DOS_CTL_ID_MISMATCH);
+
+        c.units[0].hdr_ts[0][0] = 1u;
+        rom_oracle_write(&c.oracles[0], 0x1023u, 1u);
+        rom_oracle_write(&c.oracles[0], 0x1003u, DOS_JOB_SEEK);
+        ck_assert_uint_eq(dos_execute_controller_io(&ctl_ctx, DOS_JOB_SEEK, 0u), DOS_CTL_OK);
+
+        c.units[0].hdr_ts[0][0] = 0u;
+        rom_oracle_write(&c.oracles[0], 0x1023u, 0u);
+        rom_oracle_write(&c.oracles[0], 0x1003u, DOS_JOB_READ);
+        ck_assert_uint_eq(rom_oracle_read(&c.oracles[0], 0x1003u), DOS_CTL_NO_HEADER);
+        ck_assert_uint_eq(dos_execute_controller_io(&ctl_ctx, DOS_JOB_READ, 0u), DOS_CTL_NO_HEADER);
+    }
+
+    // (r) Unified `dos_host.c` bus/idle regressions:
+    // 1. Custom `LSNADR`/`TLKADR` on `dos_unit_t` is preserved across `dos_open` and `dos_input_dispatch`.
+    // 2. `dos_output_stage` followed by a DOS 2.7 media-swap `CLDCHN` before `dos_output_get` retires cleanly without
+    //    tripping `vet(sa != DOS_UNUSED)`!
+    // 3. Mid-`FORMAT` unmount between cooperative slices reports `21,READ ERROR` (`01,01,1` on DOS 2.7, `01,00` on 4040).
+    {
+        const uint16_t lsn_addr = rom_oracle_addrs(&c.oracles[0])->lsnadr;
+        const uint16_t tlk_addr = rom_oracle_addrs(&c.oracles[0])->tlkadr;
+        c.units[0].lsnadr = 0x2cu;
+        c.units[0].tlkadr = 0x4cu;
+        rom_oracle_write(&c.oracles[0], lsn_addr, 0x2cu);
+        rom_oracle_write(&c.oracles[0], tlk_addr, 0x4cu);
+        dos_open(&c.units[0], &c.bank, 0u, 2u, (const uint8_t*)"#", 1u);
+        ck_assert_int_eq(rom_oracle_command(&c.oracles[0], 2u, true, (const uint8_t*)"#", 1u), ROM_ORACLE_IDLE);
+        ck_assert_uint_eq(c.units[0].lsnadr, 0x2cu);
+        ck_assert_uint_eq(c.units[0].tlkadr, 0x4cu);
+        dos_cluster_assert_parity(&c, "custom_lsnadr_preserved");
+        (void)dos_close(&c.units[0], &c.bank, model, 2u);
+        ck_assert_int_eq(rom_oracle_close(&c.oracles[0], 2u), ROM_ORACLE_IDLE);
+        c.units[0].lsnadr = 0x28u;
+        c.units[0].tlkadr = 0x48u;
+        rom_oracle_write(&c.oracles[0], lsn_addr, 0x28u);
+        rom_oracle_write(&c.oracles[0], tlk_addr, 0x48u);
+
+        // Stage a byte on an open reader, trigger DOS 2.7 `WPSW -> CLDCHN` via disk swap, then call `dos_output_get`!
+        dos_cluster_open(&c, 0u, 2u, "0:BADLNK,S,R");
+        uint8_t stg_buf[8];
+        bool stg_eoi = false;
+        dos_source_t stg_src = {0};
+        const unsigned int stg_n = dos_output_stage(&c.units[0], &c.bank, 2u, stg_buf, sizeof(stg_buf), &stg_eoi, &stg_src);
+        ck_assert_uint_gt(stg_n, 0u);
+        const dos_step_t swap_close = {.op = DOS_STEP_SWAP_DISK_ID, .unit = 0u, .drive = 0u, .disk_id = {'S', 'W'}};
+        dos_cluster_step(&c, &swap_close, "swap_closes_staged_channel_on_dos27");
+        if (model != DOS_MODEL_4040) {
+            ck_assert_uint_eq(c.units[0].lintab[2], DOS_UNUSED);
+            dos_output_get(&c.units[0], &c.bank, model, stg_src, stg_n);
+        } else {
+            dos_cluster_close(&c, 0u, 2u);
+        }
+        dos_cluster_assert_parity(&c, "after_staged_channel_cldchn_commit");
+
+        // Mid-`FORMAT` unmount on C (`dos_format_work` slice boundary) reports `21,READ ERROR,01,01,1` (DOS 2.7) / `01,00` (4040)!
+        dos_input_address(&c.units[0], &c.bank, model, 0x6fu, true);
+        const char* const mfmt = "N1:MIDUNM,MU";
+        for (size_t i = 0u; mfmt[i] != '\0'; ++i) {
+            dos_input_put(&c.units[0], (uint8_t)mfmt[i], mfmt[i + 1u] == '\0');
+        }
+        dos_input_dispatch(&c.units[0], &c.bank, 0u);
+        ck_assert(dos_work_pending(&c.units[0]));
+        dos_work(&c.units[0], &c.bank);
+        c.c_disks[0][1].mounted = false;
+        c.bank.units[0].slots[1] = (dos_media_slot_t){0};
+        while (dos_work_pending(&c.units[0])) {
+            dos_work(&c.units[0], &c.bank);
+        }
+        uint8_t mf_st[64] = {0};
+        bool mf_eoi = false;
+        (void)dos_status_stage(&c.units[0], mf_st, sizeof(mf_st) - 1u, &mf_eoi);
+        ck_assert_ptr_nonnull(strstr((const char*)mf_st,
+                                     model == DOS_MODEL_4040 ? "21,READ ERROR,01,00\r" : "21,READ ERROR,01,01,1\r"));
     }
 
     dos_cluster_cleanup(&c);

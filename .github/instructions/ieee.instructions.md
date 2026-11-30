@@ -185,10 +185,11 @@ before relying on its results.
   and measure independent C line/branch coverage with
   `python3 tools/drive-roms/dos_coverage.py --suite both`.
 
-The oracle executes DOS ROM code but models controller jobs. ROM parity does
-not establish IEEE-488 electrical behavior, handshake timing, or host mount
-and flush durability. Keep the hardware evidence and system tests required
-for those boundaries.
+The oracle executes both main 6502 DOS ROMs and 6504 controller ROMs
+(`901466-04` and `901869-01`, including uploaded formatter and initialization
+payloads). ROM parity does not establish IEEE-488 electrical behavior,
+handshake timing, or host mount and flush durability. Keep the hardware
+evidence and system tests required for those boundaries.
 
 ## Source Comment Style
 
