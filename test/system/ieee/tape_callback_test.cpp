@@ -247,3 +247,64 @@ TEST_F(FirmwareTest, DrivePrgLoadsThroughProductionTapeCallback) {
     }
     bp_remove(ReturnBreakpoint);
 }
+
+/** Verify virtual tape PRG loading coexists cleanly when a virtual IEEE disk is mounted. */
+TEST_F(FirmwareTest, DrivePrgLoadsThroughProductionTapeCallbackWithVirtualDiskMounted) {
+    constexpr char PrgPath[] = "/prg/drive-test.prg";
+    constexpr uint16_t LoadBreakpoint = 0x03a0;
+    constexpr uint16_t ReturnBreakpoint = 0x03b0;
+    constexpr uint16_t FilenameAddress = 0x0380;
+    constexpr uint8_t EndAddressLow = 0xc9;
+    constexpr uint8_t EndAddressHigh = 0xca;
+    constexpr uint8_t FilenameLength = 0xb7;
+    constexpr uint8_t DeviceNumber = 0xba;
+    constexpr uint8_t FilenamePointer = 0xbb;
+
+    firmware.mount(disk_fixture::D64::empty(), "coexist.d64");
+
+    std::ifstream input(ECONOPET_DRIVE_TEST_PRG, std::ios::binary);
+    ASSERT_TRUE(input);
+    const std::vector<uint8_t> image{std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>()};
+    ASSERT_GT(image.size(), 2u);
+
+    TapeCallbackCleanup cleanup(PrgPath, ReturnBreakpoint);
+    cleanup.register_file(image);
+    system.cpu().assert_reset();
+    system.load_rom_set(test_rom::Set::Rom4);
+
+    tape_config_t config{};
+    config.ld210 = ReturnBreakpoint;
+    config.bp_addr = LoadBreakpoint;
+    config.eal = EndAddressLow;
+    config.eah = EndAddressHigh;
+    config.fnlen = FilenameLength;
+    config.devnum = DeviceNumber;
+    config.fnadr = FilenamePointer;
+    tape_init(&config);
+
+    system.poke(SramAddress{DeviceNumber}, 1);
+    system.poke(SramAddress{FilenameLength}, 10);
+    system.poke(SramAddress{FilenamePointer}, static_cast<uint8_t>(FilenameAddress));
+    system.poke(SramAddress{FilenamePointer + 1}, static_cast<uint8_t>(FilenameAddress >> 8));
+    constexpr std::string_view Name{"DRIVE-TEST"};
+    for (size_t i = 0; i < Name.size(); ++i) {
+        system.poke(SramAddress{static_cast<uint16_t>(FilenameAddress + i)}, static_cast<uint8_t>(Name[i]));
+    }
+
+    FakeBreakpoint* const load = find_breakpoint(LoadBreakpoint);
+    ASSERT_NE(load, nullptr);
+    const bp_result_t loaded = load->callback(LoadBreakpoint, load->context);
+    ASSERT_EQ(loaded.pc, TAPE_BUFFER);
+    EXPECT_TRUE(loaded.rearm);
+
+    const uint16_t load_address = static_cast<uint16_t>(image[0] | (image[1] << 8));
+    EXPECT_EQ(system.peek(SramAddress{load_address}), image[2]);
+    EXPECT_EQ(system.peek(SramAddress{static_cast<uint16_t>(load_address + image.size() - 3)}), image.back());
+
+    FakeBreakpoint* const returning = find_breakpoint(ReturnBreakpoint);
+    ASSERT_NE(returning, nullptr);
+    const bp_result_t restored = returning->callback(ReturnBreakpoint, returning->context);
+    EXPECT_EQ(restored.pc, ReturnBreakpoint);
+    EXPECT_FALSE(restored.rearm);
+    bp_remove(ReturnBreakpoint);
+}

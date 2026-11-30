@@ -10,6 +10,7 @@
 #include "fatal_error_test.h"
 #include "diskimage_test.h"
 #include "display_test.h"
+#include "diag_ieee_test.h"
 #include "diag_test.h"
 #include "dos_media_test.h"
 #include "dos_rel_test.h"
@@ -78,6 +79,7 @@ int run_suite() {
     srunner_add_suite(sr2, cpu_suite());
     srunner_add_suite(sr2, fatal_error_suite());
     srunner_add_suite(sr2, diag_fatal_suite());
+    srunner_add_suite(sr2, diag_ieee_suite());
     srunner_add_suite(sr2, config_parser_fatal_suite());
     srunner_add_suite(sr2, ieee_drive_fatal_suite());
     srunner_add_suite(sr2, global_suite());

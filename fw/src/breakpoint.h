@@ -66,12 +66,21 @@ void bp_set(uint16_t addr, bp_callback_t callback, void* context);
 // breakpoint exists at 'addr'.
 bool bp_remove(uint16_t addr);
 
+/** Optional service callback invoked on each status poll inside bp_run_to_polling(). */
+typedef void (*bp_poll_fn)(void* context);
+
 /**
  * Run a halted/reset CPU until it reaches addr, times out, or stops at another
  * breakpoint. The temporary patch and halt are always cleared before return,
  * and the CPU remains halted. The target instruction is not executed.
  */
 bp_run_result_t bp_run_to(uint16_t addr, uint64_t timeout_us);
+
+/**
+ * Like bp_run_to(), invoking on_poll(context) before each FPGA status check when
+ * on_poll is non-NULL so callers can service virtual peripherals while waiting.
+ */
+bp_run_result_t bp_run_to_polling(uint16_t addr, uint64_t timeout_us, bp_poll_fn on_poll, void* context);
 
 // Check for breakpoint hits and handle them. Call this periodically from the
 // main loop.

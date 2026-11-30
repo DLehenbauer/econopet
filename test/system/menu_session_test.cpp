@@ -302,3 +302,65 @@ TEST_F(FirmwareTest, MenuMountAndUnmountSynchronizePhysicalIeeeDirections) {
     EXPECT_EQ(system.io().pia2().state().pb.ddr, 0x00u);
     EXPECT_TRUE(system.io().pia2().cb2());
 }
+
+/** Verify menu Reset/Config restore does not drive stale shadows and hot-park/restore clear PIA2 IRQ flags. */
+TEST_F(FirmwareTest, MenuResetRestoreAndHotParkKeepPhysicalIeeeQuiet) {
+    const econopet::CpuAddress entry{0x0300};
+    const auto code = std::to_array<uint8_t>({
+        0x78,                         // SEI
+        0xa9, 0x1e, 0x8d, 0x42, 0xe8, // LDA #$1E : STA $E842
+        0xa9, 0x00, 0x8d, 0x23, 0xe8, // LDA #$00 : STA $E823
+        0xa9, 0xff, 0x8d, 0x22, 0xe8, // LDA #$FF : STA $E822 (DDRB)
+        0xa9, 0x35, 0x8d, 0x21, 0xe8, // LDA #$35 : STA $E821 (NDAC low, CA1 IRQ enabled)
+        0xa9, 0x34, 0x8d, 0x23, 0xe8, // LDA #$34 : STA $E823 (DAV low)
+        0xa9, 0x3c, 0x8d, 0x22, 0xe8, // LDA #$3C : STA $E822 (DIO=$3C)
+        0xa9, 0x16, 0x8d, 0x40, 0xe8, // LDA #$16 : STA $E840 (ATN/NRFD released, CASS2 motor off)
+        0x4c, 0x24, 0x03,             // JMP $0324 (idle loop)
+    });
+    for (size_t index = 0; index < code.size(); ++index) {
+        system.poke(econopet::SramAddress{entry.value() + index}, code[index]);
+    }
+
+    firmware.mount(disk_fixture::D64::empty(), "menu.d64");
+    ASSERT_TRUE(ieee_drive_unmount_all());
+    system.cpu(CPU_SOFT_6502).prepare();
+    system_state.video_source = video_source_pet;
+    system.cpu(CPU_SOFT_6502).start(entry);
+    system.tick(4096);
+
+    // Hot-mount in menu and resume: retirement pulses physical ATN, then parking must leave PIA2 IRQA1/IRQB1 clear.
+    ASSERT_TRUE(system_suspend());
+    ASSERT_EQ(ieee_drive_try_mount(0, "menu.d64", nullptr), DOS_MEDIA_OK);
+    system_restore(true);
+    EXPECT_EQ(system.io().pia2().state().pa.cr & M6520_CR_IRQ1, 0u);
+    EXPECT_EQ(system.io().pia2().state().pb.cr & M6520_CR_IRQ1, 0u);
+    EXPECT_EQ(system.io().pia2().state().pb.ddr, 0x00u);
+    EXPECT_EQ(system.io().via().state().pb.ddr & 0x06u, 0x00u);
+
+    // Arm a stale physical PIA2 IRQA1 latch while mounted, eject, and resume (resume == true):
+    // unmount restoration must clear IRQA1 before restoring guest CRA ($35 with IRQ enable bit 0 set).
+    ASSERT_TRUE(system_suspend());
+    system.io().pia2().inputs([](econopet::io::Inputs& in) { in.ca1 = false; });
+    system.tick(256);
+    system.io().pia2().inputs([](econopet::io::Inputs& in) { in.ca1 = true; });
+    system.tick(256);
+    ASSERT_NE(system.io().pia2().state().pa.cr & M6520_CR_IRQ1, 0u);
+    ASSERT_TRUE(ieee_drive_unmount_all());
+    system_restore(true);
+    EXPECT_EQ(system.io().pia2().state().pa.cr & 0x3fu, 0x35u);
+    EXPECT_EQ(system.io().pia2().state().pa.cr & M6520_CR_IRQ1, 0u);
+    EXPECT_TRUE(system.snapshot().io_irq_ni);
+
+    // Re-mount, then eject and exit via Reset / Change Config (resume == false):
+    // physical PIA2/VIA must remain parked instead of driving stale virtual shadows before pet_reset().
+    ASSERT_TRUE(system_suspend());
+    ASSERT_EQ(ieee_drive_try_mount(0, "menu.d64", nullptr), DOS_MEDIA_OK);
+    system_restore(true);
+    ASSERT_TRUE(system_suspend());
+    ASSERT_TRUE(ieee_drive_unmount_all());
+    system_restore(false);
+    EXPECT_EQ(system.io().pia2().state().pb.ddr, 0x00u);
+    EXPECT_TRUE(system.io().pia2().ca2());
+    EXPECT_TRUE(system.io().pia2().cb2());
+    EXPECT_EQ(system.io().via().state().pb.ddr & 0x06u, 0x00u);
+}

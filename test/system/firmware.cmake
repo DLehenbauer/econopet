@@ -16,6 +16,7 @@ function(add_system_test_yaml)
 endfunction()
 
 add_system_test_yaml()
+include("${ECONOPET_ROOT}/fw/cmake/Add6502BlobHeader.cmake")
 include("${ECONOPET_ROOT}/fw/cmake/DosSources.cmake")
 econopet_get_dos_sources(DOS_ENGINE_SOURCES "${ECONOPET_ROOT}/fw/src/ieee")
 
@@ -24,6 +25,7 @@ add_library(econopet_host_firmware STATIC
     firmware.cpp
     "${ECONOPET_ROOT}/fw/src/config/config.c"
     "${ECONOPET_ROOT}/fw/src/driver_io.c"
+    "${ECONOPET_ROOT}/fw/src/system/state.c"
     ieee/ieee_drive_spi_adapter.cpp
     ieee/ieee_drive_log_stub.c
     "${ECONOPET_ROOT}/fw/src/ieee/ieee_drive.c"
@@ -56,9 +58,8 @@ add_library(econopet_menu_firmware STATIC
     "${ECONOPET_ROOT}/fw/src/input/pet_keyboard.c"
     "${ECONOPET_ROOT}/fw/src/driver_sync.c"
     "${ECONOPET_ROOT}/fw/src/system/system.c"
-    "${ECONOPET_ROOT}/fw/src/system/state.c"
     "${ECONOPET_ROOT}/fw/src/roms/roms.c")
-target_compile_options(econopet_menu_firmware PRIVATE -fexceptions -ffunction-sections)
+target_compile_options(econopet_menu_firmware PRIVATE -fexceptions -ffunction-sections -fdata-sections)
 target_link_libraries(econopet_menu_firmware PUBLIC econopet_host_firmware PRIVATE yaml)
 target_include_directories(econopet_menu_firmware PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
 add_executable(econopet_menu_tests menu_session_test.cpp menu_platform.cpp framework/scheduler.cpp)
@@ -87,6 +88,35 @@ gtest_discover_tests(econopet_menu_tests TEST_PREFIX "menu."
     PROPERTIES LABELS "sys\\;system\\;board\\;firmware"
         ${SYSTEM_TEST_ENV_PROPERTIES} TIMEOUT ${SYSTEM_TEST_TIMEOUT_SECONDS})
 
+# Execute 'test ieee' against production gateware and fitted 6520/6522 chips in its own isolated binary.
+add_executable(econopet_diag_ieee_tests
+    diag_ieee_board_test.cpp menu_platform.cpp framework/scheduler.cpp
+    "${ECONOPET_ROOT}/fw/src/breakpoint.c"
+    "${ECONOPET_ROOT}/fw/src/cpu.c"
+    "${ECONOPET_ROOT}/fw/src/diag/diag.c"
+    "${ECONOPET_ROOT}/fw/src/diag/ieee.c")
+add_6502_blob_header(econopet_diag_ieee_tests
+    "${ECONOPET_ROOT}/fw/src/diag/ieee_worker.c"
+    "${ECONOPET_ROOT}/fw/src/diag/ieee_worker_entry.s"
+    "${ECONOPET_ROOT}/fw/src/diag/ieee_worker.cfg"
+    "${CMAKE_CURRENT_BINARY_DIR}/diag/ieee_worker_blob.h")
+target_compile_options(econopet_diag_ieee_tests PRIVATE
+    $<$<COMPILE_LANGUAGE:C>:-fexceptions> -ffunction-sections -fdata-sections)
+target_compile_features(econopet_diag_ieee_tests PRIVATE cxx_std_23 c_std_11)
+target_include_directories(econopet_diag_ieee_tests PRIVATE
+    "${CMAKE_CURRENT_BINARY_DIR}" "${ECONOPET_ROOT}/prgs" "${ECONOPET_ROOT}/prgs/include")
+target_link_libraries(econopet_diag_ieee_tests PRIVATE econopet_menu_firmware yaml GTest::gtest_main)
+target_link_options(econopet_diag_ieee_tests PRIVATE
+    -Wl,--gc-sections -Wl,--wrap=time_us_64 -Wl,--wrap=sleep_us
+    -Wl,--wrap=menu_browser_abandon_scan -Wl,--wrap=pet_wait_for_storage_idle
+    -Wl,--wrap=diag_scratch_purge -Wl,--wrap=diag_scratch_ensure_dirs
+    -Wl,--wrap=diskimage_create_file)
+set_target_properties(econopet_diag_ieee_tests PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${BOARD_RUNTIME_DIR}")
+gtest_discover_tests(econopet_diag_ieee_tests TEST_PREFIX "diag_ieee."
+    WORKING_DIRECTORY "${BOARD_RUNTIME_DIR}" DISCOVERY_TIMEOUT ${SYSTEM_DISCOVERY_TIMEOUT_SECONDS}
+    PROPERTIES LABELS "sys\\;system\\;board\\;firmware"
+        ${SYSTEM_TEST_ENV_PROPERTIES} TIMEOUT ${SYSTEM_TEST_TIMEOUT_SECONDS})
+
 # Replay external reference transactions without making private ROMs CTest inputs.
 add_executable(econopet_drive_reference ieee/reference_replay.cpp framework/scheduler.cpp)
 target_compile_features(econopet_drive_reference PRIVATE cxx_std_23)
@@ -103,7 +133,7 @@ add_executable(econopet_firmware_tests
     econopet_top_smoke.cpp firmware_test.cpp waterloo_keyboard_test.cpp os9_keyboard_test.cpp ieee/drive_test.cpp
     ieee/commodore_rom_test.cpp ieee/waterloo_rom_test.cpp ieee/drive_prg_transport_test.cpp
     ieee/tape_callback_test.cpp framework/scheduler.cpp
-    "${ECONOPET_ROOT}/fw/src/global.c" "${ECONOPET_ROOT}/fw/src/system/state.c" "${ECONOPET_ROOT}/fw/src/tape.c"
+    "${ECONOPET_ROOT}/fw/src/global.c" "${ECONOPET_ROOT}/fw/src/tape.c"
     "${ECONOPET_ROOT}/fw/src/tape_dir.c" "${ECONOPET_ROOT}/fw/src/cbm/petscii.c")
 add_dependencies(econopet_firmware_tests drive-test-prg)
 target_compile_features(econopet_firmware_tests PRIVATE cxx_std_23)

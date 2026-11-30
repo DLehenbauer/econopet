@@ -80,14 +80,24 @@ external IEEE-488 connector while preserving physical cassette and keyboard I/O:
 - In gateware (`ieee.sv` and `main.sv`), external `PIA2` chip-selects (`$E820`
   through `$E823`) and `VIA DDRB` (`$E842`) writes are suppressed while `VIA
   ORB` (`$E840`) and `PIA1` writes pass through untouched. Virtual IEEE inputs
-  are injected on `$E820-$E823`, `$E840`, `$E842`, and `$E810` (while `DAV` or
-  `EOI` is actively asserted). Injected `$E810` reads retain the cassette switch
-  bits (`PA5:4`) from the last unclaimed physical `ORA` read (initially both
-  released), while physical `PIA1` chip-selects (including live switch changes
-  and `IRQA1` clearing in `CRA[7]`) take effect on unclaimed idle and inter-byte
-  `$E810` reads rather than during an active `DAV`/`EOI` assertion window
-  (concurrent physical cassette tape reads during active virtual IEEE transfers
-  are not supported).
+  are injected on `$E820-$E823`, `$E840` (keeping `PB5` `VERT` non-inverted to
+  match physical `BJIFFY`), `$E842`, and `$E810` (while `DAV` or `EOI` is
+  actively asserted) by muting transceiver `U8` (`~IO_OE`) while still
+  asserting external `PIA1` and `VIA` chip-selects on reads so `BIT/LDA $E810`
+  (Cassette #1 `CA1`) and `BIT/LDA $E840` (Cassette #2 / User Port `CB1`/`CB2`)
+  clear physical interrupt flags even during virtual IEEE activity. Injected
+  `$E810` reads retain the cassette switch bits (`PA5:4`) from the last
+  unclaimed physical `ORA` read (initially both released) and refresh them on
+  unclaimed idle and inter-byte `$E810` reads.
+- On hardware, the built-in `test ieee` CLI diagnostic (`fw/src/diag/ieee.c`,
+  requiring an unconnected external IEEE port) first verifies physical IEEE-488
+  open-collector loopback, termination, `PIA2 CA1` (`ATN`) edge detection, and
+  pin-to-pin isolation with virtual drives disabled, then cycles a scratch D64
+  across all eight virtual drive slots (`U8/D0` through `U11/D1`) while reading
+  physical `PIA1`/`PIA2`/`VIA` over the I/O bridge to confirm write/RMW/read-CS
+  isolation, `PIA1`/`VIA` read IRQ clearing, `VIA PB5` (`VERT`) polarity, `VIA`
+  cassette `DDRB` synchronization, hot-mount retirement, and unmount shadow
+  restoration.
 
 Firmware-initiated PET resets reset DOS/channel state and flush the FPGA's IEEE
 FIFOs before releasing the CPU, without ejecting mounted images. This is the
