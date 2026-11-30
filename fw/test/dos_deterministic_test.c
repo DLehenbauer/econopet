@@ -1513,9 +1513,8 @@ START_TEST(det_edge_and_recovery_paths) {
         // Full `FORMAT` (`N0:CLEANED,CL`) erases the entire image and clears stale `tail_prov`!
         dos_cluster_cmd(&c, 0u, "N0:CLEANED,CL");
         dos_cluster_expect_status_code(&c, 0u, 0u);
-        ck_assert_uint_eq(c.c_disks[0][0].tail_prov.fmt_mask, 0u);
-        ck_assert_uint_eq(c.c_disks[0][0].tail_prov.dos27_snap_count, 0u);
-        ck_assert(!c.c_disks[0][0].tail_prov.cntlri_buf0);
+        static const rom_oracle_tail_prov_t zero_prov = {0};
+        ck_assert_mem_eq(&c.c_disks[0][0].tail_prov, &zero_prov, sizeof(zero_prov));
     }
 
     // (o) 4040 `MO10` (`DOS_4040/close#L133-L143`): `STY SECTOR` (`0`) precedes `JSR AVCK`, so `71,DIR ERROR`

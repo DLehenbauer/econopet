@@ -160,10 +160,10 @@ typedef struct {
     uint8_t fmt_mask;
     /** True when DOS 2.7 `DSKINT:CTEST1` `CNTLRI` (`$C370..$C46F`) residue was written onto this disk image. */
     bool cntlri_buf0;
-    /** Number of recorded `(trk, sec, tlgap)` DOS 2.7 `bufs[3]` parameter snapshots (`0..8`). */
-    uint8_t dos27_snap_count;
-    /** Recorded `(FMTTRK, FMTTRK+1, TLGAP)` triples active when `bufs[3]` wrote to this disk image. */
-    uint8_t dos27_snaps[8][3];
+    /** Exact 256-value bitsets of DOS 2.7 `FMTTRK` (`$2070`), `FMTTRK+1` (`$2071`), and `TLGAP` (`$2075`) seen. */
+    uint8_t fmt_trk_seen[32];
+    uint8_t fmt_sec_seen[32];
+    uint8_t fmt_tlgap_seen[32];
 } rom_oracle_tail_prov_t;
 
 /** One ACME symbol name and 16-bit value parsed from a generated `.sym` file. */

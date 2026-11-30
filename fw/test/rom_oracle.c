@@ -262,19 +262,12 @@ void rom_oracle_record_tail_prov(const rom_oracle_t* const oracle, rom_oracle_ta
         }
     }
     if (oracle->model != DOS_MODEL_4040 && (active_mask & 0x08u) != 0u) {
-        for (uint8_t i = 0u; i < prov->dos27_snap_count; ++i) {
-            if (prov->dos27_snaps[i][0] == oracle->dos27_fmt_ts[0] &&
-                prov->dos27_snaps[i][1] == oracle->dos27_fmt_ts[1] &&
-                prov->dos27_snaps[i][2] == oracle->dos27_fmt_tlgap) {
-                return;
-            }
-        }
-        if (prov->dos27_snap_count < count_of(prov->dos27_snaps)) {
-            const uint8_t idx = prov->dos27_snap_count++;
-            prov->dos27_snaps[idx][0] = oracle->dos27_fmt_ts[0];
-            prov->dos27_snaps[idx][1] = oracle->dos27_fmt_ts[1];
-            prov->dos27_snaps[idx][2] = oracle->dos27_fmt_tlgap;
-        }
+        const uint8_t trk = oracle->dos27_fmt_ts[0];
+        const uint8_t sec = oracle->dos27_fmt_ts[1];
+        const uint8_t gap = oracle->dos27_fmt_tlgap;
+        prov->fmt_trk_seen[trk >> 3u] |= (uint8_t)(1u << (trk & 7u));
+        prov->fmt_sec_seen[sec >> 3u] |= (uint8_t)(1u << (sec & 7u));
+        prov->fmt_tlgap_seen[gap >> 3u] |= (uint8_t)(1u << (gap & 7u));
     }
 }
 
@@ -291,15 +284,12 @@ bool rom_oracle_matches_tail_prov(const rom_oracle_t* const oracle, const rom_or
         }
         if (oracle->model != DOS_MODEL_4040 && b == 3u &&
             (offset == 0x70u || offset == 0x71u || offset == 0x73u || offset == 0x75u)) {
-            if (offset == 0x73u && value == 0u) {
+            const uint8_t bit = (uint8_t)(1u << (value & 7u));
+            if ((offset == 0x70u && (prov->fmt_trk_seen[value >> 3u] & bit) != 0u) ||
+                (offset == 0x71u && (prov->fmt_sec_seen[value >> 3u] & bit) != 0u) ||
+                (offset == 0x73u && value == 0u) ||
+                (offset == 0x75u && (prov->fmt_tlgap_seen[value >> 3u] & bit) != 0u)) {
                 return true;
-            }
-            for (uint8_t i = 0u; i < prov->dos27_snap_count; ++i) {
-                if ((offset == 0x70u && value == prov->dos27_snaps[i][0]) ||
-                    (offset == 0x71u && value == prov->dos27_snaps[i][1]) ||
-                    (offset == 0x75u && value == prov->dos27_snaps[i][2])) {
-                    return true;
-                }
             }
             continue;
         }
