@@ -5,6 +5,7 @@
 #include "driver.h"
 
 #include "fatal.h"
+#include "system/state.h"
 
 #define PET_IO_FIRST 0xe810u
 #define PET_IO_LAST 0xe84fu
@@ -38,3 +39,26 @@ void set_cpu(const cpu_state_t state) { spi_write_at(ECONOPET_WB_CPU_ADDR, (uint
 
 /** Read guest control flags. */
 cpu_state_t get_cpu(void) { return (cpu_state_t)(spi_read_at(ECONOPET_WB_CPU_ADDR) & ECONOPET_REG_CPU_MASK); }
+
+/** Select which CPU core owns the PET bus and clear SuperPET I/O decode (stock PET mode). */
+void set_cpu_type(const cpu_type_t cpu) {
+    spi_write_at(ECONOPET_WB_CPU_SEL_ADDR, (uint8_t)cpu);
+}
+
+/** Select which CPU core owns the PET bus alongside optional SuperPET I/O decode. */
+void set_cpu_type_machine(const cpu_type_t cpu, const bool superpet_io) {
+    spi_write_at(ECONOPET_WB_CPU_SEL_ADDR, (uint8_t)cpu | (superpet_io ? ECONOPET_CPU_SEL_SUPERPET_IO_MASK : 0u));
+}
+
+/** Read the latched 16-bit address where the FPGA halted on an STP opcode fetch. */
+uint16_t bp_hit_addr(void) {
+    const uint8_t lo = spi_read_at(ECONOPET_WB_BP_LO_ADDR);
+    const uint8_t hi = spi_read_at(ECONOPET_WB_BP_HI_ADDR);
+    return (uint16_t)(((uint16_t)hi << 8u) | lo);
+}
+
+/** Clear the FPGA breakpoint halt latch and mirror the cleared flag in system_state. */
+void bp_clear_halt(void) {
+    spi_write_at(ECONOPET_WB_BP_CTL_ADDR, ECONOPET_REG_BP_CTL_CLEAR_MASK);
+    system_state.bp_halted = false;
+}

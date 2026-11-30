@@ -41,6 +41,21 @@ void system_reset_guest(void);
  */
 void system_park_ieee_io(void);
 /**
+ * Retire any active external IEEE-488 peripheral session and park physical
+ * VIA PB2:1 and PIA2 as inputs while the CPU is halted without pulsing RESB.
+ */
+void system_hot_park_ieee_io(void);
+/**
+ * Forward non-IEEE guest VIA DDRB bits from $7000F to physical VIA while the
+ * CPU is halted, keeping VIA PB2:1 (ATN/NRFD) parked as inputs.
+ */
+void system_sync_parked_via_ddrb(void);
+/**
+ * Restore physical PIA2 and VIA registers from $70008-$7000F guest shadows
+ * while the CPU is halted after all virtual IEEE drives are unmounted.
+ */
+void system_restore_unmounted_ieee_io(void);
+/**
  * Lazily forward non-IEEE guest VIA DDRB updates snooped in $7000F to physical
  * VIA when virtual IEEE emulation is active in guest mode.
  */

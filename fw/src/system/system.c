@@ -222,6 +222,71 @@ void system_park_ieee_io(void) {
     park_pia2_inputs(true);
 }
 
+void system_hot_park_ieee_io(void) {
+    // Reconstruct non-IEEE VIA directions from the guest snoop, retire external peers, and park.
+    vet(!(get_cpu() & CPU_READY), "hot-parking IEEE I/O while CPU is ready");
+    const uint8_t guest_ddrb = spi_read_at(ECONOPET_WB_IEEE_VIA_DDRB_ADDR);
+    const uint8_t parked_ddrb = (uint8_t)(guest_ddrb & ~ECONOPET_VIA_PORTB_IEEE_OUT_MASK);
+    retire_physical_ieee_bus(parked_ddrb);
+    pet_io_write(ECONOPET_VIA_DDRB_ADDR, parked_ddrb);
+    parked_via_ddrb = parked_ddrb;
+    park_pia2_inputs(true);
+}
+
+void system_sync_parked_via_ddrb(void) {
+    // Apply the settled non-IEEE guest VIA DDRB bits while keeping PB2:1 parked as inputs.
+    vet(!(get_cpu() & CPU_READY), "syncing parked VIA DDRB while CPU is ready");
+    const uint8_t settled_ddrb =
+        (uint8_t)(spi_read_at(ECONOPET_WB_IEEE_VIA_DDRB_ADDR) & ~ECONOPET_VIA_PORTB_IEEE_OUT_MASK);
+    pet_io_write(ECONOPET_VIA_DDRB_ADDR, settled_ddrb);
+    parked_via_ddrb = settled_ddrb;
+}
+
+void system_restore_unmounted_ieee_io(void) {
+    // Read the contiguous guest PIA2 and VIA shadow block snooped by ieee.sv.
+    vet(!(get_cpu() & CPU_READY), "restoring unmounted IEEE I/O while CPU is ready");
+    enum {
+        SHADOW_PIA2_ORA = 0,
+        SHADOW_PIA2_DDRA,
+        SHADOW_PIA2_CRA,
+        SHADOW_PIA2_ORB,
+        SHADOW_PIA2_DDRB,
+        SHADOW_PIA2_CRB,
+        SHADOW_VIA_ORB,
+        SHADOW_VIA_DDRB,
+        SHADOW_COUNT,
+    };
+    static_assert(
+        ECONOPET_WB_IEEE_PIA2_DDRA_ADDR == ECONOPET_WB_IEEE_PIA2_ORA_ADDR + SHADOW_PIA2_DDRA &&
+            ECONOPET_WB_IEEE_PIA2_CRA_ADDR == ECONOPET_WB_IEEE_PIA2_ORA_ADDR + SHADOW_PIA2_CRA &&
+            ECONOPET_WB_IEEE_PIA2_ORB_ADDR == ECONOPET_WB_IEEE_PIA2_ORA_ADDR + SHADOW_PIA2_ORB &&
+            ECONOPET_WB_IEEE_PIA2_DDRB_ADDR == ECONOPET_WB_IEEE_PIA2_ORA_ADDR + SHADOW_PIA2_DDRB &&
+            ECONOPET_WB_IEEE_PIA2_CRB_ADDR == ECONOPET_WB_IEEE_PIA2_ORA_ADDR + SHADOW_PIA2_CRB &&
+            ECONOPET_WB_IEEE_VIA_ORB_ADDR == ECONOPET_WB_IEEE_PIA2_ORA_ADDR + SHADOW_VIA_ORB &&
+            ECONOPET_WB_IEEE_VIA_DDRB_ADDR == ECONOPET_WB_IEEE_PIA2_ORA_ADDR + SHADOW_VIA_DDRB,
+        "IEEE guest I/O shadow registers must remain contiguous");
+    uint8_t shadow[SHADOW_COUNT];
+    spi_read(ECONOPET_WB_IEEE_PIA2_ORA_ADDR, sizeof(shadow), shadow);
+
+    // Program PIA2 Port A/B output latches before enabling DDRs and control modes to avoid bus glitches.
+    pet_io_write(ECONOPET_PIA2_CRA_ADDR, ECONOPET_PIA_CONTROL_DATA_SELECT_MASK);
+    pet_io_write(ECONOPET_PIA2_PORTA_ADDR, shadow[SHADOW_PIA2_ORA]);
+    pet_io_write(ECONOPET_PIA2_CRA_ADDR, 0x00u);
+    pet_io_write(ECONOPET_PIA2_PORTA_ADDR, shadow[SHADOW_PIA2_DDRA]);
+    pet_io_write(ECONOPET_PIA2_CRA_ADDR, (uint8_t)(shadow[SHADOW_PIA2_CRA] & ECONOPET_PIA_CONTROL_WRITABLE_MASK));
+
+    pet_io_write(ECONOPET_PIA2_CRB_ADDR, ECONOPET_PIA_CONTROL_DATA_SELECT_MASK);
+    pet_io_write(ECONOPET_PIA2_PORTB_ADDR, shadow[SHADOW_PIA2_ORB]);
+    pet_io_write(ECONOPET_PIA2_CRB_ADDR, 0x00u);
+    pet_io_write(ECONOPET_PIA2_PORTB_ADDR, shadow[SHADOW_PIA2_DDRB]);
+    pet_io_write(ECONOPET_PIA2_CRB_ADDR, (uint8_t)(shadow[SHADOW_PIA2_CRB] & ECONOPET_PIA_CONTROL_WRITABLE_MASK));
+
+    // Restore physical VIA ORB before VIA DDRB so external ATN/NRFD resume at their guest levels.
+    pet_io_write(ECONOPET_VIA_PORTB_ADDR, shadow[SHADOW_VIA_ORB]);
+    pet_io_write(ECONOPET_VIA_DDRB_ADDR, shadow[SHADOW_VIA_DDRB]);
+    parked_via_ddrb = 0x00u;
+}
+
 /**
  * Propagate non-IEEE guest VIA DDRB changes (such as PET CINT enabling PB4:3
  * cassette outputs) to physical VIA when virtual IEEE emulation suppresses $E842.
@@ -248,10 +313,7 @@ void system_sync_ieee_io(void) {
     // Pause CPU_READY, let any in-flight 6502 write sequence finish, and apply the settled mask.
     set_cpu(CPU_HALT);
     sleep_us(CPU_HALT_SETTLE_US);
-    const uint8_t settled_ddrb =
-        (uint8_t)(spi_read_at(ECONOPET_WB_IEEE_VIA_DDRB_ADDR) & ~ECONOPET_VIA_PORTB_IEEE_OUT_MASK);
-    pet_io_write(ECONOPET_VIA_DDRB_ADDR, settled_ddrb);
-    parked_via_ddrb = settled_ddrb;
+    system_sync_parked_via_ddrb();
     set_cpu(cpu);
 }
 
@@ -262,58 +324,14 @@ void system_sync_ieee_io(void) {
 static void restore_ieee_io(void) {
     const bool enabled = ieee_drive_enabled();
     if (enabled) {
-        // Restore guest non-IEEE directions, including cassette inputs, while parking PB2:1.
-        const uint8_t guest_ddrb = spi_read_at(ECONOPET_WB_IEEE_VIA_DDRB_ADDR);
-        const uint8_t parked_ddrb = (uint8_t)(guest_ddrb & ~ECONOPET_VIA_PORTB_IEEE_OUT_MASK);
-
-        // Retire any active external IEEE-488 peripheral session before parking on hot-mount.
         if (!console_borrow.ieee_enabled) {
-            retire_physical_ieee_bus(parked_ddrb);
+            system_hot_park_ieee_io();
+        } else {
+            system_sync_parked_via_ddrb();
+            park_pia2_inputs(false);
         }
-        pet_io_write(ECONOPET_VIA_DDRB_ADDR, parked_ddrb);
-        parked_via_ddrb = parked_ddrb;
-        park_pia2_inputs(!console_borrow.ieee_enabled);
     } else if (console_borrow.ieee_enabled) {
-        // Read the contiguous guest PIA2 and VIA shadow block snooped by ieee.sv.
-        enum {
-            SHADOW_PIA2_ORA = 0,
-            SHADOW_PIA2_DDRA,
-            SHADOW_PIA2_CRA,
-            SHADOW_PIA2_ORB,
-            SHADOW_PIA2_DDRB,
-            SHADOW_PIA2_CRB,
-            SHADOW_VIA_ORB,
-            SHADOW_VIA_DDRB,
-            SHADOW_COUNT,
-        };
-        static_assert(
-            ECONOPET_WB_IEEE_PIA2_DDRA_ADDR == ECONOPET_WB_IEEE_PIA2_ORA_ADDR + SHADOW_PIA2_DDRA &&
-                ECONOPET_WB_IEEE_PIA2_CRA_ADDR == ECONOPET_WB_IEEE_PIA2_ORA_ADDR + SHADOW_PIA2_CRA &&
-                ECONOPET_WB_IEEE_PIA2_ORB_ADDR == ECONOPET_WB_IEEE_PIA2_ORA_ADDR + SHADOW_PIA2_ORB &&
-                ECONOPET_WB_IEEE_PIA2_DDRB_ADDR == ECONOPET_WB_IEEE_PIA2_ORA_ADDR + SHADOW_PIA2_DDRB &&
-                ECONOPET_WB_IEEE_PIA2_CRB_ADDR == ECONOPET_WB_IEEE_PIA2_ORA_ADDR + SHADOW_PIA2_CRB &&
-                ECONOPET_WB_IEEE_VIA_ORB_ADDR == ECONOPET_WB_IEEE_PIA2_ORA_ADDR + SHADOW_VIA_ORB &&
-                ECONOPET_WB_IEEE_VIA_DDRB_ADDR == ECONOPET_WB_IEEE_PIA2_ORA_ADDR + SHADOW_VIA_DDRB,
-            "IEEE guest I/O shadow registers must remain contiguous");
-        uint8_t shadow[SHADOW_COUNT];
-        spi_read(ECONOPET_WB_IEEE_PIA2_ORA_ADDR, sizeof(shadow), shadow);
-
-        // Program PIA2 Port A/B output latches before enabling DDRs and control modes to avoid bus glitches.
-        pet_io_write(ECONOPET_PIA2_CRA_ADDR, ECONOPET_PIA_CONTROL_DATA_SELECT_MASK);
-        pet_io_write(ECONOPET_PIA2_PORTA_ADDR, shadow[SHADOW_PIA2_ORA]);
-        pet_io_write(ECONOPET_PIA2_CRA_ADDR, 0x00u);
-        pet_io_write(ECONOPET_PIA2_PORTA_ADDR, shadow[SHADOW_PIA2_DDRA]);
-        pet_io_write(ECONOPET_PIA2_CRA_ADDR, (uint8_t)(shadow[SHADOW_PIA2_CRA] & ECONOPET_PIA_CONTROL_WRITABLE_MASK));
-
-        pet_io_write(ECONOPET_PIA2_CRB_ADDR, ECONOPET_PIA_CONTROL_DATA_SELECT_MASK);
-        pet_io_write(ECONOPET_PIA2_PORTB_ADDR, shadow[SHADOW_PIA2_ORB]);
-        pet_io_write(ECONOPET_PIA2_CRB_ADDR, 0x00u);
-        pet_io_write(ECONOPET_PIA2_PORTB_ADDR, shadow[SHADOW_PIA2_DDRB]);
-        pet_io_write(ECONOPET_PIA2_CRB_ADDR, (uint8_t)(shadow[SHADOW_PIA2_CRB] & ECONOPET_PIA_CONTROL_WRITABLE_MASK));
-
-        // Restore physical VIA ORB before VIA DDRB so external ATN/NRFD resume at their guest levels.
-        pet_io_write(ECONOPET_VIA_PORTB_ADDR, shadow[SHADOW_VIA_ORB]);
-        pet_io_write(ECONOPET_VIA_DDRB_ADDR, shadow[SHADOW_VIA_DDRB]);
+        system_restore_unmounted_ieee_io();
     }
 }
 

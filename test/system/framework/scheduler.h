@@ -2,6 +2,7 @@
 // https://github.com/dlehenbauer/econopet
 #pragma once
 
+#include <deque>
 #include <functional>
 #include <optional>
 #include <string>
@@ -72,7 +73,7 @@ private:
     void dispatch();
 
     System& system_;
-    std::vector<Event> events_;
+    std::deque<Event> events_;
     std::vector<Periodic> services_;
     size_t event_order_ = 0, service_order_ = 0;
     bool servicing_ = false;

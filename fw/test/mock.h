@@ -42,6 +42,27 @@ void mock_cpu_set_state_observer(void (*observer)(cpu_state_t state));
 void mock_pia1_fault(bool absent, uint8_t stuck_low);
 /** Simulate one running-CPU I/O write, snooped by IEEE and gated against external CS claims. */
 void mock_cpu_io_write(uint16_t address, uint8_t data);
+/** Simulate one running-CPU I/O read, returning virtual IEEE injection when claimed or physical I/O otherwise. */
+uint8_t mock_cpu_io_read(uint16_t address);
+
+/** Physical IEEE-488 connector net bit positions for loopback and fault-injection tests. */
+enum {
+    MOCK_IEEE_NET_DIO_MASK = 0x00ffu,
+    MOCK_IEEE_NET_ATN = 1u << 8,
+    MOCK_IEEE_NET_DAV = 1u << 9,
+    MOCK_IEEE_NET_NRFD = 1u << 10,
+    MOCK_IEEE_NET_NDAC = 1u << 11,
+    MOCK_IEEE_NET_EOI = 1u << 12,
+    MOCK_IEEE_NET_SRQ = 1u << 13,
+};
+
+/** Enable or disable on-board IEEE-488 loopback and virtual-bus protocol modeling in mock I/O. */
+void mock_ieee_loopback_enable(bool enabled);
+/** Inject stuck-low, stuck-high, or two-net open-collector bridge faults onto the mocked physical IEEE bus. */
+void mock_ieee_set_bus_faults(uint16_t stuck_low_mask, uint16_t stuck_high_mask, uint16_t bridge_a_mask,
+                              uint16_t bridge_b_mask);
+/** Inject write or read chip-select leakage faults while virtual IEEE isolation is active. */
+void mock_ieee_set_isolation_faults(bool leak_writes, bool leak_reads);
 /** Return the set of row-select values written while PIA1 port A was selected. */
 uint16_t mock_pia1_rows_written(void);
 /** Allow a fixture to observe otherwise unsupported hardware video initialization. */

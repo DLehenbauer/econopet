@@ -537,28 +537,3 @@ void spi_fill(uint32_t addr, uint8_t byte, size_t byteLength) {
 
     release_temp_buffer(&temp_buffer);
 }
-
-// Select which CPU owns the bus (soft 6502 / soft 6809 / physical 6502). This
-// is its own register, so it survives the frequent ECONOPET_WB_CPU_ADDR reset/ready writes
-// (set_cpu / pet_reset). No FPGA reconfiguration occurs -- the FPGA keeps
-// generating video, so the CRT never loses sync across a switch.
-void set_cpu_type(cpu_type_t cpu) {
-    spi_write_at(ECONOPET_WB_CPU_SEL_ADDR, (uint8_t) cpu);
-}
-
-// set_cpu_type plus the machine-type bit (SuperPET I/O for a 6502 too).
-// Plain set_cpu_type clears it, so the menu always boots a stock PET.
-void set_cpu_type_machine(cpu_type_t cpu, bool superpet_io) {
-    spi_write_at(ECONOPET_WB_CPU_SEL_ADDR, (uint8_t) cpu | (superpet_io ? ECONOPET_CPU_SEL_SUPERPET_IO_MASK : 0));
-}
-
-uint16_t bp_hit_addr() {
-    uint8_t lo = spi_read_at(ECONOPET_WB_BP_LO_ADDR);
-    uint8_t hi = spi_read_at(ECONOPET_WB_BP_HI_ADDR);
-    return ((uint16_t)hi << 8) | lo;
-}
-
-void bp_clear_halt() {
-    spi_write_at(ECONOPET_WB_BP_CTL_ADDR, ECONOPET_REG_BP_CTL_CLEAR_MASK);
-    system_state.bp_halted = false;
-}

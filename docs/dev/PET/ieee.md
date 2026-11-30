@@ -88,6 +88,14 @@ external IEEE-488 connector while preserving physical cassette and keyboard I/O:
   `$E810` reads rather than during an active `DAV`/`EOI` assertion window
   (concurrent physical cassette tape reads during active virtual IEEE transfers
   are not supported).
+- On hardware, the built-in `test ieee` CLI diagnostic (`fw/src/diag/ieee.c`,
+  requiring an unconnected external IEEE port) first verifies physical IEEE-488
+  open-collector loopback, termination, `PIA2 CA1` (`ATN`) edge detection, and
+  pin-to-pin isolation with virtual drives disabled, then cycles a scratch D64
+  across all eight virtual drive slots (`U8/D0` through `U11/D1`) while reading
+  physical `PIA1`/`PIA2`/`VIA` over the I/O bridge to confirm write/RMW/read-CS
+  suppression, `VIA` cassette `DDRB` synchronization, hot-mount retirement, and
+  unmount shadow restoration.
 
 Firmware-initiated PET resets reset DOS/channel state and flush the FPGA's IEEE
 FIFOs before releasing the CPU, without ejecting mounted images. This is the

@@ -492,6 +492,16 @@ const diag_plan_t diag_plan_drive = {
     .suite_count = count_of(memory_suites),
 };
 
+/** Stub IEEE plan satisfying diag.c's plan registry inside the standalone SD test binary. */
+const diag_plan_t diag_plan_ieee = {
+    .name = "ieee",
+    .description = "Host fixture",
+    .confirm = NULL,
+    .prepare = NULL,
+    .suites = memory_suites,
+    .suite_count = count_of(memory_suites),
+};
+
 /** Confirmation is exercised by the CLI fixture, not by storage-only case execution. */
 void diag_sd_confirm(uint8_t max_cycles) {
     (void)max_cycles;

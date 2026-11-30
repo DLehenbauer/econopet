@@ -93,7 +93,8 @@ static bp_result_t bp_run_unused(uint16_t pc, void* context) {
     return (bp_result_t){.pc = pc, .rearm = false};
 }
 
-bp_run_result_t bp_run_to(const uint16_t addr, const uint64_t timeout_us) {
+bp_run_result_t bp_run_to_polling(const uint16_t addr, const uint64_t timeout_us, const bp_poll_fn on_poll,
+                                  void* const context) {
     // Refuse to disturb a running CPU or an existing breakpoint halt. Otherwise
     // the probe could consume another owner's hit or leave an in-flight access
     // unsafely paused.
@@ -116,6 +117,9 @@ bp_run_result_t bp_run_to(const uint16_t addr, const uint64_t timeout_us) {
     // breakpoint setup and setting the CPU control register.
     const uint64_t start = time_us_64();
     do {
+        if (on_poll != NULL) {
+            on_poll(context);
+        }
         system_state.bp_halted =
             (spi_read_at(ECONOPET_WB_STATUS_ADDR) & ECONOPET_REG_STATUS_BP_HALT_MASK) != 0;
 
@@ -136,6 +140,10 @@ bp_run_result_t bp_run_to(const uint16_t addr, const uint64_t timeout_us) {
     bp_clear_halt();
 
     return result;
+}
+
+bp_run_result_t bp_run_to(const uint16_t addr, const uint64_t timeout_us) {
+    return bp_run_to_polling(addr, timeout_us, NULL, NULL);
 }
 
 void bp_task() {

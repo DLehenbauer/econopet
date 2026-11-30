@@ -4,11 +4,8 @@
 #include "pch.h"
 #include "diag/drive.h"
 
-#include <dirent.h>
-#include <sys/stat.h>
-#include <unistd.h>
-
 #include "diag/diag.h"
+#include "diag/scratch.h"
 #include "diag/target.h"
 #include "drive-test/drive_test_catalog.h"
 #include "driver.h"
@@ -18,19 +15,12 @@
 #include "menu/menu.h"
 #include "menu/menu_browser.h"
 #include "pet.h"
-#include "sd/sd.h"
 
 /** Standard 32K 80-column PET ROM 4 configuration ID required by drive-test.prg. */
 #define DRIVE_DIAG_CONFIG_ID "pet-80xx-60hz"
 
 /** Staged SD-card path of the 6502 IEEE-488 drive qualification program. */
 #define DRIVE_DIAG_PRG_PATH "/test/drive-test.prg"
-
-/** Root SD-card directory reserved for diagnostic assets and scratch storage. */
-#define DRIVE_DIAG_ROOT_DIR "/test"
-
-/** Disposable SD-card tree, purged before and after each drive diagnostic run. */
-#define DRIVE_DIAG_TMP_DIR "/test/tmp"
 
 /**
  * Per-case host backstop timeout in microseconds (240 seconds).
@@ -76,9 +66,9 @@ static const diag_suite_t drive_suites[DRIVE_SUITE_COUNT];
 
 /** Temporary scratch container paths mounted on slots 0..7 during drive qualification. */
 static const char* const scratch_paths[DT_SLOT_COUNT] = {
-    DRIVE_DIAG_TMP_DIR "/u8d0.d64",  DRIVE_DIAG_TMP_DIR "/u8d1.d64",  DRIVE_DIAG_TMP_DIR "/u9d0.d80",
-    DRIVE_DIAG_TMP_DIR "/u9d1.d80",  DRIVE_DIAG_TMP_DIR "/u10d0.d82", DRIVE_DIAG_TMP_DIR "/u10d1.d82",
-    DRIVE_DIAG_TMP_DIR "/u11d0.d64", DRIVE_DIAG_TMP_DIR "/u11d1.d64",
+    DIAG_SCRATCH_TMP_DIR "/u8d0.d64",  DIAG_SCRATCH_TMP_DIR "/u8d1.d64",  DIAG_SCRATCH_TMP_DIR "/u9d0.d80",
+    DIAG_SCRATCH_TMP_DIR "/u9d1.d80",  DIAG_SCRATCH_TMP_DIR "/u10d0.d82", DIAG_SCRATCH_TMP_DIR "/u10d1.d82",
+    DIAG_SCRATCH_TMP_DIR "/u11d0.d64", DIAG_SCRATCH_TMP_DIR "/u11d1.d64",
 };
 
 /** Commodore drive model labels indexed by DT_GEOM_D64/D80/D82. */
@@ -165,89 +155,6 @@ static diskimage_type_t slot_image_type(const uint8_t geom) {
     }
 }
 
-/** Purge the disposable scratch tree without recursion or retaining directory handles across mutations. */
-static bool remove_scratch_files(char* const error_out, const size_t error_size) {
-    // FatFs maps a missing ancestor to ENOTDIR, so inspect parents before their children.
-    const char* const directories[] = {DRIVE_DIAG_ROOT_DIR, DRIVE_DIAG_TMP_DIR};
-    for (size_t index = 0; index < count_of(directories); ++index) {
-        struct stat info;
-        if (stat(directories[index], &info) != 0) {
-            if (errno == ENOENT) {
-                return true;
-            }
-            snprintf(error_out, error_size, "could not inspect '%s' (errno %d)", directories[index], errno);
-            return false;
-        }
-        if (!S_ISDIR(info.st_mode)) {
-            snprintf(error_out, error_size, "'%s' is not a directory", directories[index]);
-            return false;
-        }
-    }
-    // Reopen after each mutation so traversal needs only one bounded path and one directory handle.
-    char path[SD_PATH_MAX] = DRIVE_DIAG_TMP_DIR;
-    while (true) {
-        DIR* const directory = opendir(path);
-        if (directory == NULL) {
-            snprintf(error_out, error_size, "could not open '%s' (errno %d)", path, errno);
-            return false;
-        }
-        const struct dirent* entry;
-        do {
-            errno = 0;
-            entry = readdir(directory);
-        } while (entry != NULL && (strcmp(entry->d_name, ".") == 0 || strcmp(entry->d_name, "..") == 0));
-
-        // Copy the selected entry before closing its owner, preserving the first error.
-        bool ok = true;
-        const bool has_child = entry != NULL;
-        const bool descend = has_child && entry->d_type == DT_DIR;
-        if (has_child) {
-            const size_t length = strlen(path);
-            const int added = snprintf(path + length, sizeof(path) - length, "/%s", entry->d_name);
-            if (added < 0 || (size_t)added >= sizeof(path) - length) {
-                snprintf(error_out, error_size, "scratch path exceeds %u bytes", (unsigned)sizeof(path) - 1u);
-                ok = false;
-            }
-        } else if (errno != 0) {
-            snprintf(error_out, error_size, "could not read '%s' (errno %d)", path, errno);
-            ok = false;
-        }
-        if (closedir(directory) != 0 && ok) {
-            snprintf(error_out, error_size, "could not close scratch directory (errno %d)", errno);
-            ok = false;
-        }
-        if (!ok) {
-            return false;
-        }
-
-        // Descend only into directories reported by FAT, then remove each emptied directory on ascent.
-        if (descend) {
-            continue;
-        }
-        if ((has_child ? remove(path) : rmdir(path)) != 0) {
-            snprintf(error_out, error_size, "could not remove '%s' (errno %d)", path, errno);
-            return false;
-        }
-        if (!has_child && strcmp(path, DRIVE_DIAG_TMP_DIR) == 0) {
-            return true;
-        }
-        *strrchr(path, '/') = '\0';
-    }
-}
-
-/** Ensure a directory exists on the mounted SD filesystem. */
-static bool ensure_dir(const char* const path) {
-    // Create the directory if absent, then validate an existing entry's type.
-    if (mkdir(path, 0777) == 0) {
-        return true;
-    }
-    if (errno != EEXIST) {
-        return false;
-    }
-    struct stat info;
-    return stat(path, &info) == 0 && S_ISDIR(info.st_mode);
-}
-
 /** Format a target failure snapshot into a human-readable diagnostic detail string. */
 static void drive_format_failure(const diag_target_snapshot_t* const snap, char* const out, const size_t out_size) {
     // Resolve the human-readable failure category from the shared X-macro table.
@@ -311,7 +218,7 @@ static bool drive_prepare(char* const error_out, const size_t error_size) {
     }
 
     // Purge all stale scratch contents before loading the new profile.
-    if (!remove_scratch_files(error_out, error_size)) {
+    if (!diag_scratch_purge(error_out, error_size)) {
         return false;
     }
 
@@ -322,12 +229,7 @@ static bool drive_prepare(char* const error_out, const size_t error_size) {
     }
 
     // Create fresh scratch containers only after all profile actions have completed.
-    if (!ensure_dir(DRIVE_DIAG_ROOT_DIR)) {
-        snprintf(error_out, error_size, "could not create '%s' (errno %d)", DRIVE_DIAG_ROOT_DIR, errno);
-        return false;
-    }
-    if (!ensure_dir(DRIVE_DIAG_TMP_DIR)) {
-        snprintf(error_out, error_size, "could not create '%s' (errno %d)", DRIVE_DIAG_TMP_DIR, errno);
+    if (!diag_scratch_ensure_dirs(error_out, error_size)) {
         return false;
     }
     for (unsigned slot = 0; slot < DT_SLOT_COUNT; ++slot) {
@@ -368,7 +270,7 @@ static bool drive_cleanup(char* const error_out, const size_t error_size) {
         snprintf(error_out, error_size, "could not unmount diagnostic IEEE disks; scratch files were retained");
         return false;
     }
-    return remove_scratch_files(error_out, error_size);
+    return diag_scratch_purge(error_out, error_size);
 }
 
 /** Decode a (suite_index, case_index) pair into *out matching run_pass() in drive-test.c. */

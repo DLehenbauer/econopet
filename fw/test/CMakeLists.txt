@@ -33,7 +33,9 @@ add_executable(${PROJECT_NAME}
     ${SRC_DIR}/diag/log/log.c
     ${SRC_DIR}/diag/diag.c
     ${SRC_DIR}/diag/drive.c
+    ${SRC_DIR}/diag/ieee.c
     ${SRC_DIR}/diag/mem.c
+    ${SRC_DIR}/diag/scratch.c
     ${SRC_DIR}/diag/sd_confirm.c
     ${SRC_DIR}/diag/runner.c
     ${SRC_DIR}/diag/target.c
@@ -133,6 +135,7 @@ add_executable(${PROJECT_NAME}
     ${TEST_DIR}/cpu_test.c
     ${TEST_DIR}/crtc_test.c
     ${TEST_DIR}/display_test.c
+    ${TEST_DIR}/diag_ieee_test.c
     ${TEST_DIR}/diag_test.c
     ${TEST_DIR}/diag_sd_stub.c
     ${TEST_DIR}/fatal_error_test.c
@@ -176,9 +179,15 @@ foreach(header 901447_10 menu_rom)
 endforeach()
 
 include(${FW_DIR}/cmake/AddRomHeader.cmake)
+include(${FW_DIR}/cmake/Add6502BlobHeader.cmake)
 add_rom_header(${PROJECT_NAME}
     ${SRC_DIR}/usb/us.ukm
     ${CMAKE_CURRENT_BINARY_DIR}/usb/us_keymap.h
+)
+add_6502_blob_header(${PROJECT_NAME}
+    ${SRC_DIR}/diag/ieee_worker.s
+    ${SRC_DIR}/diag/ieee_worker.cfg
+    ${CMAKE_CURRENT_BINARY_DIR}/diag/ieee_worker_blob.h
 )
 
 # Link the host test dependencies before enabling fixture-backed stdio.
@@ -204,7 +213,9 @@ target_link_options(${PROJECT_NAME} PRIVATE
     -Wl,--wrap=opendir -Wl,--wrap=lstat -Wl,--wrap=readdir)
 # Preserve useful stack frames in Debug tests.
 target_compile_options(${PROJECT_NAME} PRIVATE -fno-omit-frame-pointer)
-target_include_directories(${PROJECT_NAME} PRIVATE "${TEST_DIR}" "${TEST_SUPPORT_DIR}" "${PRGS_DIR}" "${PRGS_DIR}/include")
+target_include_directories(${PROJECT_NAME} PRIVATE
+    "${TEST_DIR}" "${TEST_SUPPORT_DIR}" "${PRGS_DIR}" "${PRGS_DIR}/include"
+    "${FW_DIR}/../test/external/chips")
 target_include_directories(${PROJECT_NAME} PRIVATE "${EXTERNAL_DIR}/pico-vfs/include")
 
 # Exercise report handling with TinyUSB's real HID definitions, without its hardware runtime.
@@ -318,6 +329,7 @@ add_executable(diag-drive-test
     diag_drive_test.c
     sd_diag_mock.c
     "${SRC_DIR}/diag/drive.c"
+    "${SRC_DIR}/diag/scratch.c"
     "${SRC_DIR}/ieee/diskimage.c"
     "${SRC_DIR}/ieee/diskimage_file.c"
     "${SRC_DIR}/global.c"
@@ -345,6 +357,43 @@ target_link_options(diag-drive-test PRIVATE
     -Wl,--wrap=remove -Wl,--wrap=fopen)
 target_link_libraries(diag-drive-test PRIVATE ${CHECK_LIBRARIES} subunit m)
 add_test(NAME diag_drive_tests COMMAND diag-drive-test)
+
+# Exercise IEEE diagnostic scratch-tree and media setup/cleanup against real FatFs.
+add_executable(diag-ieee-fs-test
+    diag_ieee_fs_test.c
+    sd_diag_mock.c
+    "${SRC_DIR}/diag/ieee.c"
+    "${SRC_DIR}/diag/scratch.c"
+    "${SRC_DIR}/ieee/diskimage.c"
+    "${SRC_DIR}/ieee/diskimage_file.c"
+    "${SRC_DIR}/global.c"
+    "${TEST_SUPPORT_DIR}/test_support.c"
+    "${TEST_SUPPORT_DIR}/test_fatal.c"
+    "${EXTERNAL_DIR}/pico-vfs/src/blockdevice/heap.c"
+    "${EXTERNAL_DIR}/pico-vfs/src/filesystem/fat.c"
+    "${FATFS_DIR}/ff.c"
+    "${FATFS_DIR}/ffsystem.c"
+    "${FATFS_DIR}/ffunicode.c")
+add_6502_blob_header(diag-ieee-fs-test
+    "${SRC_DIR}/diag/ieee_worker.s"
+    "${SRC_DIR}/diag/ieee_worker.cfg"
+    "${CMAKE_CURRENT_BINARY_DIR}/diag/ieee_worker_blob.h")
+target_include_directories(diag-ieee-fs-test PRIVATE
+    "${TEST_DIR}/sd_diag_mocks"
+    "${TEST_SUPPORT_DIR}" "${TEST_DIR}" "${SRC_DIR}"
+    "${FATFS_DIR}"
+    "${EXTERNAL_DIR}/pico-vfs/include"
+    "${EXTERNAL_DIR}/pico-vfs/include/filesystem/ChaN")
+target_compile_options(diag-ieee-fs-test PRIVATE -fno-omit-frame-pointer)
+target_link_options(diag-ieee-fs-test PRIVATE
+    -Wl,--wrap=calloc -Wl,--wrap=sleep_us
+    -Wl,--wrap=diskimage_create_file
+    -Wl,--wrap=sd_blockdevice -Wl,--wrap=sd_fat_filesystem
+    -Wl,--wrap=sd_mount_root -Wl,--wrap=sd_unmount_root
+    -Wl,--wrap=stat -Wl,--wrap=mkdir -Wl,--wrap=rmdir
+    -Wl,--wrap=remove -Wl,--wrap=fopen)
+target_link_libraries(diag-ieee-fs-test PRIVATE ${CHECK_LIBRARIES} subunit m)
+add_test(NAME diag_ieee_fs_tests COMMAND diag-ieee-fs-test)
 
 # Isolate the 6502 reference oracle model in a separate optimized library
 # (-O2 -g) while preserving all m6502.h/oracle assertions (no NDEBUG) and keeping
