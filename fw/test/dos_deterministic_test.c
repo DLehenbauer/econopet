@@ -1496,29 +1496,31 @@ START_TEST(det_edge_and_recovery_paths) {
         }
         const unsigned int trk1_secs = model == DOS_MODEL_4040 ? 21u : 29u;
         const dos_step_t arm_fmt_wr = {
-            .op = DOS_STEP_ARM_FAULT, .unit = 0u, .drive = 1u, .fail_write_after = trk1_secs + 2u, .fail_write_count = 1u};
-        dos_cluster_step(&c, &arm_fmt_wr, "arm_format_track2_write_fault");
+            .op = DOS_STEP_ARM_FAULT, .unit = 0u, .drive = 1u, .fail_write_after = trk1_secs + 2u, .fail_write_count = 2u};
+        dos_cluster_step(&c, &arm_fmt_wr, "arm_format_track2_multi_write_fault");
         dos_cluster_cmd(&c, 0u, "N1:FMTFLT,FF");
         uint8_t st_buf[64] = {0};
         bool st_eoi = false;
         const size_t st_n = dos_status_stage(&c.units[0], st_buf, sizeof(st_buf) - 1u, &st_eoi);
         ck_assert_uint_gt(st_n, 16u);
         ck_assert_uint_eq(c.c_disks[0][1].bytes[t1s0], 0x00u);
+        ck_assert_uint_eq(c.c_disks[0][1].fail_write_count, 0u);
+        ck_assert_uint_eq(c.oracles[0].disk[1].fail_write_count, 0u);
         if (model == DOS_MODEL_4040) {
             ck_assert_ptr_nonnull(strstr((const char*)st_buf, "21,READ ERROR,02,00\r"));
             ck_assert_uint_eq(c.c_disks[0][1].bytes[t2s0], 0x00u);
             ck_assert_uint_eq(c.c_disks[0][1].bytes[t2s2], 0xa5u);
-            ck_assert_uint_eq(c.c_disks[0][1].bytes[t2s3], 0x00u);
+            ck_assert_uint_eq(c.c_disks[0][1].bytes[t2s3], 0xa5u);
         } else if (model == DOS_MODEL_8050) {
             ck_assert_ptr_nonnull(strstr((const char*)st_buf, "23,READ ERROR,02,02,1\r"));
             ck_assert_uint_eq(c.c_disks[0][1].bytes[t2s0], 0x00u);
             ck_assert_uint_eq(c.c_disks[0][1].bytes[t2s2], 0xa5u);
-            ck_assert_uint_eq(c.c_disks[0][1].bytes[t2s3], 0x00u);
+            ck_assert_uint_eq(c.c_disks[0][1].bytes[t2s3], 0xa5u);
         } else {
             ck_assert_ptr_nonnull(strstr((const char*)st_buf, "23,READ ERROR,78,02,1\r"));
             ck_assert_uint_eq(c.c_disks[0][1].bytes[t78s0], 0x00u);
             ck_assert_uint_eq(c.c_disks[0][1].bytes[t78s2], 0xa5u);
-            ck_assert_uint_eq(c.c_disks[0][1].bytes[t78s3], 0x00u);
+            ck_assert_uint_eq(c.c_disks[0][1].bytes[t78s3], 0xa5u);
             ck_assert_uint_eq(c.c_disks[0][1].bytes[t2s0], 0xa5u);
         }
         dos_cluster_expect_status_code(&c, 0u, model == DOS_MODEL_4040 ? 21u : 23u);
@@ -1857,6 +1859,27 @@ START_TEST(det_edge_and_recovery_paths) {
     dos_cluster_expect_status_code(&c, 0u, 72u);
     dos_cluster_open(&c, 0u, 3u, "0:AFTERFULL,S,W");
     dos_cluster_expect_status_code(&c, 0u, model == DOS_MODEL_4040 ? 72u : 67u);
+    dos_cluster_cleanup(&c);
+
+    // (s) Cold read-only mount on an empty unit and protected-to-protected disk swap:
+    // 1. Cold read-only mount after `DOS_STEP_CONFIG_UNIT` must match `WPSW` on both C and oracle.
+    // 2. Replacing an initialized write-protected disk with another write-protected disk must still
+    //    generate a 6504 `IRQ2` optical edge and close open channels via `CLDCHN` on DOS 2.7.
+    dos_cluster_init(&c);
+    const dos_step_t cfg_empty = {.op = DOS_STEP_CONFIG_UNIT, .unit = 0u, .model = model};
+    dos_cluster_step(&c, &cfg_empty, "cold_empty_unit");
+    const dos_step_t mount_ro = {
+        .op = DOS_STEP_MOUNT_CORPUS, .unit = 0u, .drive = 0u, .corpus = DOS_CORPUS_RICH_DIR, .flag = true};
+    dos_cluster_step(&c, &mount_ro, "cold_readonly_mount");
+    dos_cluster_cmd(&c, 0u, "I0");
+    dos_cluster_open(&c, 0u, 2u, "0:F00,S,R");
+    const dos_step_t wp_swap = {.op = DOS_STEP_SWAP_DISK_ID, .unit = 0u, .drive = 0u, .disk_id = {'P', '2'}};
+    dos_cluster_step(&c, &wp_swap, "protected_to_protected_swap");
+    if (model != DOS_MODEL_4040) {
+        ck_assert_uint_eq(c.units[0].lintab[2], DOS_UNUSED);
+    } else {
+        dos_cluster_close(&c, 0u, 2u);
+    }
     dos_cluster_cleanup(&c);
 }
 END_TEST

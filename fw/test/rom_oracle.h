@@ -292,11 +292,9 @@ typedef struct {
     uint8_t last_hdr_sec;
     uint16_t fault_read_idx;
     uint8_t fault_read_xor;
-    /** Per-sector write tracking and bad-spot latch during uploaded 6504 `FORMAT` (`EXEC` `$E0`). */
+    /** Per-sector write tracking and bad-spot fault map during uploaded 6504 `FORMAT` (`EXEC` `$E0`). */
     bool fmt_sector_counted[155][32];
-    bool fmt_fault_latched;
-    uint8_t fmt_fault_trk;
-    uint8_t fmt_fault_sec;
+    bool fmt_sector_failed[155][32];
     /** Bitmask and exact 256-byte snapshots of `bufs[0..3]` holding uploaded 6504 `FORMAT` or `CNTLRI` code/scratch. */
     uint8_t page_is_6504_upload;
     uint8_t upload_snapshot[4][256];

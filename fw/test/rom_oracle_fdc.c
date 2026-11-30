@@ -187,18 +187,16 @@ static void fdc_commit_written_flux_drv(rom_oracle_t* const oracle, const unsign
         if (oracle->active_fdc_op == ORACLE_EXEC) {
             if (!oracle->fmt_sector_counted[logical][s]) {
                 oracle->fmt_sector_counted[logical][s] = true;
-                if (!oracle->fmt_fault_latched && disk->fail_write_count > 0u) {
+                if (disk->fail_write_count > 0u) {
                     if (disk->fail_write_after > 0u) {
                         --disk->fail_write_after;
                     } else {
                         --disk->fail_write_count;
-                        oracle->fmt_fault_latched = true;
-                        oracle->fmt_fault_trk = logical;
-                        oracle->fmt_fault_sec = (uint8_t)s;
+                        oracle->fmt_sector_failed[logical][s] = true;
                     }
                 }
             }
-            if (oracle->fmt_fault_latched && logical == oracle->fmt_fault_trk && s == oracle->fmt_fault_sec) {
+            if (oracle->fmt_sector_failed[logical][s]) {
                 tdata[dpos] ^= 0xffu;
                 continue;
             }
@@ -407,8 +405,11 @@ static uint8_t fdc_read(rom_oracle_t* const oracle, uint16_t addr) {
                 case 0x02u: {
                     const unsigned int sel_drv = fdc_selected_drive(oracle);
                     uint8_t pb_in = 0xffu;
-                    const bool wpt_high = oracle->wp_pulse_stage[sel_drv] == 2u ||
-                                          (oracle->disk[sel_drv].bytes != NULL && oracle->disk[sel_drv].write_protected);
+                    const bool final_wpt =
+                        oracle->disk[sel_drv].bytes != NULL && oracle->disk[sel_drv].write_protected;
+                    // Stage 2 visits the opposite optical sensor level before stage 1 settles at
+                    // `final_wpt`, so protected-to-protected swaps still generate an `IRQ2` edge.
+                    const bool wpt_high = oracle->wp_pulse_stage[sel_drv] == 2u ? !final_wpt : final_wpt;
                     if (!wpt_high) {
                         pb_in &= (uint8_t)~0x08u;
                     }
@@ -817,10 +818,19 @@ static void fdc_execute_job(rom_oracle_t* const oracle, const unsigned int job, 
     const uint16_t main_pc = m6502_pc(&oracle->cpu);
     const bool in_retry = main_pc >= oracle->image->addrs.tstjob_start && main_pc < oracle->image->addrs.tstjob_end;
     uint8_t synthetic_override = 0u;
+    const bool saved_wp = disk->write_protected;
+    bool wp_overridden = false;
 
     if (oracle->forced_result != 0u && operation == oracle->forced_operation) {
         if (oracle->forced_result == ORACLE_CHECKSUM && (operation == ORACLE_READ || operation == ORACLE_VERIFY)) {
             oracle->latched_job_fault[job] = ORACLE_CHECKSUM;
+        } else if (oracle->forced_result == ORACLE_VERIFY_ERROR && operation == ORACLE_WRITE) {
+            oracle->latched_job_fault[job] = ORACLE_VERIFY_ERROR;
+        } else if (oracle->forced_result == ORACLE_WRITE_PROTECT &&
+                   (operation == ORACLE_WRITE || operation == ORACLE_EXEC)) {
+            oracle->latched_job_fault[job] = 0u;
+            disk->write_protected = true;
+            wp_overridden = true;
         } else {
             oracle->latched_job_fault[job] = 0u;
             synthetic_override = oracle->forced_result;
@@ -859,7 +869,7 @@ static void fdc_execute_job(rom_oracle_t* const oracle, const unsigned int job, 
     oracle->fault_read_idx = 0u;
     if (operation == ORACLE_EXEC) {
         memset(oracle->fmt_sector_counted, 0, sizeof(oracle->fmt_sector_counted));
-        oracle->fmt_fault_latched = false;
+        memset(oracle->fmt_sector_failed, 0, sizeof(oracle->fmt_sector_failed));
         const unsigned int fmt_pages = oracle->model == DOS_MODEL_4040 ? 3u : 4u;
         for (unsigned int b = 0u; b < fmt_pages; ++b) {
             memcpy(oracle->upload_snapshot[b], rom_oracle_buf_ptr(oracle, b), DISKIMAGE_SECTOR_SIZE);
@@ -881,6 +891,9 @@ static void fdc_execute_job(rom_oracle_t* const oracle, const unsigned int job, 
                 // `901887-01.bin` `$0565: LDA $40 / BMI $0565` spins forever with `SEI` set when no disk is mounted,
                 // leaving `JOBS[0]` pending (`$E0 | drv`) so main DOS spins out its cycle budget in `WATJOB`.
                 oracle->active_fdc_job = 0xffu;
+                if (wp_overridden) {
+                    disk->write_protected = saved_wp;
+                }
                 return;
             }
         }
@@ -890,6 +903,9 @@ static void fdc_execute_job(rom_oracle_t* const oracle, const unsigned int job, 
     vet((*rom_oracle_sram_byte(oracle, ORACLE_JOB_BASE + job) & 0x80u) == 0u,
         "6504 controller exhausted %u steps on job %u ($%02x)", ORACLE_FDC_MAX_STEPS, job, command);
     fdc_commit_written_flux(oracle);
+    if (wp_overridden) {
+        disk->write_protected = saved_wp;
+    }
 
     if (synthetic_override != 0u) {
         *rom_oracle_sram_byte(oracle, ORACLE_JOB_BASE + job) = synthetic_override;

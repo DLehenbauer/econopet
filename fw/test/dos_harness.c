@@ -793,9 +793,7 @@ static void reset_unit_pair(dos_cluster_t* const cluster, const uint8_t u, const
     ck_assert_int_eq(rom_oracle_boot(&cluster->oracles[u]), ROM_ORACLE_IDLE);
 
     for (unsigned int d = 0u; d < DOS_CLUSTER_DRIVES; ++d) {
-        if (was_mounted[d]) {
-            (void)dos_sync_wpsw(&cluster->units[u], &cluster->bank, u, (uint8_t)d);
-        }
+        (void)dos_sync_wpsw(&cluster->units[u], &cluster->bank, u, (uint8_t)d);
     }
     cluster->active_listeners &= (uint8_t)~(1u << u);
     if (cluster->active_talker == u) {

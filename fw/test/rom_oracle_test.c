@@ -409,6 +409,23 @@ START_TEST(controller_failures) {
     command("U2:2,0,1,0");
     expect_status(_i == 0 ? "26, WRITE PROTECT ON,01,00\r" : "26, WRITE PROTECT ON,01,00,0\r");
     ck_assert_uint_eq(oracle.write_count, writes);
+    oracle.disk[0].write_protected = false;
+    close_channel(2);
+
+    // Forced `ORACLE_WRITE_PROTECT` (`8`) on writable media must reject before mutating the image.
+    open_name(2, "#");
+    images[0][0] = 0x5au;
+    command("B-P:2,0");
+    ck_assert(rom_oracle_put(&oracle, 2, 0xc3u, true));
+    const unsigned int forced_writes = oracle.write_count;
+    oracle.forced_operation = 0x90u;
+    oracle.forced_result = 8u;
+    command("U2:2,0,1,0");
+    expect_status(_i == 0 ? "26, WRITE PROTECT ON,01,00\r" : "26, WRITE PROTECT ON,01,00,0\r");
+    ck_assert_uint_eq(images[0][0], 0x5au);
+    ck_assert_uint_eq(oracle.write_count, forced_writes);
+    ck_assert(!oracle.disk[0].write_protected);
+    oracle.forced_result = 0u;
     close_channel(2);
 }
 END_TEST
