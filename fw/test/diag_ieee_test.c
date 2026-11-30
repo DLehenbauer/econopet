@@ -11,6 +11,7 @@
 #include "cpu.h"
 #include "diag/diag.h"
 #include "diag/ieee.h"
+#include "diag/ieee_worker_abi.h"
 #include "diag/log/log.h"
 #include "driver.h"
 #include "ieee/diskimage.h"
@@ -237,6 +238,81 @@ START_TEST(test_ieee_port_detects_dio_stuck_high_and_control_faults) {
 
     mock_ieee_set_bus_faults(0u, MOCK_IEEE_NET_NRFD, 0u, 0u);
     expect_case_failure(0u, 2u, "NRFD failed to assert low");
+
+    mock_ieee_set_bus_faults(0u, 0u, 0u, 0u);
+    mock_ieee_set_pia2_ca1_both_edges(true);
+    expect_case_failure(0u, 2u, "ATN falling edge falsely triggered rising-mode PIA2 IRQA1");
+    cleanup_ieee_diag_fixture();
+}
+END_TEST
+
+START_TEST(test_ieee_worker_asserts_eoi_only_on_final_command_byte) {
+    init_ieee_diag_fixture(false);
+    mock_ieee_clear_captured_rx_payload();
+
+    // Run Suite 2 case 0 (Slot U8/D0), which sends multi-byte channel-15 commands "I0" and "I1".
+    const diag_suite_t* const orig = &diag_plan_ieee.suites[1];
+    const indexed_case_ctx_t ctx = {.orig_suite = orig, .orig_index = 0u};
+    const diag_case_t one_case = orig->cases[0];
+    const diag_suite_t single_suite = {
+        .name = orig->name,
+        .cases = &one_case,
+        .case_count = 1u,
+        .context = &ctx,
+        .case_name = indexed_case_name,
+        .run_case = indexed_run_case,
+    };
+    const diag_plan_t single_plan = {
+        .name = "ieee",
+        .description = "Single case check",
+        .suites = &single_suite,
+        .suite_count = 1u,
+    };
+    diag_session_t session;
+    diag_session_init(&session, &single_plan, 1u);
+    ck_assert_msg(diag_run_iteration(&session), "%s", session.failure_summary);
+
+    uint8_t payload[8] = {0};
+    bool eoi[8] = {false};
+    const size_t count = mock_ieee_captured_rx_payload(payload, eoi, count_of(payload));
+    ck_assert_uint_eq(count, 4u);
+    ck_assert_uint_eq(payload[0], 'I');
+    ck_assert(!eoi[0]);
+    ck_assert_uint_eq(payload[1], '0');
+    ck_assert(eoi[1]);
+    ck_assert_uint_eq(payload[2], 'I');
+    ck_assert(!eoi[2]);
+    ck_assert_uint_eq(payload[3], '1');
+    ck_assert(eoi[3]);
+
+    // Also verify a 3-byte command ("I0:") asserts EOI solely on byte 2 and sticky-retains absent-listener errors.
+    ck_assert_int_eq(ieee_drive_mount_scratch(0u, SCRATCH_D64_PATH), DOS_MEDIA_OK);
+    set_cpu(CPU_RESET);
+    set_cpu(CPU_HALT);
+    ck_assert_int_eq(bp_run_to(IEEE_WORKER_PAD0_ADDR, 100000u).status, bp_run_reached);
+
+    mock_ieee_clear_captured_rx_payload();
+    spi_write(IEEE_WORKER_PAYLOAD_ADDR, (const uint8_t*)"I0:", 3u);
+    const uint8_t send_i0_colon[IEEE_WORKER_CMD_HEADER_BYTES] = {IEEE_WORKER_OP_SEND_CMD, 8u, 3u, 1u, 0u};
+    spi_write(IEEE_WORKER_CMD_ADDR, send_i0_colon, sizeof(send_i0_colon));
+    ck_assert_int_eq(bp_run_to(IEEE_WORKER_PAD1_ADDR, 100000u).status, bp_run_reached);
+    ck_assert_uint_eq(spi_read_at(IEEE_WORKER_CMD_ADDR + IEEE_WORKER_CMD_FLAGS_OFFSET), 0x00u);
+    ck_assert_uint_eq(mock_ieee_captured_rx_payload(payload, eoi, count_of(payload)), 3u);
+    ck_assert_uint_eq(payload[0], 'I');
+    ck_assert(!eoi[0]);
+    ck_assert_uint_eq(payload[1], '0');
+    ck_assert(!eoi[1]);
+    ck_assert_uint_eq(payload[2], ':');
+    ck_assert(eoi[2]);
+
+    // Sending to unmounted unit 9 while unit 8 acknowledges ATN/UNLISTEN must retain FLAG_NOT_PRESENT ($80).
+    const uint8_t send_absent[IEEE_WORKER_CMD_HEADER_BYTES] = {IEEE_WORKER_OP_SEND_CMD, 9u, 2u, 0u, 0u};
+    spi_write(IEEE_WORKER_CMD_ADDR, send_absent, sizeof(send_absent));
+    ck_assert_int_eq(bp_run_to(IEEE_WORKER_PAD0_ADDR, 100000u).status, bp_run_reached);
+    ck_assert_uint_eq(spi_read_at(IEEE_WORKER_CMD_ADDR + IEEE_WORKER_CMD_FLAGS_OFFSET), IEEE_WORKER_FLAG_NOT_PRESENT);
+
+    ieee_drive_reset();
+    ck_assert(ieee_drive_unmount_all());
     cleanup_ieee_diag_fixture();
 }
 END_TEST
@@ -282,6 +358,7 @@ Suite* diag_ieee_suite(void) {
     tcase_add_test(tc, test_ieee_plan_present_in_registry);
     tcase_add_test(tc, test_ieee_port_detects_idle_stuck_low_lines);
     tcase_add_test(tc, test_ieee_port_detects_dio_stuck_high_and_control_faults);
+    tcase_add_test(tc, test_ieee_worker_asserts_eoi_only_on_final_command_byte);
     tcase_add_test(tc, test_ieee_port_short_matrix_detects_self_and_cross_signal_faults);
     tcase_add_test(tc, test_ieee_isolation_detects_write_and_read_cs_leaks_per_case);
     suite_add_tcase(suite, tc);

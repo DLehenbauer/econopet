@@ -298,6 +298,10 @@ static void verify_physical_isolated(const char* const stage, const uint8_t expe
     // Sample edge latches and connector levels before switching PIA2 to inspect DDRA/DDRB.
     const uint8_t cra = pet_io_read(ECONOPET_PIA2_CRA_ADDR);
     const uint8_t crb = pet_io_read(ECONOPET_PIA2_CRB_ADDR);
+    diag_check((cra & ECONOPET_PIA_CONTROL_DATA_SELECT_MASK) != 0u &&
+                   (crb & ECONOPET_PIA_CONTROL_DATA_SELECT_MASK) != 0u,
+               "%s: physical PIA2 left ORA/ORB data selection (CRA=$%02X, CRB=$%02X)", stage, (unsigned)cra,
+               (unsigned)crb);
     diag_check((cra & PIA_CONTROL_IRQ1_MASK) == 0u, "%s: physical ATN glitched (PIA2 CRA=$%02X)", stage, (unsigned)cra);
     diag_check((crb & PIA_CONTROL_IRQ1_MASK) == 0u, "%s: spurious SRQ edge (PIA2 CRB=$%02X)", stage, (unsigned)crb);
     diag_check((cra & PIA_CONTROL_C2_OUTPUT_MASK) == 0u, "%s: physical PIA2 CA2 (NDAC) left input mode ($%02X)", stage,
@@ -322,6 +326,7 @@ static void verify_physical_isolated(const char* const stage, const uint8_t expe
     pet_io_write(ECONOPET_PIA2_CRB_ADDR, (uint8_t)(crb & ~ECONOPET_PIA_CONTROL_DATA_SELECT_MASK));
     const uint8_t ddrb = pet_io_read(ECONOPET_PIA2_PORTB_ADDR);
     pet_io_write(ECONOPET_PIA2_CRB_ADDR, (uint8_t)(crb & ECONOPET_PIA_CONTROL_WRITABLE_MASK));
+    (void)pet_io_read(ECONOPET_PIA2_PORTB_ADDR);
     diag_check(ddra == 0x00u, "%s: physical PIA2 DDRA leaked ($%02X)", stage, (unsigned)ddra);
     diag_check(ddrb == 0x00u, "%s: physical PIA2 DDRB leaked ($%02X)", stage, (unsigned)ddrb);
 }
@@ -496,10 +501,10 @@ static void case_port_control_lines_and_matrix(const void* const context) {
     diag_check((pet_io_read(ECONOPET_PIA2_CRA_ADDR) & PIA_CONTROL_IRQ1_MASK) == 0u,
                "ATN rising edge falsely triggered falling-mode PIA2 IRQA1");
 
-    // Switch CA1 to rising-edge mode, drive ATN low via ORB, clear IRQA1, then release ATN via DDRB[2]=0.
+    // Switch CA1 to rising-edge mode, clear IRQA1 first, drive ATN low, and confirm no false falling trigger.
     pet_io_write(ECONOPET_PIA2_CRA_ADDR, (uint8_t)(ECONOPET_PIA_CONTROL_C2_HIGH | PIA_CONTROL_C1_POS_EDGE_MASK));
-    pet_io_write(ECONOPET_VIA_PORTB_ADDR, (uint8_t)(VIA_PORTB_RELEASED_ORB & ~ECONOPET_VIA_PORTB_ATN_OUT_MASK));
     (void)pet_io_read(ECONOPET_PIA2_PORTA_ADDR);
+    pet_io_write(ECONOPET_VIA_PORTB_ADDR, (uint8_t)(VIA_PORTB_RELEASED_ORB & ~ECONOPET_VIA_PORTB_ATN_OUT_MASK));
     diag_check((pet_io_read(ECONOPET_PIA2_CRA_ADDR) & PIA_CONTROL_IRQ1_MASK) == 0u,
                "ATN falling edge falsely triggered rising-mode PIA2 IRQA1");
     pet_io_write(ECONOPET_VIA_DDRB_ADDR, (uint8_t)(VIA_PORTB_CINT_DDRB & ~ECONOPET_VIA_PORTB_ATN_OUT_MASK));

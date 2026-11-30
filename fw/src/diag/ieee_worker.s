@@ -208,6 +208,8 @@ isour_absent:
 ;
 ; Address CMD_ARG with LISTEN + SECND($6F) and release ATN via SCATN, or send UNLISTEN ($3F).
 listen_secnd15:
+        LDA #$00
+        STA CMD_FLAGS
         JSR cint_ieee
         LDA #(VIA_RELEASED_ORB & ~$04)
         STA VIA_PORTB
@@ -215,8 +217,12 @@ listen_secnd15:
         AND #$1F
         ORA #$20
         JSR isour
+        ORA CMD_FLAGS
+        STA CMD_FLAGS
         LDA #$6F
         JSR isour
+        ORA CMD_FLAGS
+        STA CMD_FLAGS
         LDA #VIA_RELEASED_ORB
         STA VIA_PORTB
         RTS
@@ -226,8 +232,10 @@ send_unlisten:
         STA VIA_PORTB
         LDA #$3F
         JSR isour
+        PHA
         LDA #VIA_RELEASED_ORB
         STA VIA_PORTB
+        PLA
         RTS
 
 ; ROM sources:
@@ -242,27 +250,29 @@ op_probe_listen:
         JSR send_unlisten
         JMP finish
 
-; Send CMD_LEN payload bytes on channel 15 with EOI_OUT asserted on the final byte (LIST1).
+; Send CMD_LEN payload bytes on channel 15 with EOI_OUT asserted only on the final byte (LIST1).
 op_send_cmd:
         JSR listen_secnd15
         LDX #$00
 cmd_byte_loop:
+        LDY PAYLOAD_BUF,X
         INX
         CPX CMD_LEN
-        DEX
         BNE not_last_byte
         LDA #PIA_C2_LOW
         STA PIA1_CRA
 not_last_byte:
-        LDA PAYLOAD_BUF,X
+        TYA
         JSR isour
+        ORA CMD_FLAGS
         STA CMD_FLAGS
         LDA #PIA_C2_HIGH
         STA PIA1_CRA
-        INX
         CPX CMD_LEN
         BNE cmd_byte_loop
         JSR send_unlisten
+        ORA CMD_FLAGS
+        STA CMD_FLAGS
         JMP finish
 
 ; ROM sources:

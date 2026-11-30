@@ -83,6 +83,11 @@ static bool prev_phys_atn = true;
 static bool prev_phys_srq = true;
 static uint16_t bus_stuck_low_mask, bus_stuck_high_mask, bus_bridge_a_mask, bus_bridge_b_mask;
 static bool isolation_leak_writes, isolation_leak_reads;
+static bool pia2_ca1_both_edges;
+#define MOCK_IEEE_PAYLOAD_LOG_MAX 64u
+static uint8_t rx_payload_bytes[MOCK_IEEE_PAYLOAD_LOG_MAX];
+static bool rx_payload_eoi[MOCK_IEEE_PAYLOAD_LOG_MAX];
+static size_t rx_payload_count;
 static bool pia1_absent;
 static uint8_t pia1_stuck_low, pia1_bus;
 static uint16_t pia1_rows;
@@ -733,7 +738,8 @@ static uint16_t compute_physical_ieee_nets(void) {
     // Update asynchronous CA1 (ATN_IN) and CB1 (SRQ_IN) edge detectors on PIA2.
     const bool atn = (nets & MOCK_IEEE_NET_ATN) != 0u;
     if (atn != prev_phys_atn) {
-        if (atn == ((pia_control[2] & 0x02u) != 0u)) {
+        const bool pos_mode = (pia_control[2] & 0x02u) != 0u;
+        if (atn == pos_mode || (pia2_ca1_both_edges && pos_mode)) {
             pia_irq1[2] = true;
         }
         prev_phys_atn = atn;
@@ -922,7 +928,13 @@ static void advance_virtual_ieee(void) {
                 }
                 mock_ieee_enqueue_rx_eoi(true, cmd, !cpu_eoi_n);
             } else {
-                mock_ieee_enqueue_rx_eoi(false, cmd, !(cpu_eoi_n && mock_ieee.dev_eoi_n));
+                const bool payload_eoi = !(cpu_eoi_n && mock_ieee.dev_eoi_n);
+                mock_ieee_enqueue_rx_eoi(false, cmd, payload_eoi);
+                if (rx_payload_count < MOCK_IEEE_PAYLOAD_LOG_MAX) {
+                    rx_payload_bytes[rx_payload_count] = cmd;
+                    rx_payload_eoi[rx_payload_count] = payload_eoi;
+                    ++rx_payload_count;
+                }
             }
             mock_ieee.dev_nrfd_n = false;
             mock_ieee.dev_ndac_n = true;
@@ -1119,6 +1131,8 @@ void mock_ieee_loopback_enable(const bool enabled) {
     memset(pia_irq1, 0, sizeof(pia_irq1));
     bus_stuck_low_mask = bus_stuck_high_mask = bus_bridge_a_mask = bus_bridge_b_mask = 0u;
     isolation_leak_writes = isolation_leak_reads = false;
+    pia2_ca1_both_edges = false;
+    rx_payload_count = 0u;
 }
 
 void mock_ieee_set_bus_faults(const uint16_t stuck_low_mask, const uint16_t stuck_high_mask,
@@ -1132,6 +1146,25 @@ void mock_ieee_set_bus_faults(const uint16_t stuck_low_mask, const uint16_t stuc
 void mock_ieee_set_isolation_faults(const bool leak_writes, const bool leak_reads) {
     isolation_leak_writes = leak_writes;
     isolation_leak_reads = leak_reads;
+}
+
+void mock_ieee_set_pia2_ca1_both_edges(const bool both_edges) {
+    pia2_ca1_both_edges = both_edges;
+}
+
+size_t mock_ieee_captured_rx_payload(uint8_t* const bytes_out, bool* const eoi_out, const size_t max_count) {
+    const size_t copy = rx_payload_count < max_count ? rx_payload_count : max_count;
+    if (bytes_out != NULL && copy > 0u) {
+        memcpy(bytes_out, rx_payload_bytes, copy);
+    }
+    if (eoi_out != NULL && copy > 0u) {
+        memcpy(eoi_out, rx_payload_eoi, copy * sizeof(eoi_out[0]));
+    }
+    return rx_payload_count;
+}
+
+void mock_ieee_clear_captured_rx_payload(void) {
+    rx_payload_count = 0u;
 }
 
 void mock_pia1_fault(bool absent, uint8_t stuck_low) {

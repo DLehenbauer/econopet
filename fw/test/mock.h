@@ -63,6 +63,12 @@ void mock_ieee_set_bus_faults(uint16_t stuck_low_mask, uint16_t stuck_high_mask,
                               uint16_t bridge_b_mask);
 /** Inject write or read chip-select leakage faults while virtual IEEE isolation is active. */
 void mock_ieee_set_isolation_faults(bool leak_writes, bool leak_reads);
+/** Inject a PIA2 CA1 polarity fault that latches falling edges even when rising-edge mode (CRA[1]=1) is selected. */
+void mock_ieee_set_pia2_ca1_both_edges(bool both_edges);
+/** Copy non-ATN controller-sent payload bytes and per-byte EOI flags observed on the virtual IEEE bus. */
+size_t mock_ieee_captured_rx_payload(uint8_t* bytes_out, bool* eoi_out, size_t max_count);
+/** Clear the captured non-ATN controller payload log. */
+void mock_ieee_clear_captured_rx_payload(void);
 /** Return the set of row-select values written while PIA1 port A was selected. */
 uint16_t mock_pia1_rows_written(void);
 /** Allow a fixture to observe otherwise unsupported hardware video initialization. */
