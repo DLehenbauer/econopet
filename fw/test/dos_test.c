@@ -216,21 +216,22 @@ static void put_bytes(dos_unit_t* const unit, dos_media_bank_t* const bank, cons
 static void expect_bytes(dos_unit_t* const unit, dos_media_bank_t* const bank, const uint8_t channel,
                          const unsigned int count, const uint8_t first_byte) {
     unsigned int pos = 0u;
+    uint8_t window[DOS_STAGE_CAPACITY];
+    bool eoi = false;
     while (pos < count) {
-        uint8_t window[DOS_STAGE_CAPACITY];
-        bool eoi = false;
-        const unsigned int want = (count - pos) < sizeof(window) ? (count - pos) : sizeof(window);
-        const unsigned int got = dos_stage(unit, bank, channel, window, want, &eoi);
+        eoi = false;
+        const unsigned int got = dos_stage(unit, bank, channel, window, sizeof(window), &eoi);
         ck_assert_uint_gt(got, 0u);
+        ck_assert_uint_le(pos + got, count);
         for (unsigned int i = 0u; i < got; ++i) {
             ck_assert_uint_eq(window[i], (uint8_t)(first_byte + pos + i));
         }
         pos += got;
-        if (pos == count) {
-            ck_assert(eoi);
-        }
+        ck_assert_int_eq(eoi, pos == count);
         dos_get(unit, bank, channel, got);
     }
+    eoi = true;
+    ck_assert_uint_eq(dos_stage(unit, bank, channel, window, sizeof(window), &eoi), 0u);
 }
 
 static unsigned int directory_bytes(dos_unit_t* const unit, dos_media_bank_t* const bank, const uint8_t channel,
@@ -362,7 +363,8 @@ START_TEST(test_open_native_wildcard_boundaries) {
 }
 END_TEST
 
-/** Verify snapshot-backed `dos_stage`/`dos_get` O(1) commit, repeated preview, partial `GET`, multi-SA, and error 23. */
+/** Verify snapshot-backed `dos_stage`/`dos_get` O(1) commit, repeated preview, partial `GET`, multi-SA, and error 23.
+ */
 START_TEST(test_snapshot_stage_burst_partial_and_multi_sa) {
     const unsigned int format = (unsigned int)_i;
     image_t image;
@@ -402,7 +404,8 @@ START_TEST(test_snapshot_stage_burst_partial_and_multi_sa) {
     ck_assert_uint_eq(dos_stage(&unit, &bank, ch_stream, win1, 1u, &eoi1), 1u);
     ck_assert_uint_eq(win1[0], 0x15u);
 
-    // Advance across sector 0 -> 1 seam (`offset 250`): full 64-byte `dos_stage` + `dos_get` performs only 1 sector read!
+    // Advance across sector 0 -> 1 seam (`offset 250`): full 64-byte `dos_stage` + `dos_get` performs only 1 sector
+    // read!
     dos_get(&unit, &bank, ch_stream, 240u);
     const unsigned int reads_before = image.reads;
     ck_assert_uint_eq(dos_stage(&unit, &bank, ch_stream, win1, sizeof(win1), &eoi1), sizeof(win1));
@@ -523,7 +526,8 @@ START_TEST(test_direct_close_4040_clean_mapout_and_explicit_zero_bypass) {
 }
 END_TEST
 
-/** Cover `FNDLMT` `=`, `CKTM` `D`, `CMDER3` owner retirement, 4040 `$0` `INITDR`, `APPEND` `NBKL`, and `UJ` BAM clear. */
+/** Cover `FNDLMT` `=`, `CKTM` `D`, `CMDER3` owner retirement, 4040 `$0` `INITDR`, `APPEND` `NBKL`, and `UJ` BAM clear.
+ */
 START_TEST(test_open_overrides_cmder3_append_blocks_and_4040_cold_bam) {
     const unsigned int format = (unsigned int)_i;
     image_t first, second;
@@ -639,7 +643,8 @@ START_TEST(test_copy_all_rel_preserves_buffer_zero_ownership) {
 }
 END_TEST
 
-/** Bugs 3, 5, 6: Secondary reselection clears `collecting`/`cmdwat`, `CLRCB` clears 58 bytes, `SCRATCH` bounds comma. */
+/** Bugs 3, 5, 6: Secondary reselection clears `collecting`/`cmdwat`, `CLRCB` clears 58 bytes, `SCRATCH` bounds comma.
+ */
 START_TEST(test_transport_reselection_clrcb_58_and_scratch_comma_bound) {
     const unsigned int format = (unsigned int)_i;
     image_t image;
@@ -985,7 +990,8 @@ START_TEST(test_open_and_directory_compatibility_edges) {
 }
 END_TEST
 
-/** Bug 11: Cover `COPY` `=` source list, missing first REL record `50`, private `ERWORD`, seam read, and `LK25` stall. */
+/** Bug 11: Cover `COPY` `=` source list, missing first REL record `50`, private `ERWORD`, seam read, and `LK25` stall.
+ */
 START_TEST(test_copy_compatibility_edges) {
     const unsigned int format = (unsigned int)_i;
     dos_media_bank_t bank = {0}, source_bank = {0};
@@ -1017,7 +1023,8 @@ START_TEST(test_copy_compatibility_edges) {
     finish_open(&unit, &bank);
     ck_assert_uint_eq(status_code(&unit), DOS_STATUS_NOT_FOUND);
 
-    // 2. `COPY` of a REL file whose first record has `LRF` set (`RS = 255` unlinked) fails with `50, RECORD NOT PRESENT`.
+    // 2. `COPY` of a REL file whose first record has `LRF` set (`RS = 255` unlinked) fails with `50, RECORD NOT
+    // PRESENT`.
     send_command(&unit, &bank, "C0:EMPTYREL=1:REL255", false);
     finish_open(&unit, &bank);
     ck_assert_uint_eq(status_code(&unit), DOS_STATUS_NO_RECORD);
@@ -1061,7 +1068,8 @@ START_TEST(test_copy_compatibility_edges) {
 }
 END_TEST
 
-/** Bug 12: `VALIDATE` reports `66` without `INITDR` recovery and validates zero-track data chain after side chain (`VD17`). */
+/** Bug 12: `VALIDATE` reports `66` without `INITDR` recovery and validates zero-track data chain after side chain
+ * (`VD17`). */
 START_TEST(test_validate_illegal_geometry_and_zero_data_after_side_chain) {
     const unsigned int format = (unsigned int)_i;
     image_t image;
@@ -1091,16 +1099,16 @@ START_TEST(test_validate_illegal_geometry_and_zero_data_after_side_chain) {
     ck_assert_uint_eq(status_code(&unit), DOS_STATUS_ILLEGAL_TRACK_SECTOR);
     char st[DOS_STATUS_TEXT_MAX + 1u];
     (void)status_string(&unit, st);
-    ck_assert_str_eq(st,
-                     model == DOS_MODEL_4040 ? "66,ILLEGAL TRACK OR SECTOR,00,05\r"
-                                             : "66,ILLEGAL TRACK OR SECTOR,00,05,0\r");
+    ck_assert_str_eq(st, model == DOS_MODEL_4040 ? "66,ILLEGAL TRACK OR SECTOR,00,05\r"
+                                                 : "66,ILLEGAL TRACK OR SECTOR,00,05,0\r");
     ck_assert_uint_ne(fixture_bam_entry(&image, format, 2u)[1] & 1u, 0u);
 
     free(image.bytes);
 }
 END_TEST
 
-/** Bugs 4 & 13: Failed format BAM safety, `INITDR` error unwind, `CLDCHN` `LSTJOB`, `NEW` read counts, empty label, `TAGCMD`. */
+/** Bugs 4 & 13: Failed format BAM safety, `INITDR` error unwind, `CLDCHN` `LSTJOB`, `NEW` read counts, empty label,
+ * `TAGCMD`. */
 START_TEST(test_format_and_initialize_compatibility_edges) {
     const unsigned int format = (unsigned int)_i;
     image_t first, second;
@@ -1113,7 +1121,8 @@ START_TEST(test_format_and_initialize_compatibility_edges) {
     dos_unit_t unit;
     dos_reset(&unit, model);
 
-    // 1. Failed `NEW` (`21,READ ERROR` via 4040 `FMT105`, `25, WRITE ERROR` on DOS 2.7) never leaves scratch bytes as valid BAM.
+    // 1. Failed `NEW` (`21,READ ERROR` via 4040 `FMT105`, `25, WRITE ERROR` on DOS 2.7) never leaves scratch bytes as
+    // valid BAM.
     first.fail_write = 2u;
     send_command(&unit, &bank, "N0:FAIL,ID", false);
     finish_open(&unit, &bank);
@@ -1142,7 +1151,8 @@ START_TEST(test_format_and_initialize_compatibility_edges) {
     ck_assert_uint_eq(first.writes, 0u);
     first.fail_read = 0u;
 
-    // 3. `CLDCHN` tests active-page `LSTJOB` drive bit: `#` opened on drive 0 then `U1` on drive 1 is freed by `I1`, kept by `I0`.
+    // 3. `CLDCHN` tests active-page `LSTJOB` drive bit: `#` opened on drive 0 then `U1` on drive 1 is freed by `I1`,
+    // kept by `I0`.
     send_command(&unit, &bank, "I0", false);
     finish_open(&unit, &bank);
     send_command(&unit, &bank, "I1", false);
@@ -1201,7 +1211,8 @@ START_TEST(test_format_and_initialize_compatibility_edges) {
 }
 END_TEST
 
-/** Bug 14: Zero-count `B-R` + `B-P 255` switches via `DBLBUF` to retained alternate RAM buffer, and remounts reject stale generation. */
+/** Bug 14: Zero-count `B-R` + `B-P 255` switches via `DBLBUF` to retained alternate RAM buffer, and remounts reject
+ * stale generation. */
 START_TEST(test_zero_count_block_read_alternate_switch_and_remount_guards) {
     const unsigned int format = (unsigned int)_i;
     dos_media_bank_t bank = {0}, peer_bank = {0}, repl_bank = {0};
@@ -1226,7 +1237,8 @@ START_TEST(test_zero_count_block_read_alternate_switch_and_remount_guards) {
     send_command(&unit, &bank, "I1", false);
     finish_open(&unit, &bank);
 
-    // Seed buffer 8 in RAM (`OPNRCH` claims buffers 9 and 8 while `IRSA` lookup holds 11 and 10) via `#8`, then close it.
+    // Seed buffer 8 in RAM (`OPNRCH` claims buffers 9 and 8 while `IRSA` lookup holds 11 and 10) via `#8`, then close
+    // it.
     const uint8_t seed = open_name(&unit, &bank, 3u, "#8");
     ck_assert_uint_ne(seed, DOS_UNUSED);
     memset(unit.bufs[8], 0, DISKIMAGE_SECTOR_SIZE);
@@ -1257,8 +1269,8 @@ START_TEST(test_zero_count_block_read_alternate_switch_and_remount_guards) {
     ck_assert_uint_eq(first.reads, reads_before);
     ck_assert(dos_close(&unit, &bank, model, 2u));
 
-    // Remounting slot 0 invalidates both unit slots: crossing a multi-sector file seam fails with `29, DISK ID MISMATCH`
-    // without reading from `repl`!
+    // Remounting slot 0 invalidates both unit slots: crossing a multi-sector file seam fails with `29, DISK ID
+    // MISMATCH` without reading from `repl`!
     const uint8_t multi = open_name(&unit, &bank, 2u, "0:READ,P,R");
     ck_assert_uint_ne(multi, DOS_UNUSED);
     ck_assert_int_eq(dos_media_set_slot(&bank, 0u, 0u, &repl_bank.units[0].slots[0].io), DOS_MEDIA_OK);
@@ -1302,9 +1314,8 @@ START_TEST(test_replace_close_clsdir_inspects_directory_before_reclaiming) {
     ck_assert_uint_eq(status_code(&unit), DOS_STATUS_ILLEGAL_SYSTEM_TRACK_SECTOR);
     char st[DOS_STATUS_TEXT_MAX + 1u];
     (void)status_string(&unit, st);
-    ck_assert_str_eq(st,
-                     model == DOS_MODEL_4040 ? "67,ILLEGAL TRACK OR SECTOR,00,07\r"
-                                             : "67,ILLEGAL TRACK OR SECTOR,00,07,0\r");
+    ck_assert_str_eq(st, model == DOS_MODEL_4040 ? "67,ILLEGAL TRACK OR SECTOR,00,07\r"
+                                                 : "67,ILLEGAL TRACK OR SECTOR,00,07,0\r");
     ck_assert_uint_eq(fixture_bam_entry(&image, format, orig_track)[1u + orig_sector / 8u] & (1u << (orig_sector & 7u)),
                       0u);
 
