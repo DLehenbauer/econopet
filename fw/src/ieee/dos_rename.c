@@ -201,10 +201,13 @@ void dos_copy_work(dos_ctx_t* const ctx) {
             return;
         }
 
-        // Close `IWSA` output file (`CY30: LDA #IWSA / STA SA / JMP CLSCHN`).
+        // Close `IWSA` output file (`CY30: LDA #IWSA / STA SA / JMP CLSCHN`), honoring
+        // sliced `@:` `DELFIL` if a self-concat target entry carried replacement bit `$20`.
     close_dest:
         unit->sa = DOS_IWSA;
-        (void)dos_clschn(ctx, is_cpydtd ? 9u : 8u);
+        if (dos_clschn(ctx, 8u)) {
+            return;
+        }
 
         if (!is_cpydtd) {
             unit->bulk.kind = DOS_BULK_NONE;

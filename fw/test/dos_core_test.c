@@ -112,6 +112,9 @@ static void mount_formatted_slot(dos_media_bank_t* const bank, dos_mem_image_t* 
         tmp.bufs[DOS_BAM0_BUF][163] = 'D';
         tmp.bufs[DOS_BAM0_BUF][165] = '2';
         tmp.bufs[DOS_BAM0_BUF][166] = 'A';
+        tmp.track = 18u;
+        tmp.sector = 0u;
+        dos_seth(&tmp, DOS_BAM0_BUF);
         dos_mo10(&ctx, 0u);
     } else {
         // Mirror `DOS_8250/new:NEW3..N160`: mark `39/0` and every `38/{0,3,6,9}` BAM sector used!

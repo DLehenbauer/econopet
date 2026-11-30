@@ -3,10 +3,9 @@
 
 #include "pch.h"
 #include "keyscan_test.h"
-#include "input/keyboard_core.h"
-#include "usb/keyscan.h"
-#include "input/input.h"
+
 #include "system/state.h"
+#include "usb/keyscan.h"
 
 START_TEST(test_keyscan_next_key_event) {
     uint8_t matrix[ECONOPET_KBD_COL_COUNT] = {
@@ -59,98 +58,61 @@ void release_key(uint8_t matrix[ECONOPET_KBD_COL_COUNT], key_event_t key) {
     matrix[col] |= (1 << row);
 }
 
+/** Both physical layouts must navigate regardless of the configured model. */
 START_TEST(test_keyscan_navigation) {
     const pet_keyboard_model_t saved_model = system_state.pet_keyboard_model;
-    uint8_t matrix[ECONOPET_KBD_COL_COUNT] = {
-        0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
-        0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff
+    uint8_t matrix[ECONOPET_KBD_COL_COUNT];
+    static const pet_keyboard_model_t models[] = {
+        pet_keyboard_model_graphics,
+        pet_keyboard_model_business,
     };
-
-    ck_assert_int_eq(keyscan_navigation(matrix), tui_action_none);
-
-    static const key_event_t pet_keys[] = {
-        // Graphics
-        PET_KEY_DOWN_N,
-        PET_KEY_RIGHT_N,
-        PET_KEY_RETURN_N,
-        PET_KEY_RUNSTOP_N,
-        PET_KEY_DELETE_N,
-
-        // Business
-        PET_KEY_DOWN_B,
-        PET_KEY_RIGHT_B,
-        PET_KEY_RETURN_B,
-        PET_KEY_RUNSTOP_B,
-        PET_KEY_DELETE_B,
+    static const struct {
+        key_event_t key;
+        tui_action_t unshifted;
+        tui_action_t shifted;
+    } cases[] = {
+        {PET_KEY_DOWN_N, tui_action_down, tui_action_up},
+        {PET_KEY_RIGHT_N, tui_action_page_down, tui_action_page_up},
+        {PET_KEY_RETURN_N, tui_action_activate, tui_action_activate},
+        {PET_KEY_DELETE_N, tui_action_back, tui_action_back},
+        {PET_KEY_DOWN_B, tui_action_down, tui_action_up},
+        {PET_KEY_RIGHT_B, tui_action_page_down, tui_action_page_up},
+        {PET_KEY_RETURN_B, tui_action_activate, tui_action_activate},
+        {PET_KEY_DELETE_B, tui_action_back, tui_action_back},
+        {PET_KEY_RUNSTOP_N, tui_action_back, tui_action_back},
     };
-
-    static const int expected_keys_unshifted[] = {
-        // Graphics
-        KEY_DOWN,
-        KEY_RIGHT,
-        '\n',
-        '\e',
-        '\b',
-
-        // Business
-        KEY_DOWN,
-        KEY_RIGHT,
-        '\n',
-        '\e',
-        '\b',
-    };
-
-    static_assert(count_of(pet_keys) == count_of(expected_keys_unshifted),
-        "Key event arrays must be the same size");
-    
-    for (size_t i = 0; i < count_of(pet_keys); i++) {
-        system_state.pet_keyboard_model = i < count_of(pet_keys) / 2
-            ? pet_keyboard_model_graphics : pet_keyboard_model_business;
-        press_key(matrix, pet_keys[i]);
-        ck_assert_int_eq(keyscan_navigation(matrix), input_menu_bind_terminal(expected_keys_unshifted[i]));
-        release_key(matrix, pet_keys[i]);
-    }
-
-    static const key_event_t shift_keys[] = {
+    const key_event_t modifiers[] = {
+        key_event_none,
         PET_KEY_LSHIFT_N,
-        PET_KEY_LSHIFT_B,
         PET_KEY_RSHIFT_N,
+        PET_KEY_LSHIFT_B,
         PET_KEY_RSHIFT_B,
     };
 
-    static const int expected_keys_shifted[] = {
-        // Graphics
-        KEY_UP,
-        KEY_LEFT,
-        '\n',
-        '\e',
-        '\b',
-
-        // Business
-        KEY_UP,
-        KEY_LEFT,
-        '\n',
-        '\e',
-        '\b',
-    };
-
-    static_assert(count_of(expected_keys_shifted) == count_of(expected_keys_unshifted),
-        "Key event arrays must be the same size");
-
-    for (size_t i = 0; i < count_of(shift_keys); i++) {
-        system_state.pet_keyboard_model = i % 2 == 0
-            ? pet_keyboard_model_graphics : pet_keyboard_model_business;
-        press_key(matrix, shift_keys[i]);
-        const size_t first = i % 2 == 0 ? 0 : count_of(pet_keys) / 2;
-        for (size_t j = first; j < first + count_of(pet_keys) / 2; j++) {
-            press_key(matrix, pet_keys[j]);
-            ck_assert_int_eq(keyscan_navigation(matrix), input_menu_bind_terminal(expected_keys_shifted[j]));
-            release_key(matrix, pet_keys[j]);
-        }
-
-        release_key(matrix, shift_keys[i]);
-    }
     memset(matrix, 0xff, sizeof(matrix));
+    keyscan_reset(matrix);
+    for (size_t i = 0; i < count_of(models); ++i) {
+        system_state.pet_keyboard_model = models[i];
+        for (size_t j = 0; j < count_of(modifiers); ++j) {
+            const key_event_t modifier = modifiers[j];
+            const bool shifted = modifier != key_event_none;
+            if (shifted) {
+                press_key(matrix, modifier);
+            }
+            ck_assert_int_eq(keyscan_navigation(matrix), tui_action_none);
+            for (size_t k = 0; k < count_of(cases); ++k) {
+                press_key(matrix, cases[k].key);
+                ck_assert_int_eq(keyscan_navigation(matrix), shifted ? cases[k].shifted : cases[k].unshifted);
+                ck_assert_int_eq(keyscan_navigation(matrix), tui_action_none);
+                release_key(matrix, cases[k].key);
+                ck_assert_int_eq(keyscan_navigation(matrix), tui_action_none);
+            }
+            if (shifted) {
+                release_key(matrix, modifier);
+                ck_assert_int_eq(keyscan_navigation(matrix), tui_action_none);
+            }
+        }
+    }
     keyscan_reset(matrix);
     system_state.pet_keyboard_model = saved_model;
 }

@@ -25,11 +25,21 @@ void dos_dblbuf(dos_ctx_t* const ctx) {
     //
     // `DBLBUF` flips bit 7 (`EOR #$80`) on both `BUF0[LINDX]` and `BUF1[LINDX]`, then
     // awaits completion on the newly active buffer via `WATJOB`.
+    // Non-native host memory-safety guard: on real 4040/8050/8250 ROMs, toggling an
+    // unassigned `$FF` second slot (`$FF ^ $80 = $7F`, e.g. `GETDIR -> FNDFIL -> RDBYT`
+    // after `FREICH` closed `IRSA` mid-`LOAD "$"` or `SEQGET` on `OPEN 0, "#"`) passes
+    // `$3F` to `WATJOB` and overruns `BUFTAB+$7E` in 6532 zero-page. Restore the slot
+    // flags and unwind cleanly with `61, FILE NOT OPEN` rather than corrupting host RAM.
     dos_unit_t* const unit = ctx->unit;
     const uint8_t lx = unit->lindx;
     unit->buf0[lx] ^= 0x80u;
     unit->buf1[lx] ^= 0x80u;
     const uint8_t act = dos_getact(unit);
+    if (act >= DOS_PAGE_COUNT) {
+        unit->buf0[lx] ^= 0x80u;
+        unit->buf1[lx] ^= 0x80u;
+        dos_cmderr(ctx, DOS_ERR_FILNOP);
+    }
     (void)dos_watjob(ctx, act);
 }
 
@@ -180,26 +190,28 @@ void dos_initdr(dos_ctx_t* const ctx) {
     // before summing free blocks via `NF05`.
     dos_unit_t* const unit = ctx->unit;
     const uint8_t drv = unit->drvnum & 1u;
+    dos_sync_wpsw(unit, ctx->media, ctx->unit_index, drv);
     dos_cldchn(unit);
     (void)dos_seek_dir_header(ctx);
     const uint8_t hdr_slot = unit->jobnum;
 
-    // Bind `slot_ref[drv]` to the current host mount generation before reading `(DIRTRK, 0)`.
-    if (ctx->media != NULL) {
-        dos_media_ref_t ref;
-        if (dos_media_reference(ctx->media, ctx->unit_index, drv, &ref) == DOS_MEDIA_OK) {
-            unit->slot_ref[drv] = ref;
-        }
-    }
-
     // Store the disk ID read by `SEEK` and load the initial BAM or directory header sector.
+    // `DOS_4040/tst2#L237-L245` reads `(18, 0)` first and only updates `DSKID` once `DOIT`
+    // succeeds, whereas `DOS_8250/tst2#L106-L115` updates `DSKID` before `DRTRD` (`SETH`).
+    dos_media_ref_t mounted_ref = {0};
+    if (ctx->media != NULL) {
+        (void)dos_media_reference(ctx->media, ctx->unit_index, drv, &mounted_ref);
+    }
     unit->rel_dir_bam_dirty &= (uint8_t)~(1u << drv);
     if (unit->model == DOS_MODEL_4040) {
+        unit->slot_ref[drv] = (dos_media_ref_t){0};
         unit->hdr_ts[hdr_slot][1] = 0u;
+        (void)dos_doit(ctx, (uint8_t)(DOS_JOB_READ | drv), hdr_slot);
+        unit->slot_ref[drv] = mounted_ref;
         unit->dskid[drv][0] = unit->hdr_id[hdr_slot][0];
         unit->dskid[drv][1] = unit->hdr_id[hdr_slot][1];
-        (void)dos_doit(ctx, (uint8_t)(DOS_JOB_READ | drv), hdr_slot);
     } else {
+        unit->slot_ref[drv] = mounted_ref;
         unit->mdirty[drv] = 0u;
         unit->dskid[drv][0] = unit->hdr_id[hdr_slot][0];
         unit->dskid[drv][1] = unit->hdr_id[hdr_slot][1];

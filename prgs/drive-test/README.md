@@ -213,7 +213,7 @@ checks against the selected original drive ROMs. Execution on supported
 EconoPET hardware remains outstanding.
 VICE's block-command handlers corroborate the counted and raw operations
 without establishing exact cursor behavior (documented on the block-command
-workers in [`dos.c`](../../fw/src/ieee/dos.c)).
+workers in [`dos_block.c`](../../fw/src/ieee/dos_block.c)).
 
 Production FPGA/firmware simulations exercise the production virtual-tape
 callback and `LD210` buffer restore (`tape_callback_test.cpp`), and focused

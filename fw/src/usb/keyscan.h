@@ -45,7 +45,7 @@ extern const key_event_t key_event_none;
 /** Start a new physical snapshot context without replaying already-held keys. */
 void keyscan_reset(const uint8_t* matrix);
 key_event_t next_key_event(const uint8_t* matrix);
-/** Decode physical press edges into navigation for the selected PET layout. */
+/** Decode physical press edges at either PET layout's menu key positions. */
 tui_action_t keyscan_navigation(const uint8_t matrix[ECONOPET_KBD_COL_COUNT]);
 /** Sample physical navigation into the router without choosing its destination. */
 void keyscan_sample(void);

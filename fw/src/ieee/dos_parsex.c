@@ -284,8 +284,10 @@ static void mark_slot_pattern(dos_unit_t* const unit, const uint8_t x) {
  */
 uint8_t dos_parse(dos_unit_t* const unit, const uint8_t stop_char, uint8_t* const x_inout, const uint8_t y_start) {
     // ROM sources:
-    // https://github.com/mist64/cbmsrc/blob/01bd60f162ef92212ef0cb67546ae8f42be34168/DOS_4040/parsex#L156
-    // https://github.com/mist64/cbmsrc/blob/01bd60f162ef92212ef0cb67546ae8f42be34168/DOS_8250/parsex#L182
+    // https://github.com/mist64/cbmsrc/blob/01bd60f162ef92212ef0cb67546ae8f42be34168/DOS_4040/parsex#L156-L190
+    // https://github.com/mist64/cbmsrc/blob/01bd60f162ef92212ef0cb67546ae8f42be34168/DOS_8250/parsex#L182-L224
+    // https://github.com/mist64/cbmsrc/blob/01bd60f162ef92212ef0cb67546ae8f42be34168/DOS_4040/ramvar#L159-L161
+    // https://github.com/mist64/cbmsrc/blob/01bd60f162ef92212ef0cb67546ae8f42be34168/DOS_8250/ramvar#L179-L180
     //
     // `PARSE` advances `Y` from `y_start` to `CMDSIZ`, counting `*` and `?` in `PATFLG`
     // and splitting `,` separators into `FILTBL+1,X` up to `MXFILS - 1` (`4`) commas.
@@ -320,10 +322,17 @@ uint8_t dos_parse(dos_unit_t* const unit, const uint8_t stop_char, uint8_t* cons
     y = 0u;
 
     // Terminate `FILTBL+1,X` with `CMDSIZ` and latch any trailing wildcard bit (`PR35..PR40`).
+    // When `TC50` enters a second `PARSE` with `X == 4` and encounters a comma, `PR28` exits
+    // with `X == 5`, so `STA FILTBL+1,X` writes `FILTBL + 6` (`FILTRK[0]` in `ramvar`).
 finish:
-    unit->filtbl[x + 1u] = unit->cmdsiz;
-    if ((unit->patflg & 0x7fu) != 0u) {
-        mark_slot_pattern(unit, x);
+    if (x < DOS_FILENAME_COUNT) {
+        unit->filtbl[x + 1u] = unit->cmdsiz;
+        if ((unit->patflg & 0x7fu) != 0u) {
+            mark_slot_pattern(unit, x);
+        }
+    } else {
+        vet(x == DOS_FILENAME_COUNT, "invalid PARSE slot index %u", x);
+        unit->filtrk[0] = unit->cmdsiz;
     }
     *x_inout = x;
     return y;
