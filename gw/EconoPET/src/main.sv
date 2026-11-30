@@ -297,7 +297,8 @@ module main (
     (* syn_preserve = "true" *) logic [DATA_WIDTH-1:0] read_data_q = '0;
     always_ff @(posedge sys_clock_i) begin
         if (cpu_data_strobe) begin
-            cpu_data_q <= cpu_data_i;
+            // Soft-core writes must not depend on the one-cycle pad-enable feedback path.
+            cpu_data_q <= cpu_write_sel ? active_cpu_dout : cpu_data_i;
             // Injected read data must not race its own pad round trip
             // (hardware-marginal; sim's ideal feedback hides it).
             if (active_be)

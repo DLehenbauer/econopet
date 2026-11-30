@@ -335,8 +335,13 @@ terminate_talk:
     CMD_PTR[IEEE_WORKER_CMD_FLAGS_OFFSET] = flags;
 }
 
-/** Hammer suppressed PIA2 and VIA IEEE registers with stores and 6502 RMW opcodes. */
+/** Hammer suppressed PIA2 and VIA IEEE registers (including address aliases) with stores and 6502 RMW opcodes. */
 static void op_isolation_rmw(void) {
+    /* Also probe aliased PIA2 ($E826 -> ORB/DDRB) and VIA ($E852 -> DDRB) addresses. */
+    IO_WRITE(0xe827u, 0x00u);
+    IO_WRITE(0xe826u, 0xffu);
+    IO_WRITE(0xe852u, 0xffu);
+
     IO_WRITE(PIA2_CRB, PIA_C2_HIGH);
     IO_WRITE(PIA2_PORTB, 0xffu);
     IO_WRITE(PIA2_CRA, 0x00u);
@@ -371,7 +376,7 @@ static void op_start_talk(unsigned char device, unsigned char channel) {
     CMD_PTR[IEEE_WORKER_CMD_FLAGS_OFFSET] = flags;
 }
 
-/** Perform back-to-back 6502 reads across claimed PIA2, VIA, and PIA1 registers. */
+/** Perform back-to-back 6502 reads across claimed PIA2, VIA, and PIA1 registers, plus an INC $E810 RMW. */
 static void op_claimed_reads(void) {
     volatile ieee_worker_claimed_reads_t* out = (volatile ieee_worker_claimed_reads_t*)IEEE_WORKER_RESULT_ADDR;
     out->pia2_ora0 = IO_READ(PIA2_PORTA);
@@ -381,6 +386,8 @@ static void op_claimed_reads(void) {
     out->via_pb = IO_READ(VIA_PORTB);
     out->via_ddrb = IO_READ(VIA_DDRB);
     out->pia1_pa = IO_READ(PIA1_PORTA);
+    /* Exercise 60 Hz PET keyboard-scan RMW (INC $E810) while virtual DAV/EOI remain asserted. */
+    __asm__("INC $E810");
     out->pia2_ora1 = IO_READ(PIA2_PORTA);
 }
 

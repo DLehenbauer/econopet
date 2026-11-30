@@ -37,9 +37,9 @@ static void observe_cpu_state(const cpu_state_t state) {
     }
 }
 
-/** Read one byte on the simulated 6502 bus, routing $E810-$E84F through mock_cpu_io_read(). */
+/** Read one byte on the simulated 6502 bus, routing $E810-$E87F through mock_cpu_io_read(). */
 static uint8_t cpu_bus_read(const uint16_t addr) {
-    if (addr >= 0xe810u && addr <= 0xe84fu) {
+    if (addr >= 0xe810u && addr <= 0xe87fu) {
         return mock_cpu_io_read(addr);
     }
     return mock_ram[addr];
@@ -50,13 +50,13 @@ static void cpu_bus_write(const uint16_t addr, const uint8_t value) {
     static uint16_t last_write_addr;
     static uint64_t last_write_clock;
     const uint64_t now = time_us_64();
-    if (addr >= 0xe820u && addr <= 0xe842u && addr == last_write_addr && now == last_write_clock + 1u) {
+    if (addr >= 0xe820u && addr <= 0xe87fu && addr == last_write_addr && now == last_write_clock + 1u) {
         ++rmw_dummy_writes_observed;
     }
     last_write_addr = addr;
     last_write_clock = now;
 
-    if (addr >= 0xe810u && addr <= 0xe84fu) {
+    if (addr >= 0xe810u && addr <= 0xe87fu) {
         mock_cpu_io_write(addr, value);
         return;
     }

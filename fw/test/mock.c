@@ -771,8 +771,22 @@ static uint16_t compute_physical_ieee_nets(void) {
     return nets;
 }
 
+/** Model 60 Hz PET vertical drive (0 during 800 us VSYNC, 1 during 15,867 us active scan). */
+static bool mock_physical_vert_high(void) {
+    return !ieee_loopback_enabled || (time_us_64() % 16667u) >= 800u;
+}
+
+/** Normalize aliased PET I/O addresses ($E810-$E87F) to their canonical register offsets. */
+static uint16_t normalize_pet_io_addr(const uint16_t address) {
+    if (address >= 0xe810u && address <= 0xe81fu) return (uint16_t)(0xe810u | (address & 3u));
+    if (address >= 0xe820u && address <= 0xe83fu) return (uint16_t)(0xe820u | (address & 3u));
+    if (address >= 0xe840u && address <= 0xe87fu) return (uint16_t)(0xe840u | (address & 0x0fu));
+    return address;
+}
+
 /** Model readable PIA/VIA direction/data selection and the separate hidden output latches. */
-uint8_t pet_io_read(const uint16_t address) {
+uint8_t pet_io_read(const uint16_t raw_address) {
+    const uint16_t address = normalize_pet_io_addr(raw_address);
     ck_assert(!(mock_cpu_state & CPU_READY));
     if (address >= 0xe810 && address <= 0xe813 && pia1_absent) {
         return pia1_bus;
@@ -783,6 +797,7 @@ uint8_t pet_io_read(const uint16_t address) {
         if (ieee_loopback_enabled) {
             if ((nets & MOCK_IEEE_NET_DAV) == 0u) ext_pb &= (uint8_t)~ECONOPET_VIA_PORTB_DAV_IN_MASK;
             if ((nets & MOCK_IEEE_NET_NRFD) == 0u) ext_pb &= (uint8_t)~ECONOPET_VIA_PORTB_NRFD_IN_MASK;
+            if (!mock_physical_vert_high()) ext_pb &= (uint8_t)~0x20u;
             if ((nets & MOCK_IEEE_NET_NDAC) == 0u) ext_pb &= (uint8_t)~ECONOPET_VIA_PORTB_NDAC_IN_MASK;
         }
         return (ext_pb & ~via_ddrb) | (via_orb & via_ddrb);
@@ -821,7 +836,8 @@ uint8_t pet_io_read(const uint16_t address) {
 }
 
 /** Record physical PIA/VIA writes in the register selected by the current control byte. */
-void pet_io_write(const uint16_t address, const uint8_t data) {
+void pet_io_write(const uint16_t raw_address, const uint8_t data) {
+    const uint16_t address = normalize_pet_io_addr(raw_address);
     ck_assert(!(mock_cpu_state & CPU_READY));
     if (address >= 0xe810 && address <= 0xe813) {
         pia1_bus = data;
@@ -1045,7 +1061,8 @@ static void advance_virtual_ieee(void) {
  * Simulate one running-CPU I/O write, updating ieee.sv's snooped guest shadows
  * and suppressing physical PIA2 and VIA DDRB writes when virtual drives are enabled.
  */
-void mock_cpu_io_write(const uint16_t address, const uint8_t data) {
+void mock_cpu_io_write(const uint16_t raw_address, const uint8_t data) {
+    const uint16_t address = normalize_pet_io_addr(raw_address);
     // Snoop PIA1, PIA2, and VIA writes into mock_ieee, dropping suppressed external writes when enabled.
     const bool enabled = (mock_ieee.ctrl & ECONOPET_IEEE_CTRL_UNIT_MASK) != 0;
     const bool is_pia2 = address >= 0xe820 && address <= 0xe823;
@@ -1092,7 +1109,8 @@ void mock_cpu_io_write(const uint16_t address, const uint8_t data) {
 }
 
 /** Simulate one running-CPU I/O read, matching ieee.sv's virtual read injection and claim rules. */
-uint8_t mock_cpu_io_read(const uint16_t address) {
+uint8_t mock_cpu_io_read(const uint16_t raw_address) {
+    const uint16_t address = normalize_pet_io_addr(raw_address);
     const bool enabled = (mock_ieee.ctrl & ECONOPET_IEEE_CTRL_UNIT_MASK) != 0u;
     if (enabled) {
         const bool leak_pia1 =
@@ -1163,8 +1181,10 @@ uint8_t mock_cpu_io_read(const uint16_t address) {
                 (void)pet_io_read(address);
                 mock_cpu_state = saved;
             }
+            const bool phys_vert = mock_physical_vert_high();
             const bool vert_bit =
-                (mock_ieee.via_ddrb & 0x20u) != 0u ? (mock_ieee.via_orb & 0x20u) != 0u : !invert_virtual_vert;
+                (mock_ieee.via_ddrb & 0x20u) != 0u ? (mock_ieee.via_orb & 0x20u) != 0u
+                                                   : (invert_virtual_vert ? !phys_vert : phys_vert);
             uint8_t composed = vert_bit ? 0x20u : 0x00u;
             if (bus_dav_n) composed |= ECONOPET_VIA_PORTB_DAV_IN_MASK;
             if (bus_nrfd_n) composed |= ECONOPET_VIA_PORTB_NRFD_IN_MASK;

@@ -115,6 +115,10 @@ static void park_pia2_inputs(const bool precharge) {
     pet_io_write(ECONOPET_PIA2_CRB_ADDR, 0x00u);
     pet_io_write(ECONOPET_PIA2_PORTB_ADDR, 0x00u);
     pet_io_write(ECONOPET_PIA2_CRB_ADDR, ECONOPET_PIA_CONTROL_DATA_SELECT_MASK);
+
+    // Clear latched edge flags (such as ATN_IN from hot-park retirement) so PIA2 stays quiet.
+    (void)pet_io_read(ECONOPET_PIA2_PORTA_ADDR);
+    (void)pet_io_read(ECONOPET_PIA2_PORTB_ADDR);
 }
 
 /** Poll physical VIA Port B until (IRB & mask) == expected or IEEE_ABORT_TIMEOUT_US elapses. */
@@ -272,17 +276,22 @@ void system_restore_unmounted_ieee_io(void) {
     uint8_t shadow[SHADOW_COUNT];
     spi_read(ECONOPET_WB_IEEE_PIA2_ORA_ADDR, sizeof(shadow), shadow);
 
-    // Program PIA2 Port A/B output latches before enabling DDRs and control modes to avoid bus glitches.
+    // Program PIA2 Port A/B output latches before enabling DDRs, then clear stale edge flags
+    // while IRQs are still masked before restoring final guest control modes.
     pet_io_write(ECONOPET_PIA2_CRA_ADDR, ECONOPET_PIA_CONTROL_DATA_SELECT_MASK);
     pet_io_write(ECONOPET_PIA2_PORTA_ADDR, shadow[SHADOW_PIA2_ORA]);
     pet_io_write(ECONOPET_PIA2_CRA_ADDR, 0x00u);
     pet_io_write(ECONOPET_PIA2_PORTA_ADDR, shadow[SHADOW_PIA2_DDRA]);
+    pet_io_write(ECONOPET_PIA2_CRA_ADDR, ECONOPET_PIA_CONTROL_DATA_SELECT_MASK);
+    (void)pet_io_read(ECONOPET_PIA2_PORTA_ADDR);
     pet_io_write(ECONOPET_PIA2_CRA_ADDR, (uint8_t)(shadow[SHADOW_PIA2_CRA] & ECONOPET_PIA_CONTROL_WRITABLE_MASK));
 
     pet_io_write(ECONOPET_PIA2_CRB_ADDR, ECONOPET_PIA_CONTROL_DATA_SELECT_MASK);
     pet_io_write(ECONOPET_PIA2_PORTB_ADDR, shadow[SHADOW_PIA2_ORB]);
     pet_io_write(ECONOPET_PIA2_CRB_ADDR, 0x00u);
     pet_io_write(ECONOPET_PIA2_PORTB_ADDR, shadow[SHADOW_PIA2_DDRB]);
+    pet_io_write(ECONOPET_PIA2_CRB_ADDR, ECONOPET_PIA_CONTROL_DATA_SELECT_MASK);
+    (void)pet_io_read(ECONOPET_PIA2_PORTB_ADDR);
     pet_io_write(ECONOPET_PIA2_CRB_ADDR, (uint8_t)(shadow[SHADOW_PIA2_CRB] & ECONOPET_PIA_CONTROL_WRITABLE_MASK));
 
     // Restore physical VIA ORB before VIA DDRB so external ATN/NRFD resume at their guest levels.
@@ -436,7 +445,11 @@ void system_restore(const bool resume) {
     }
     spi_write_at(ECONOPET_WB_VIDEO_ADDR, console_borrow.video);
     restore_pia();
-    restore_ieee_io();
+    // Only synchronize physical IEEE I/O when resuming the suspended guest; Reset/Change Config
+    // immediately invoke pet_reset() (asserting RESB/IFC) and must not drive stale virtual shadows.
+    if (resume) {
+        restore_ieee_io();
+    }
     pet_io_write(ECONOPET_VIA_PCR_ADDR, console_borrow.pcr);
     memcpy(system_state.video_char_buffer,
            console_borrow.screen, sizeof(console_borrow.screen));
