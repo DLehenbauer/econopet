@@ -7,6 +7,7 @@ add_compile_options(-Wall -Wextra -Wnull-dereference)
 
 # Include ROM header generation function
 include(${FW_DIR}/cmake/AddRomHeader.cmake)
+include(${FW_DIR}/cmake/Add6502BlobHeader.cmake)
 
 # Include version header generation function
 include(${FW_DIR}/cmake/AddVersionHeader.cmake)
@@ -86,7 +87,9 @@ add_executable(${FW_EXECUTABLE_NAME}
     ${FW_SRC_DIR}/config/config.c
     ${FW_SRC_DIR}/diag/diag.c
     ${FW_SRC_DIR}/diag/drive.c
+    ${FW_SRC_DIR}/diag/ieee.c
     ${FW_SRC_DIR}/diag/mem.c
+    ${FW_SRC_DIR}/diag/scratch.c
     ${FW_SRC_DIR}/diag/sd.c
     ${FW_SRC_DIR}/diag/sd_confirm.c
     ${FW_SRC_DIR}/diag/runner.c
@@ -214,6 +217,14 @@ add_rom_header(${FW_EXECUTABLE_NAME}
 add_rom_header(${FW_EXECUTABLE_NAME}
     ${FW_SRC_DIR}/usb/us.ukm
     ${CMAKE_CURRENT_BINARY_DIR}/usb/us_keymap.h
+)
+
+# Compile and embed the CC65 C 6502 SRAM helper for 'test ieee'.
+add_6502_blob_header(${FW_EXECUTABLE_NAME}
+    ${FW_SRC_DIR}/diag/ieee_worker.c
+    ${FW_SRC_DIR}/diag/ieee_worker_entry.s
+    ${FW_SRC_DIR}/diag/ieee_worker.cfg
+    ${CMAKE_CURRENT_BINARY_DIR}/diag/ieee_worker_blob.h
 )
 
 # Generate version header in build directory

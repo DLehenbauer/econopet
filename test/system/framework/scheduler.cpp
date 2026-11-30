@@ -127,7 +127,7 @@ void DeterministicScheduler::dispatch() {
         throw system_.failure<std::logic_error>("scheduled stimulus", "cannot recursively dispatch");
     while (!events_.empty() && !(system_.time() < events_.front().at)) {
         auto callback = std::move(events_.front().callback);
-        events_.erase(events_.begin());
+        events_.pop_front();
         system_.dispatching_stimulus_ = true;
         try {
             callback(system_);

@@ -297,7 +297,8 @@ module main (
     (* syn_preserve = "true" *) logic [DATA_WIDTH-1:0] read_data_q = '0;
     always_ff @(posedge sys_clock_i) begin
         if (cpu_data_strobe) begin
-            cpu_data_q <= cpu_data_i;
+            // Soft-core writes must not depend on the one-cycle pad-enable feedback path.
+            cpu_data_q <= cpu_write_sel ? active_cpu_dout : cpu_data_i;
             // Injected read data must not race its own pad round trip
             // (hardware-marginal; sim's ideal feedback hides it).
             if (active_be)
@@ -764,7 +765,8 @@ module main (
     // Per-chip external chip-select suppression claims from ieee.sv.
     logic                  ieee_claim_pia1;
     logic                  ieee_claim_pia2;
-    logic                  ieee_claim_via;
+    logic                  ieee_claim_via_oe;
+    logic                  ieee_claim_via_cs;
 
     ieee ieee (
         .wb_clock_i(sys_clock_i),
@@ -794,7 +796,8 @@ module main (
         .rs_i(active_cpu_addr[VIA_RS_WIDTH-1:0]),
         .claim_pia1_o(ieee_claim_pia1),
         .claim_pia2_o(ieee_claim_pia2),
-        .claim_via_o(ieee_claim_via),
+        .claim_via_oe_o(ieee_claim_via_oe),
+        .claim_via_cs_o(ieee_claim_via_cs),
 
         .diag_i(diag_i),
         .vert_i(vert_drive_o)
@@ -958,21 +961,23 @@ module main (
     wire cpu_rd_en = active_be && !active_cpu_we;
     wire external_bus_we = io_ctl_bus_own ? io_ctl_we : active_cpu_we;
 
-    // A fabric peripheral claiming the bus (IEEE/ACIA/dongle) must also
-    // suppress the external I/O chip selects, or the FPGA and a real
-    // PIA/VIA drive the data bus in the same cycle (and suppressed IEEE
-    // direction writes would reach physical PIA2/VIA). Pre-combine the
-    // sys_clock_i-registered device/claim terms so late-arriving active_be
-    // traverses only one LUT to each output pad.
-    (* syn_keep = "true" *) wire ext_pia1_sel = pia1_en && !io_doe && !ieee_claim_pia1 && !acia_doe && !dongle_doe;
-    (* syn_keep = "true" *) wire ext_pia2_sel = pia2_en && !ieee_claim_pia2 && !acia_doe && !dongle_doe;
-    (* syn_keep = "true" *) wire ext_via_sel  =  via_en && !ieee_claim_via  && !acia_doe && !dongle_doe;
-    (* syn_keep = "true" *) wire ext_io_sel   = ext_pia1_sel || ext_pia2_sel || ext_via_sel;
+    // A fabric peripheral claiming the bus (IEEE/ACIA/dongle) mutes external
+    // transceiver U8 (/IO_OE) so the FPGA and a real PIA/VIA never drive CPU/D
+    // in the same cycle. External chip-selects stay enabled on PIA1/VIA reads
+    // (clearing Cassette #1/#2 IRQ flags behind muted U8) and suppress only
+    // PIA2 accesses and VIA $E842 DDRB writes. Pre-combine sys_clock_i-registered
+    // terms so late-arriving active_be traverses only one LUT to each output pad.
+    (* syn_keep = "true" *) wire ext_pia1_cs_sel = pia1_en && !io_doe && !acia_doe && !dongle_doe;
+    (* syn_keep = "true" *) wire ext_pia1_oe_sel = ext_pia1_cs_sel && !ieee_claim_pia1;
+    (* syn_keep = "true" *) wire ext_pia2_sel    = pia2_en && !ieee_claim_pia2 && !acia_doe && !dongle_doe;
+    (* syn_keep = "true" *) wire ext_via_cs_sel  = via_en  && !ieee_claim_via_cs && !acia_doe && !dongle_doe;
+    (* syn_keep = "true" *) wire ext_via_oe_sel  = via_en  && !ieee_claim_via_oe && !acia_doe && !dongle_doe;
+    (* syn_keep = "true" *) wire ext_io_sel      = ext_pia1_oe_sel || ext_pia2_sel || ext_via_oe_sel;
 
-    assign io_oe_o   = (active_be && ext_io_sel)   || io_ctl_oe;
-    assign pia1_cs_o = (active_be && ext_pia1_sel) || io_ctl_pia1_cs;
-    assign pia2_cs_o = (active_be && ext_pia2_sel) || io_ctl_pia2_cs;
-    assign via_cs_o  = (active_be && ext_via_sel)  || io_ctl_via_cs;
+    assign io_oe_o   = (active_be && ext_io_sel)      || io_ctl_oe;
+    assign pia1_cs_o = (active_be && ext_pia1_cs_sel) || io_ctl_pia1_cs;
+    assign pia2_cs_o = (active_be && ext_pia2_sel)    || io_ctl_pia2_cs;
+    assign via_cs_o  = (active_be && ext_via_cs_sel)  || io_ctl_via_cs;
 
     assign ram_oe_o  = (cpu_rd_en && ram_en) || ram_ctl_oe;
     assign ram_we_o  = (active_wr_en && active_cpu_we && ram_en && !is_readonly
@@ -1087,8 +1092,8 @@ module main (
         assert(!io_ctl_bus_own || (!active_be && !cpu_be_o))
             else $fatal(1, "I/O bridge owns the bus while a CPU is enabled");
         assert(!ieee_doe || !active_be || active_cpu_we
-               || (pia1_en && ieee_claim_pia1) || (pia2_en && ieee_claim_pia2) || (via_en && ieee_claim_via))
-            else $fatal(1, "ieee_doe asserted without matching chip-select claim");
+               || (pia1_en && ieee_claim_pia1) || (pia2_en && ieee_claim_pia2) || (via_en && ieee_claim_via_oe))
+            else $fatal(1, "ieee_doe asserted without matching /IO_OE mute claim");
         assert($onehot0(dbg_io_selects))
             else $fatal(1, "Multiple physical I/O devices selected");
         assert($onehot0(dbg_data_bus_drivers)) else $fatal(1, "Multiple drivers on CPU data bus: {physical CPU, ram, io, fpga}=%b", dbg_data_bus_drivers);

@@ -77,6 +77,24 @@ static cpu_type_t selected_cpu;
 static uint8_t audio_control = ECONOPET_REG_AUDIO_ENABLE_MASK;
 static uint8_t video_control, via_orb, via_ddrb, via_pcr;
 static uint8_t pia_control[4], pia_ddr[4], pia_output[4];
+static bool pia_irq1[4];
+static bool pia_c2_strobed_low[4];
+static bool ieee_loopback_enabled;
+static bool prev_phys_atn = true;
+static bool prev_phys_srq = true;
+static uint16_t bus_stuck_low_mask, bus_stuck_high_mask, bus_bridge_a_mask, bus_bridge_b_mask;
+static bool isolation_leak_writes;
+static uint8_t isolation_leak_read_mask;
+static uint8_t suppress_shared_read_cs_mask;
+static bool invert_virtual_vert;
+static bool drop_mcu_via_ddrb_restore;
+static bool cpu_forwarding_io_write;
+static unsigned via_cass2_motor_energized_count;
+static bool pia2_ca1_both_edges;
+#define MOCK_IEEE_PAYLOAD_LOG_MAX 64u
+static uint8_t rx_payload_bytes[MOCK_IEEE_PAYLOAD_LOG_MAX];
+static bool rx_payload_eoi[MOCK_IEEE_PAYLOAD_LOG_MAX];
+static size_t rx_payload_count;
 static bool pia1_absent;
 static uint8_t pia1_stuck_low, pia1_bus;
 static uint16_t pia1_rows;
@@ -168,7 +186,54 @@ static struct {
     uint8_t pia2_crb;
     uint8_t via_orb;
     uint8_t via_ddrb;
+    uint8_t pia1_pa_out;
+    uint8_t pia1_cra;
+    uint8_t cassette_sense;
+    uint8_t listen_units;
+    bool talking;
+    bool addressed;
+    uint8_t addressed_unit;
+    uint8_t talk_unit;
+    uint8_t sa;
+    uint8_t unit_sa[4];
+    uint8_t talk_st;
+    bool dev_nrfd_n;
+    bool dev_ndac_n;
+    bool dev_dav_n;
+    bool dev_eoi_n;
+    uint8_t dev_dio;
+    bool prev_atn_n;
+    bool prev_bus_dav_n;
 } mock_ieee;
+
+enum {
+    MOCK_TALK_IDLE = 0,
+    MOCK_TALK_DAV,
+    MOCK_TALK_PREFETCH,
+    MOCK_TALK_ACK,
+    MOCK_TALK_REARM,
+};
+
+static void advance_virtual_ieee(void);
+
+/** Reset virtual IEEE bus lines and protocol roles to ieee.sv's idle/IFC state. */
+static void mock_ieee_reset_bus_state(void) {
+    mock_ieee.listen_units = 0;
+    mock_ieee.talking = false;
+    mock_ieee.addressed = false;
+    mock_ieee.addressed_unit = 0;
+    mock_ieee.talk_unit = 0;
+    mock_ieee.sa = 0;
+    memset(mock_ieee.unit_sa, 0, sizeof(mock_ieee.unit_sa));
+    mock_ieee.talk_st = MOCK_TALK_IDLE;
+    mock_ieee.dev_nrfd_n = true;
+    mock_ieee.dev_ndac_n = true;
+    mock_ieee.dev_dav_n = true;
+    mock_ieee.dev_eoi_n = true;
+    mock_ieee.dev_dio = 0xffu;
+    mock_ieee.prev_atn_n = true;
+    mock_ieee.prev_bus_dav_n = true;
+}
 
 /** Reset snooped guest PIA2 and VIA shadow registers to ieee.sv's IFC reset defaults. */
 static void mock_ieee_reset_io_shadows(void) {
@@ -181,6 +246,10 @@ static void mock_ieee_reset_io_shadows(void) {
     mock_ieee.pia2_crb = 0;
     mock_ieee.via_orb = 0;
     mock_ieee.via_ddrb = 0;
+    mock_ieee.pia1_pa_out = 0;
+    mock_ieee.pia1_cra = 0;
+    mock_ieee.cassette_sense = 0x03u;
+    mock_ieee_reset_bus_state();
 }
 
 // Identifies addresses belonging to the emulated FPGA IEEE register block.
@@ -198,6 +267,7 @@ static void mock_ieee_flush(bool data_only) {
         mock_ieee.rx_count = 0;
         mock_ieee.status_count = 0;
         mock_ieee.tx_owner = 0;
+        mock_ieee_reset_bus_state();
     }
 }
 
@@ -371,7 +441,15 @@ static uint8_t spi_read_at_raw(uint32_t addr) {
                 ctrl |= ECONOPET_IEEE_CTRL_RD_RX_ATN_END_MASK;
             if (mock_ieee.rx_count != 0 && mock_ieee.rx[mock_ieee.rx_head].talk_event)
                 ctrl |= ECONOPET_IEEE_CTRL_RD_RX_TALK_EVENT_MASK;
+            if (ieee_loopback_enabled && !mock_ieee.dev_dav_n) {
+                const bool serving_status = (mock_ieee.unit_sa[mock_ieee.talk_unit] & 0x0fu) == 0x0fu;
+                ctrl |= serving_status ? ECONOPET_IEEE_CTRL_RD_STATUS_ACTIVE_MASK
+                                       : ECONOPET_IEEE_CTRL_RD_DATA_ACTIVE_MASK;
+            }
             return ctrl;
+        }
+        if (addr == ECONOPET_WB_IEEE_SA_ADDR) {
+            return mock_ieee.sa;
         }
         if (addr == ECONOPET_WB_IEEE_STATUS_ADDR) {
             uint8_t status = 0;
@@ -515,6 +593,9 @@ uint8_t spi_write_at(uint32_t addr, uint8_t data) {
                 mock_ieee_enqueue_atn_end();
             }
         }
+        if (ieee_loopback_enabled) {
+            advance_virtual_ieee();
+        }
         return 0;
     }
     if (addr >= ECONOPET_WB_BRAM_BASE_ADDR &&
@@ -606,6 +687,18 @@ void set_cpu(cpu_state_t state) {
         memset(physical_matrix, UINT8_MAX, sizeof(physical_matrix));
         mock_ieee_flush(false);
         mock_ieee_reset_io_shadows();
+        if (ieee_loopback_enabled) {
+            via_orb = 0;
+            via_ddrb = 0;
+            via_pcr = 0;
+            memset(pia_control, 0, sizeof(pia_control));
+            memset(pia_ddr, 0, sizeof(pia_ddr));
+            memset(pia_output, 0, sizeof(pia_output));
+            memset(pia_irq1, 0, sizeof(pia_irq1));
+            memset(pia_c2_strobed_low, 0, sizeof(pia_c2_strobed_low));
+            prev_phys_atn = true;
+            prev_phys_srq = true;
+        }
     }
 }
 
@@ -633,14 +726,81 @@ void set_cpu_type_machine(cpu_type_t cpu, bool superpet_io) {
     selected_cpu = (cpu_type_t)((uint8_t)cpu | (superpet_io ? ECONOPET_CPU_SEL_SUPERPET_IO_MASK : 0));
 }
 
+/** Return whether a PIA port's C2 pin is currently driven low (manual low or un-restored Read-A/Write-B strobe). */
+static bool pia_c2_is_low(const unsigned port) {
+    const uint8_t mode = pia_control[port] & 0x38u;
+    return mode == 0x30u || ((pia_control[port] & 0x30u) == 0x20u && pia_c2_strobed_low[port]);
+}
+
+/** Compute physical PCB IEEE-488 connector nets and latch PIA2 CA1/CB1 edges when loopback is active. */
+static uint16_t compute_physical_ieee_nets(void) {
+    uint16_t nets = (uint16_t)(pia_output[3] | (uint8_t)~pia_ddr[3]);
+    if (((via_orb | (uint8_t)~via_ddrb) & ECONOPET_VIA_PORTB_ATN_OUT_MASK) != 0u) nets |= MOCK_IEEE_NET_ATN;
+    if (!pia_c2_is_low(3u)) nets |= MOCK_IEEE_NET_DAV;
+    if (((via_orb | (uint8_t)~via_ddrb) & ECONOPET_VIA_PORTB_NRFD_OUT_MASK) != 0u) nets |= MOCK_IEEE_NET_NRFD;
+    if (!pia_c2_is_low(2u)) nets |= MOCK_IEEE_NET_NDAC;
+    if (!pia_c2_is_low(0u)) nets |= MOCK_IEEE_NET_EOI;
+    nets |= MOCK_IEEE_NET_SRQ;
+
+    // Apply injected open-collector shorts before hard stuck-high/stuck-low clamps.
+    if (bus_bridge_a_mask != 0u && bus_bridge_b_mask != 0u) {
+        if ((nets & bus_bridge_a_mask) != bus_bridge_a_mask || (nets & bus_bridge_b_mask) != bus_bridge_b_mask) {
+            nets &= (uint16_t)~(bus_bridge_a_mask | bus_bridge_b_mask);
+        }
+    }
+    nets = (uint16_t)((nets | bus_stuck_high_mask) & ~bus_stuck_low_mask);
+
+    // Update asynchronous CA1 (ATN_IN) and CB1 (SRQ_IN) edge detectors on PIA2.
+    const bool atn = (nets & MOCK_IEEE_NET_ATN) != 0u;
+    if (atn != prev_phys_atn) {
+        const bool pos_mode = (pia_control[2] & 0x02u) != 0u;
+        if (atn == pos_mode || (pia2_ca1_both_edges && pos_mode)) {
+            pia_irq1[2] = true;
+            if ((pia_control[2] & 0x38u) == 0x20u) pia_c2_strobed_low[2] = false;
+        }
+        prev_phys_atn = atn;
+    }
+    const bool srq = (nets & MOCK_IEEE_NET_SRQ) != 0u;
+    if (srq != prev_phys_srq) {
+        if (srq == ((pia_control[3] & 0x02u) != 0u)) {
+            pia_irq1[3] = true;
+            if ((pia_control[3] & 0x38u) == 0x20u) pia_c2_strobed_low[3] = false;
+        }
+        prev_phys_srq = srq;
+    }
+    return nets;
+}
+
+/** Model 60 Hz PET vertical drive (0 during 800 us VSYNC, 1 during 15,867 us active scan). */
+static bool mock_physical_vert_high(void) {
+    return !ieee_loopback_enabled || (time_us_64() % 16667u) >= 800u;
+}
+
+/** Normalize aliased PET I/O addresses ($E810-$E87F) to their canonical register offsets. */
+static uint16_t normalize_pet_io_addr(const uint16_t address) {
+    if (address >= 0xe810u && address <= 0xe81fu) return (uint16_t)(0xe810u | (address & 3u));
+    if (address >= 0xe820u && address <= 0xe83fu) return (uint16_t)(0xe820u | (address & 3u));
+    if (address >= 0xe840u && address <= 0xe87fu) return (uint16_t)(0xe840u | (address & 0x0fu));
+    return address;
+}
+
 /** Model readable PIA/VIA direction/data selection and the separate hidden output latches. */
-uint8_t pet_io_read(const uint16_t address) {
+uint8_t pet_io_read(const uint16_t raw_address) {
+    const uint16_t address = normalize_pet_io_addr(raw_address);
     ck_assert(!(mock_cpu_state & CPU_READY));
     if (address >= 0xe810 && address <= 0xe813 && pia1_absent) {
         return pia1_bus;
     }
+    const uint16_t nets = ieee_loopback_enabled ? compute_physical_ieee_nets() : 0xffffu;
     if (address == 0xe840) {
-        return (0xffu & ~via_ddrb) | (via_orb & via_ddrb);
+        uint8_t ext_pb = 0xffu;
+        if (ieee_loopback_enabled) {
+            if ((nets & MOCK_IEEE_NET_DAV) == 0u) ext_pb &= (uint8_t)~ECONOPET_VIA_PORTB_DAV_IN_MASK;
+            if ((nets & MOCK_IEEE_NET_NRFD) == 0u) ext_pb &= (uint8_t)~ECONOPET_VIA_PORTB_NRFD_IN_MASK;
+            if (!mock_physical_vert_high()) ext_pb &= (uint8_t)~0x20u;
+            if ((nets & MOCK_IEEE_NET_NDAC) == 0u) ext_pb &= (uint8_t)~ECONOPET_VIA_PORTB_NDAC_IN_MASK;
+        }
+        return (ext_pb & ~via_ddrb) | (via_orb & via_ddrb);
     }
     if (address == 0xe842) {
         return via_ddrb;
@@ -653,19 +813,31 @@ uint8_t pet_io_read(const uint16_t address) {
     ck_assert(is_pia1 || is_pia2);
     const unsigned port = (is_pia1 ? (address - 0xe810) : (address - 0xe820 + 4)) / 2;
     if (address & 1) {
-        return pia_control[port];
+        return (uint8_t)(pia_control[port] | (ieee_loopback_enabled && pia_irq1[port] ? 0x80u : 0x00u));
     }
     if (!(pia_control[port] & 4)) {
         return pia_ddr[port];
     }
+    if (ieee_loopback_enabled) {
+        pia_irq1[port] = false;
+    }
     const unsigned row = pia_output[0] & 15;
-    const uint8_t input = port != 1 || row >= ECONOPET_KBD_COL_COUNT ? 0xff : physical_matrix[row];
+    uint8_t input = port != 1 || row >= ECONOPET_KBD_COL_COUNT ? 0xff : physical_matrix[row];
+    if (ieee_loopback_enabled) {
+        if (port == 0 && (nets & MOCK_IEEE_NET_EOI) == 0u) input &= (uint8_t)~0x40u;
+        if (port == 2 || port == 3) input = (uint8_t)(nets & MOCK_IEEE_NET_DIO_MASK);
+        // W65C21N Read-A Handshake ($24): reading ORA strobes CA2 low after sampling input pins.
+        if ((port == 0 || port == 2) && (pia_control[port] & 0x38u) == 0x20u) {
+            pia_c2_strobed_low[port] = true;
+        }
+    }
     const uint8_t value = (input & ~pia_ddr[port]) | (pia_output[port] & pia_ddr[port]);
     return port == 0 ? value & (uint8_t)~pia1_stuck_low : value;
 }
 
 /** Record physical PIA/VIA writes in the register selected by the current control byte. */
-void pet_io_write(const uint16_t address, const uint8_t data) {
+void pet_io_write(const uint16_t raw_address, const uint8_t data) {
+    const uint16_t address = normalize_pet_io_addr(raw_address);
     ck_assert(!(mock_cpu_state & CPU_READY));
     if (address >= 0xe810 && address <= 0xe813) {
         pia1_bus = data;
@@ -673,10 +845,22 @@ void pet_io_write(const uint16_t address, const uint8_t data) {
     }
     if (address == 0xe840) {
         via_orb = data;
+        if ((via_ddrb & 0x10u) != 0u && (via_orb & 0x10u) == 0u) {
+            ++via_cass2_motor_energized_count;
+        }
+        if (ieee_loopback_enabled) (void)compute_physical_ieee_nets();
         return;
     }
     if (address == 0xe842) {
+        if (drop_mcu_via_ddrb_restore && !cpu_forwarding_io_write &&
+            (mock_ieee.ctrl & ECONOPET_IEEE_CTRL_UNIT_MASK) == 0u && data != 0x00u) {
+            return;
+        }
         via_ddrb = data;
+        if ((via_ddrb & 0x10u) != 0u && (via_orb & 0x10u) == 0u) {
+            ++via_cass2_motor_energized_count;
+        }
+        if (ieee_loopback_enabled) (void)compute_physical_ieee_nets();
         return;
     }
     if (address == 0xe84c) {
@@ -690,21 +874,196 @@ void pet_io_write(const uint16_t address, const uint8_t data) {
     const unsigned port = (is_pia1 ? (address - 0xe810) : (address - 0xe820 + 4)) / 2;
     if (address & 1) {
         pia_control[port] = data & 0x3f;
+        pia_c2_strobed_low[port] = false;
     } else if (pia_control[port] & 4) {
         pia_output[port] = data;
         if (port == 0 && (data & 0x0f) < ECONOPET_KBD_COL_COUNT)
             pia1_rows |= (uint16_t)(1u << (data & 0x0f));
+        if (ieee_loopback_enabled && (port == 1 || port == 3) && (pia_control[port] & 0x38u) == 0x20u) {
+            pia_c2_strobed_low[port] = true;
+        }
     } else {
         pia_ddr[port] = data;
     }
+    if (ieee_loopback_enabled) {
+        (void)compute_physical_ieee_nets();
+    }
+}
+
+/** Step the mocked ieee.sv listener/talker protocol state after a guest or MCU register write. */
+static void advance_virtual_ieee(void) {
+    const uint8_t unit_mask = (uint8_t)((mock_ieee.ctrl & ECONOPET_IEEE_CTRL_UNIT_MASK) >>
+                                        ECONOPET_IEEE_CTRL_UNIT_MASK_SHIFT);
+    if (unit_mask == 0u) {
+        mock_ieee_reset_bus_state();
+        return;
+    }
+
+    const uint8_t cpu_dio = (uint8_t)(mock_ieee.pia2_orb | (uint8_t)~mock_ieee.pia2_ddrb);
+    const bool cpu_eoi_n = (mock_ieee.pia1_cra & 0x30u) == 0x30u ? (mock_ieee.pia1_cra & 0x08u) != 0u : true;
+    const bool cpu_ndac_n = (mock_ieee.pia2_cra & 0x30u) == 0x30u ? (mock_ieee.pia2_cra & 0x08u) != 0u : true;
+    const bool cpu_dav_n = (mock_ieee.pia2_crb & 0x30u) == 0x30u ? (mock_ieee.pia2_crb & 0x08u) != 0u : true;
+    const bool cpu_atn_n = ((mock_ieee.via_orb | (uint8_t)~mock_ieee.via_ddrb) & ECONOPET_VIA_PORTB_ATN_OUT_MASK) != 0u;
+    const bool cpu_nrfd_n =
+        ((mock_ieee.via_orb | (uint8_t)~mock_ieee.via_ddrb) & ECONOPET_VIA_PORTB_NRFD_OUT_MASK) != 0u;
+
+    mock_ieee.listen_units &= unit_mask;
+    if (mock_ieee.addressed && (unit_mask & (uint8_t)(1u << mock_ieee.addressed_unit)) == 0u) {
+        mock_ieee.addressed = false;
+    }
+    if (mock_ieee.talking && (unit_mask & (uint8_t)(1u << mock_ieee.talk_unit)) == 0u) {
+        mock_ieee.talking = false;
+        mock_ieee.talk_st = MOCK_TALK_IDLE;
+        mock_ieee.dev_dav_n = true;
+        mock_ieee.dev_eoi_n = true;
+        mock_ieee.dev_dio = 0xffu;
+    }
+
+    if (!mock_ieee.prev_atn_n && cpu_atn_n) {
+        mock_ieee_enqueue_atn_end();
+    }
+
+    const bool atn_active = !cpu_atn_n;
+    bool listening = (mock_ieee.listen_units & unit_mask) != 0u;
+    if (atn_active || listening) {
+        if (mock_ieee.prev_atn_n && !cpu_atn_n) {
+            mock_ieee.dev_ndac_n = false;
+            mock_ieee.dev_nrfd_n = true;
+        }
+        const bool bus_dav_n = cpu_dav_n && mock_ieee.dev_dav_n;
+        if (mock_ieee.prev_bus_dav_n && !bus_dav_n) {
+            const uint8_t cmd = (uint8_t)~(atn_active ? cpu_dio : (uint8_t)(cpu_dio & mock_ieee.dev_dio));
+            if (atn_active) {
+                const uint8_t primary_unit = (uint8_t)(cmd & 0x03u);
+                const bool own_addr =
+                    (cmd & 0x1cu) == 0x08u && (unit_mask & (uint8_t)(1u << primary_unit)) != 0u;
+                if (cmd == IEEE_CMD_UNLISTEN) {
+                    mock_ieee.listen_units = 0u;
+                    mock_ieee.addressed = false;
+                } else if (cmd == IEEE_CMD_UNTALK) {
+                    mock_ieee.talking = false;
+                    mock_ieee.addressed = false;
+                } else if ((cmd & IEEE_CMD_CLASS_MASK) == IEEE_CMD_LISTEN_BASE) {
+                    mock_ieee.addressed = own_addr;
+                    if (own_addr) {
+                        mock_ieee.addressed_unit = primary_unit;
+                        mock_ieee.listen_units |= (uint8_t)(1u << primary_unit);
+                        mock_ieee.unit_sa[primary_unit] = 0x20u;
+                        if (mock_ieee.talk_unit == primary_unit) mock_ieee.talking = false;
+                    }
+                } else if ((cmd & IEEE_CMD_CLASS_MASK) == IEEE_CMD_TALK_BASE) {
+                    mock_ieee.addressed = own_addr;
+                    mock_ieee.talking = own_addr;
+                    if (own_addr) {
+                        mock_ieee.addressed_unit = primary_unit;
+                        mock_ieee.listen_units &= (uint8_t)~(1u << primary_unit);
+                        mock_ieee.unit_sa[primary_unit] = 0x20u;
+                        mock_ieee.talk_unit = primary_unit;
+                    }
+                } else if ((cmd & IEEE_CMD_CLASS_MASK) == IEEE_CMD_SECONDARY_BASE) {
+                    if (mock_ieee.addressed && (unit_mask & (uint8_t)(1u << mock_ieee.addressed_unit)) != 0u) {
+                        mock_ieee.sa = cmd;
+                        mock_ieee.unit_sa[mock_ieee.addressed_unit] = cmd;
+                        if (mock_ieee.talking && mock_ieee.talk_unit == mock_ieee.addressed_unit &&
+                            (cmd & 0x0fu) == 0x0fu) {
+                            mock_ieee_discard_status();
+                        }
+                    }
+                } else if ((cmd & IEEE_CMD_CLASS_MASK) == IEEE_CMD_CLOSE_BASE) {
+                    if (mock_ieee.addressed && (unit_mask & (uint8_t)(1u << mock_ieee.addressed_unit)) != 0u &&
+                        (mock_ieee.listen_units & (uint8_t)(1u << mock_ieee.addressed_unit)) != 0u) {
+                        mock_ieee.sa = cmd;
+                        mock_ieee.unit_sa[mock_ieee.addressed_unit] = cmd;
+                        if ((cmd & 0x0fu) != 0x0fu) mock_ieee_flush(true);
+                    }
+                }
+                mock_ieee_enqueue_rx_eoi(true, cmd, !cpu_eoi_n);
+            } else {
+                const bool payload_eoi = !(cpu_eoi_n && mock_ieee.dev_eoi_n);
+                mock_ieee_enqueue_rx_eoi(false, cmd, payload_eoi);
+                if (rx_payload_count < MOCK_IEEE_PAYLOAD_LOG_MAX) {
+                    rx_payload_bytes[rx_payload_count] = cmd;
+                    rx_payload_eoi[rx_payload_count] = payload_eoi;
+                    ++rx_payload_count;
+                }
+            }
+            mock_ieee.dev_nrfd_n = false;
+            mock_ieee.dev_ndac_n = true;
+        } else if (!mock_ieee.prev_bus_dav_n && bus_dav_n) {
+            mock_ieee.dev_ndac_n = false;
+            mock_ieee.dev_nrfd_n = true;
+        }
+    } else {
+        mock_ieee.dev_ndac_n = true;
+        mock_ieee.dev_nrfd_n = true;
+    }
+
+    if (atn_active) {
+        mock_ieee.talk_st = MOCK_TALK_IDLE;
+        mock_ieee.dev_dav_n = true;
+        mock_ieee.dev_dio = 0xffu;
+        mock_ieee.dev_eoi_n = true;
+    } else if (mock_ieee.talking) {
+        const uint8_t talk_sa = mock_ieee.unit_sa[mock_ieee.talk_unit];
+        const bool serving_status = (talk_sa & 0x0fu) == 0x0fu;
+        const bool owner_matches =
+            (mock_ieee.tx_owner & ECONOPET_IEEE_TX_OWNER_PAUSE_MASK) == 0u &&
+            ((mock_ieee.tx_owner & ECONOPET_IEEE_TX_OWNER_VALID_MASK) == 0u ||
+             ((((mock_ieee.tx_owner >> ECONOPET_IEEE_TX_OWNER_UNIT_SHIFT) & 0x03u) == mock_ieee.talk_unit) &&
+              ((mock_ieee.tx_owner & 0x0fu) == (talk_sa & 0x0fu))));
+        const size_t q_count = serving_status ? mock_ieee.status_count : mock_ieee.data_count;
+
+        if (mock_ieee.talk_st == MOCK_TALK_IDLE && owner_matches && q_count > 0u) {
+            mock_ieee.talk_st = MOCK_TALK_DAV;
+        }
+        const bool bus_nrfd_n = cpu_nrfd_n && mock_ieee.dev_nrfd_n;
+        const bool bus_ndac_n = cpu_ndac_n && mock_ieee.dev_ndac_n;
+        if (mock_ieee.talk_st == MOCK_TALK_DAV && bus_nrfd_n && !bus_ndac_n && owner_matches && q_count > 0u) {
+            const mock_ieee_tx_byte_t head = serving_status ? mock_ieee.status[0] : mock_ieee.data[0];
+            mock_ieee.dev_dio = (uint8_t)~head.byte;
+            mock_ieee.dev_eoi_n = !head.eoi;
+            mock_ieee.dev_dav_n = false;
+            mock_ieee.talk_st = MOCK_TALK_PREFETCH;
+        } else if (mock_ieee.talk_st == MOCK_TALK_PREFETCH || mock_ieee.talk_st == MOCK_TALK_ACK) {
+            if (mock_ieee.talk_st == MOCK_TALK_PREFETCH && !bus_nrfd_n) {
+                if (serving_status) mock_ieee_consume_status(1u);
+                else mock_ieee_consume_data(1u);
+                mock_ieee.talk_st = MOCK_TALK_ACK;
+            }
+            if (bus_ndac_n) {
+                mock_ieee.dev_dav_n = true;
+                mock_ieee.dev_dio = 0xffu;
+                mock_ieee.dev_eoi_n = true;
+                mock_ieee.talk_st = MOCK_TALK_REARM;
+            }
+        } else if (mock_ieee.talk_st == MOCK_TALK_REARM && !bus_ndac_n) {
+            mock_ieee.talk_st = MOCK_TALK_IDLE;
+            if (owner_matches && (serving_status ? mock_ieee.status_count : mock_ieee.data_count) > 0u && bus_nrfd_n) {
+                const mock_ieee_tx_byte_t head = serving_status ? mock_ieee.status[0] : mock_ieee.data[0];
+                mock_ieee.dev_dio = (uint8_t)~head.byte;
+                mock_ieee.dev_eoi_n = !head.eoi;
+                mock_ieee.dev_dav_n = false;
+                mock_ieee.talk_st = MOCK_TALK_PREFETCH;
+            }
+        }
+    } else {
+        mock_ieee.dev_dav_n = true;
+        mock_ieee.dev_eoi_n = true;
+        mock_ieee.dev_dio = 0xffu;
+        mock_ieee.talk_st = MOCK_TALK_IDLE;
+    }
+
+    mock_ieee.prev_bus_dav_n = cpu_dav_n && mock_ieee.dev_dav_n;
+    mock_ieee.prev_atn_n = cpu_atn_n;
 }
 
 /**
  * Simulate one running-CPU I/O write, updating ieee.sv's snooped guest shadows
  * and suppressing physical PIA2 and VIA DDRB writes when virtual drives are enabled.
  */
-void mock_cpu_io_write(const uint16_t address, const uint8_t data) {
-    // Snoop PIA2 and VIA writes into mock_ieee, dropping suppressed external writes when enabled.
+void mock_cpu_io_write(const uint16_t raw_address, const uint8_t data) {
+    const uint16_t address = normalize_pet_io_addr(raw_address);
+    // Snoop PIA1, PIA2, and VIA writes into mock_ieee, dropping suppressed external writes when enabled.
     const bool enabled = (mock_ieee.ctrl & ECONOPET_IEEE_CTRL_UNIT_MASK) != 0;
     const bool is_pia2 = address >= 0xe820 && address <= 0xe823;
     if (is_pia2) {
@@ -724,19 +1083,208 @@ void mock_cpu_io_write(const uint16_t address, const uint8_t data) {
                 mock_ieee.pia2_crb = data;
                 break;
         }
-        if (enabled) return;
+        if (ieee_loopback_enabled) advance_virtual_ieee();
+        if (enabled && !isolation_leak_writes) return;
     } else if (address == 0xe840) {
         mock_ieee.via_orb = data;
+        if (ieee_loopback_enabled) advance_virtual_ieee();
     } else if (address == 0xe842) {
         mock_ieee.via_ddrb = data;
-        if (enabled) return;
+        if (ieee_loopback_enabled) advance_virtual_ieee();
+        if (enabled && !isolation_leak_writes) return;
+    } else if (address == 0xe810 && (mock_ieee.pia1_cra & 4u)) {
+        mock_ieee.pia1_pa_out = data & 0x0fu;
+    } else if (address == 0xe811) {
+        mock_ieee.pia1_cra = data;
+        if (ieee_loopback_enabled) advance_virtual_ieee();
     }
 
     // Forward unsuppressed writes to the physical PIA/VIA model without tripping pet_io_write's halt check.
     const cpu_state_t saved_state = mock_cpu_state;
     mock_cpu_state &= (cpu_state_t)~CPU_READY;
+    cpu_forwarding_io_write = true;
     pet_io_write(address, data);
+    cpu_forwarding_io_write = false;
     mock_cpu_state = saved_state;
+}
+
+/** Simulate one running-CPU I/O read, matching ieee.sv's virtual read injection and claim rules. */
+uint8_t mock_cpu_io_read(const uint16_t raw_address) {
+    const uint16_t address = normalize_pet_io_addr(raw_address);
+    const bool enabled = (mock_ieee.ctrl & ECONOPET_IEEE_CTRL_UNIT_MASK) != 0u;
+    if (enabled) {
+        const bool leak_pia1 =
+            (isolation_leak_read_mask & MOCK_IEEE_READ_LEAK_PIA1) != 0u && address >= 0xe810u && address <= 0xe813u;
+        const bool leak_pia2 =
+            (isolation_leak_read_mask & MOCK_IEEE_READ_LEAK_PIA2) != 0u && address >= 0xe820u && address <= 0xe823u;
+        const bool leak_via =
+            (isolation_leak_read_mask & MOCK_IEEE_READ_LEAK_VIA) != 0u && (address == 0xe840u || address == 0xe842u);
+        if (leak_pia2) {
+            // Simulate a leaked external PIA2 read chip-select clearing IRQA1/IRQB1.
+            const cpu_state_t saved = mock_cpu_state;
+            mock_cpu_state &= (cpu_state_t)~CPU_READY;
+            (void)pet_io_read(address);
+            mock_cpu_state = saved;
+        }
+        if (leak_pia1 || leak_via) {
+            // Simulate leaked external /IO_OE returning physical PIA1/VIA data instead of virtual injection.
+            const cpu_state_t saved = mock_cpu_state;
+            mock_cpu_state &= (cpu_state_t)~CPU_READY;
+            const uint8_t phys = pet_io_read(address);
+            mock_cpu_state = saved;
+            return phys;
+        }
+
+        const uint8_t cpu_dio = (uint8_t)(mock_ieee.pia2_orb | (uint8_t)~mock_ieee.pia2_ddrb);
+        const bool cpu_eoi_n = (mock_ieee.pia1_cra & 0x30u) == 0x30u ? (mock_ieee.pia1_cra & 0x08u) != 0u : true;
+        const bool cpu_ndac_n = (mock_ieee.pia2_cra & 0x30u) == 0x30u ? (mock_ieee.pia2_cra & 0x08u) != 0u : true;
+        const bool cpu_dav_n = (mock_ieee.pia2_crb & 0x30u) == 0x30u ? (mock_ieee.pia2_crb & 0x08u) != 0u : true;
+        const bool cpu_atn_n =
+            ((mock_ieee.via_orb | (uint8_t)~mock_ieee.via_ddrb) & ECONOPET_VIA_PORTB_ATN_OUT_MASK) != 0u;
+        const bool cpu_nrfd_n =
+            ((mock_ieee.via_orb | (uint8_t)~mock_ieee.via_ddrb) & ECONOPET_VIA_PORTB_NRFD_OUT_MASK) != 0u;
+
+        const bool bus_dav_n = cpu_dav_n && mock_ieee.dev_dav_n;
+        const bool bus_nrfd_n = cpu_nrfd_n && mock_ieee.dev_nrfd_n;
+        const bool bus_ndac_n = cpu_ndac_n && mock_ieee.dev_ndac_n;
+        const bool bus_eoi_n = cpu_eoi_n && mock_ieee.dev_eoi_n;
+        const uint8_t bus_dio = (uint8_t)(cpu_dio & mock_ieee.dev_dio);
+
+        if (address >= 0xe820u && address <= 0xe823u) {
+            switch (address & 3u) {
+            case 0u:
+                return (mock_ieee.pia2_cra & 4u)
+                           ? (uint8_t)((mock_ieee.pia2_ora & mock_ieee.pia2_ddra) | (bus_dio & ~mock_ieee.pia2_ddra))
+                           : mock_ieee.pia2_ddra;
+            case 1u:
+                return mock_ieee.pia2_cra & 0x3fu;
+            case 2u:
+                return (mock_ieee.pia2_crb & 4u) ? cpu_dio : mock_ieee.pia2_ddrb;
+            default:
+                return mock_ieee.pia2_crb & 0x3fu;
+            }
+        }
+        if (address == 0xe842u) {
+            if ((suppress_shared_read_cs_mask & MOCK_IEEE_READ_LEAK_VIA) == 0u) {
+                const cpu_state_t saved = mock_cpu_state;
+                mock_cpu_state &= (cpu_state_t)~CPU_READY;
+                (void)pet_io_read(address);
+                mock_cpu_state = saved;
+            }
+            return mock_ieee.via_ddrb;
+        }
+        if (address == 0xe840u) {
+            // main.sv mutes /IO_OE while keeping physical VIA CS enabled on $E840 reads so IRB clears IFR[4:3].
+            if ((suppress_shared_read_cs_mask & MOCK_IEEE_READ_LEAK_VIA) == 0u) {
+                const cpu_state_t saved = mock_cpu_state;
+                mock_cpu_state &= (cpu_state_t)~CPU_READY;
+                (void)pet_io_read(address);
+                mock_cpu_state = saved;
+            }
+            const bool phys_vert = mock_physical_vert_high();
+            const bool vert_bit =
+                (mock_ieee.via_ddrb & 0x20u) != 0u ? (mock_ieee.via_orb & 0x20u) != 0u
+                                                   : (invert_virtual_vert ? !phys_vert : phys_vert);
+            uint8_t composed = vert_bit ? 0x20u : 0x00u;
+            if (bus_dav_n) composed |= ECONOPET_VIA_PORTB_DAV_IN_MASK;
+            if (bus_nrfd_n) composed |= ECONOPET_VIA_PORTB_NRFD_IN_MASK;
+            if ((mock_ieee.via_ddrb & 0x10u) == 0u || (mock_ieee.via_orb & 0x10u) != 0u) composed |= 0x10u;
+            if ((mock_ieee.via_ddrb & 0x08u) == 0u || (mock_ieee.via_orb & 0x08u) != 0u) composed |= 0x08u;
+            if (cpu_atn_n) composed |= ECONOPET_VIA_PORTB_ATN_OUT_MASK;
+            if (cpu_nrfd_n) composed |= ECONOPET_VIA_PORTB_NRFD_OUT_MASK;
+            if (bus_ndac_n) composed |= ECONOPET_VIA_PORTB_NDAC_IN_MASK;
+            return composed;
+        }
+        if (address == 0xe810u && (mock_ieee.pia1_cra & 4u) != 0u && (!bus_dav_n || !bus_eoi_n)) {
+            // main.sv mutes /IO_OE while keeping physical PIA1 CS enabled on $E810 reads so ORA clears CRA[7:6].
+            if ((suppress_shared_read_cs_mask & MOCK_IEEE_READ_LEAK_PIA1) == 0u) {
+                const cpu_state_t saved = mock_cpu_state;
+                mock_cpu_state &= (cpu_state_t)~CPU_READY;
+                (void)pet_io_read(address);
+                mock_cpu_state = saved;
+            }
+            return (uint8_t)(0x80u | (bus_eoi_n ? 0x40u : 0x00u) | ((mock_ieee.cassette_sense & 0x03u) << 4u) |
+                             (mock_ieee.pia1_pa_out & 0x0fu));
+        }
+    }
+
+    const cpu_state_t saved_state = mock_cpu_state;
+    mock_cpu_state &= (cpu_state_t)~CPU_READY;
+    const uint8_t phys = pet_io_read(address);
+    mock_cpu_state = saved_state;
+    if (address == 0xe810u && (mock_ieee.pia1_cra & 4u) != 0u) {
+        mock_ieee.cassette_sense = (uint8_t)((phys >> 4u) & 0x03u);
+    }
+    return phys;
+}
+
+void mock_ieee_loopback_enable(const bool enabled) {
+    ieee_loopback_enabled = enabled;
+    prev_phys_atn = true;
+    prev_phys_srq = true;
+    memset(pia_irq1, 0, sizeof(pia_irq1));
+    memset(pia_c2_strobed_low, 0, sizeof(pia_c2_strobed_low));
+    bus_stuck_low_mask = bus_stuck_high_mask = bus_bridge_a_mask = bus_bridge_b_mask = 0u;
+    isolation_leak_writes = false;
+    isolation_leak_read_mask = 0u;
+    suppress_shared_read_cs_mask = 0u;
+    invert_virtual_vert = false;
+    drop_mcu_via_ddrb_restore = false;
+    via_cass2_motor_energized_count = 0u;
+    pia2_ca1_both_edges = false;
+    rx_payload_count = 0u;
+}
+
+void mock_ieee_set_bus_faults(const uint16_t stuck_low_mask, const uint16_t stuck_high_mask,
+                              const uint16_t bridge_a_mask, const uint16_t bridge_b_mask) {
+    bus_stuck_low_mask = stuck_low_mask;
+    bus_stuck_high_mask = stuck_high_mask;
+    bus_bridge_a_mask = bridge_a_mask;
+    bus_bridge_b_mask = bridge_b_mask;
+}
+
+void mock_ieee_set_isolation_faults(const bool leak_writes, const bool leak_reads) {
+    isolation_leak_writes = leak_writes;
+    isolation_leak_read_mask = leak_reads ? MOCK_IEEE_READ_LEAK_ALL : 0u;
+}
+
+void mock_ieee_set_read_leak_mask(const uint8_t chip_mask) {
+    isolation_leak_read_mask = chip_mask;
+}
+
+void mock_ieee_set_suppress_shared_read_cs_mask(const uint8_t chip_mask) {
+    suppress_shared_read_cs_mask = chip_mask;
+}
+
+void mock_ieee_set_invert_virtual_vert(const bool invert) {
+    invert_virtual_vert = invert;
+}
+
+void mock_ieee_set_drop_unmounted_via_ddrb_writes(const bool drop) {
+    drop_mcu_via_ddrb_restore = drop;
+}
+
+unsigned mock_via_cass2_motor_energized_count(void) {
+    return via_cass2_motor_energized_count;
+}
+
+void mock_ieee_set_pia2_ca1_both_edges(const bool both_edges) {
+    pia2_ca1_both_edges = both_edges;
+}
+
+size_t mock_ieee_captured_rx_payload(uint8_t* const bytes_out, bool* const eoi_out, const size_t max_count) {
+    const size_t copy = rx_payload_count < max_count ? rx_payload_count : max_count;
+    if (bytes_out != NULL && copy > 0u) {
+        memcpy(bytes_out, rx_payload_bytes, copy);
+    }
+    if (eoi_out != NULL && copy > 0u) {
+        memcpy(eoi_out, rx_payload_eoi, copy * sizeof(eoi_out[0]));
+    }
+    return rx_payload_count;
+}
+
+void mock_ieee_clear_captured_rx_payload(void) {
+    rx_payload_count = 0u;
 }
 
 void mock_pia1_fault(bool absent, uint8_t stuck_low) {
@@ -788,6 +1336,7 @@ void mock_reset(void) {
     memset(pia_control, 0, sizeof(pia_control));
     memset(pia_ddr, 0, sizeof(pia_ddr));
     memset(pia_output, 0, sizeof(pia_output));
+    mock_ieee_loopback_enable(false);
     mock_pia1_fault(false, 0);
     video_init_handler = NULL;
     // Restore the RAM fixture and empty all emulated IEEE queues.

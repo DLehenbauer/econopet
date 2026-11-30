@@ -37,9 +37,10 @@ module ieee_tb;
     logic [DATA_WIDTH-1:0] cpu_data = '0;
     logic [DATA_WIDTH-1:0] dut_data;
     logic dut_doe;
-    logic dut_claim_pia1, dut_claim_pia2, dut_claim_via;
+    logic dut_claim_pia1, dut_claim_pia2, dut_claim_via_oe, dut_claim_via_cs;
     logic pia1_cs = 0, pia2_cs = 0, via_cs = 0;
     logic [VIA_RS_WIDTH-1:0] rs = '0;
+    logic vert = 1'b1;
 
     ieee dut (
         .wb_clock_i(sys_clock),
@@ -68,10 +69,11 @@ module ieee_tb;
         .rs_i(rs),
         .claim_pia1_o(dut_claim_pia1),
         .claim_pia2_o(dut_claim_pia2),
-        .claim_via_o(dut_claim_via),
+        .claim_via_oe_o(dut_claim_via_oe),
+        .claim_via_cs_o(dut_claim_via_cs),
 
         .diag_i(1'b1),
-        .vert_i(1'b1)
+        .vert_i(vert)
     );
 
     // ------------------------------------------------------------------
@@ -918,28 +920,52 @@ module ieee_tb;
         ctl_atn(0);
         mcu_drain_rx;
 
-        // DDRB writes claim CS without driving cpu_data_oe and read back from shadow.
+        // DDRB writes suppress both VIA CS and /IO_OE without driving cpu_data_oe, while DDRB reads mute /IO_OE only.
         cpu_cycle_begin(0, 0, 1, 1'b1, 4'd2, 8'h1E);
         @(posedge sys_clock);
-        `assert_equal(dut_claim_via, 1'b1);
+        `assert_equal(dut_claim_via_cs, 1'b1);
+        `assert_equal(dut_claim_via_oe, 1'b1);
         `assert_equal(dut_doe, 1'b0);
         repeat (2) @(posedge sys_clock);
         cpu_cycle_end;
-        cpu_read(0, 0, 1, 4'd2, d);
-        `assert_equal(d, 8'h1E);
+        cpu_cycle_begin(0, 0, 1, 1'b0, 4'd2, 8'h00);
+        repeat (4) @(posedge sys_clock);
+        `assert_equal(dut_claim_via_cs, 1'b0);
+        `assert_equal(dut_claim_via_oe, 1'b1);
+        `assert_equal(dut_doe, 1'b1);
+        `assert_equal(dut_data, 8'h1E);
+        cpu_cycle_end;
+
+        // Verify VIA $E840 (IRB) reads mute /IO_OE while leaving VIA CS un-suppressed (so BIT $E840 clears
+        // Cassette #2 CB1/CB2 IRQ flags) and report non-inverted vert_i on PB5 when DDRB[5]==0.
+        vert = 1'b1;
+        cpu_cycle_begin(0, 0, 1, 1'b0, 4'd0, 8'h00);
+        repeat (4) @(posedge sys_clock);
+        `assert_equal(dut_claim_via_cs, 1'b0);
+        `assert_equal(dut_claim_via_oe, 1'b1);
+        `assert_equal(dut_doe, 1'b1);
+        `assert_equal(dut_data[5], 1'b1);
+        cpu_cycle_end;
+
+        vert = 1'b0;
+        cpu_read(0, 0, 1, 4'd0, d);
+        `assert_equal(d[5], 1'b0);
+        vert = 1'b1;
 
         // Verify VIA $E840 (ORB) writes pass through unclaimed so physical cassette outputs still toggle.
         cpu_cycle_begin(0, 0, 1, 1'b1, 4'd0, 8'h16);
         @(posedge sys_clock);
-        `assert_equal(dut_claim_via, 1'b0);
+        `assert_equal(dut_claim_via_cs, 1'b0);
+        `assert_equal(dut_claim_via_oe, 1'b0);
         repeat (2) @(posedge sys_clock);
         cpu_cycle_end;
         orb_shadow = 8'h16;
 
-        // Verify unclaimed VIA $E841 (ORA) reads neither claim CS nor assert dut_doe.
+        // Verify unclaimed VIA $E841 (ORA) reads neither claim VIA nor assert dut_doe.
         cpu_cycle_begin(0, 0, 1, 1'b0, 4'd1, 8'h00);
         repeat (2) @(posedge sys_clock);
-        `assert_equal(dut_claim_via, 1'b0);
+        `assert_equal(dut_claim_via_cs, 1'b0);
+        `assert_equal(dut_claim_via_oe, 1'b0);
         `assert_equal(dut_doe, 1'b0);
         cpu_cycle_end;
 

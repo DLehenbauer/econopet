@@ -9,6 +9,7 @@
 #include <limits.h>
 
 #include "diag/drive.h"
+#include "diag/ieee.h"
 #include "diag/sd.h"
 #include "display/char_encoding.h"
 #include "display/display.h"
@@ -37,7 +38,9 @@
 #define DIAG_MINUTES_PER_HOUR 60u
 #define DIAG_ELAPSED_SIZE 24u
 
-static const diag_plan_t* const plans[] = {&diag_plan_memory, &diag_plan_bup, &diag_plan_sd, &diag_plan_drive};
+static const diag_plan_t* const plans[] = {
+    &diag_plan_memory, &diag_plan_bup, &diag_plan_sd, &diag_plan_drive, &diag_plan_ieee,
+};
 static diag_session_t* active_session;
 
 _Static_assert(DIAG_COLS* DIAG_ROWS <= VIDEO_PLANE_CAPACITY, "diagnostic character plane too small");

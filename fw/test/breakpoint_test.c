@@ -438,6 +438,35 @@ START_TEST(test_bp_callback_oneshot) {
     ck_assert_int_eq(bp_count(), 0);
 } END_TEST
 
+typedef struct {
+    unsigned polls;
+    uint16_t target;
+} poll_probe_t;
+
+static void count_polls_and_hit(void* const context) {
+    poll_probe_t* const probe = context;
+    if (++probe->polls == 3u) {
+        mock_breakpoint_set_hit_addr(probe->target);
+        system_state.bp_halted = true;
+    }
+}
+
+START_TEST(test_bp_run_to_polling_invokes_service_callback) {
+    reset_breakpoint_test();
+    mock_clock_set(0u);
+    mock_ram[0x0408] = 0x4C;
+    poll_probe_t probe = {.polls = 0u, .target = 0x0408u};
+
+    const bp_run_result_t res = bp_run_to_polling(0x0408u, 1000u, count_polls_and_hit, &probe);
+    ck_assert_int_eq(res.status, bp_run_reached);
+    ck_assert_uint_eq(res.halt_address, 0x0408u);
+    ck_assert_uint_eq(probe.polls, 3u);
+    ck_assert_int_eq(get_cpu(), CPU_HALT);
+    ck_assert_int_eq(bp_count(), 0);
+    ck_assert_uint_eq(mock_ram[0x0408], 0x4Cu);
+    ck_assert(!system_state.bp_halted);
+} END_TEST
+
 // ---------------------------------------------------------------------------
 // Suite
 // ---------------------------------------------------------------------------
@@ -464,6 +493,7 @@ Suite *breakpoint_suite(void) {
     tcase_add_test(tc, test_bp_callback_skip_two_bytes);
     tcase_add_test(tc, test_bp_callback_redirect_jmp);
     tcase_add_test(tc, test_bp_callback_oneshot);
+    tcase_add_test(tc, test_bp_run_to_polling_invokes_service_callback);
     suite_add_tcase(s, tc);
     return s;
 }

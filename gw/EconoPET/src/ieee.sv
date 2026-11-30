@@ -52,9 +52,10 @@ module ieee (
     input  logic                     pia2_cs_i,
     input  logic                     via_cs_i,
     input  logic [ VIA_RS_WIDTH-1:0] rs_i,          // cpu_addr[3:0]
-    output logic                     claim_pia1_o,  // suppress external PIA1 CS and /IO_OE on claimed cycle
-    output logic                     claim_pia2_o,  // suppress external PIA2 CS and /IO_OE on claimed cycle
-    output logic                     claim_via_o,   // suppress external VIA CS and /IO_OE on claimed cycle
+    output logic                     claim_pia1_o,    // mute external /IO_OE on claimed PIA1 read cycle
+    output logic                     claim_pia2_o,    // suppress external PIA2 CS and /IO_OE on claimed cycle
+    output logic                     claim_via_oe_o,  // mute external /IO_OE on claimed VIA cycle
+    output logic                     claim_via_cs_o,  // suppress external VIA CS on $E842 DDRB writes
 
     input  logic                     diag_i,        // PIA1 PA7 (physical pin)
     input  logic                     vert_i         // vertical drive, for VIA PB5
@@ -780,7 +781,7 @@ module ieee (
     wire [7:0] via_pb_composed = {
         bus_dav_n,                              // PB7: DAV in
         bus_nrfd_n,                             // PB6: NRFD in
-        !vert_i,                                // PB5: vertical retrace
+        via_ddrb[5] ? via_orb[5] : vert_i,      // PB5: vertical retrace (non-inverted BJIFFY)
         via_ddrb[4] ? via_orb[4] : 1'b1,        // PB4: cassette #2 motor (readback)
         via_ddrb[3] ? via_orb[3] : 1'b1,        // PB3: cassette write (readback)
         cpu_atn_n,                              // PB2: ATN out (readback)
@@ -798,27 +799,33 @@ module ieee (
     // Compose PIA2 Port A readback from output-configured ORA bits and input-configured virtual DIO bits.
     wire [7:0] pia2_pa_composed = (pia2_ora & pia2_ddra) | (bus_dio & ~pia2_ddra);
 
-    // Register per-chip external chip-select claims on both cpu_addr_strobe_i
+    // Register per-chip external transceiver/chip-select claims on both cpu_addr_strobe_i
     // (one clock before rising PHI2, matching typical tBVD setup) and snap_dly[0]
     // (at rising PHI2, covering worst-case 30 ns W65C02S tBVD plus pad/fabric
     // routing alongside address_decoding.sv), then hold steady across PHI2 and
     // any late-BE address tail:
-    //   - PIA2 claims every cycle ($E820..$E823) so DDR/control/latch writes stay off physical PIA2.
-    //   - VIA claims $E842 (DDRB read/write) and $E840 reads, letting $E840 writes reach physical cassette I/O.
-    //   - PIA1 claims $E810 ORA reads only while DAV or EOI is low, leaving idle reads on physical PIA1.
+    //   - PIA2 claims both CS and /IO_OE on every cycle ($E820..$E823) so DDR/control/latch
+    //     writes stay off physical PIA2 and virtual reads leave physical PIA2 flags intact.
+    //   - VIA suppresses external CS only on $E842 (DDRB) writes, while muting /IO_OE on
+    //     $E842 accesses and $E840 reads so BIT/LDA $E840 still clears physical VIA CB1/CB2 IRQs.
+    //   - PIA1 mutes /IO_OE on $E810 ORA reads while DAV or EOI is low, leaving external PIA1 CS
+    //     enabled so BIT/LDA $E810 always clears physical PIA1 CA1/CA2 IRQs.
     wire [PIA_RS_WIDTH-1:0] addr_pia_rs = rs_i[PIA_RS_WIDTH-1:0];
     wire pia1_read_claim = pia1_cra[2] && addr_pia_rs == 2'd0 && (!bus_dav_n || !bus_eoi_n);
-    wire via_claim_reg   = rs_i == 4'd2 || (!cpu_we_i && rs_i == 4'd0);
+    wire via_oe_claim    = rs_i == 4'd2 || (!cpu_we_i && rs_i == 4'd0);
+    wire via_cs_claim    = cpu_we_i && rs_i == 4'd2;
 
     always_ff @(posedge wb_clock_i) begin
         if (ifc_i || !cpu_be_i || !enable) begin
-            claim_pia1_o <= 1'b0;
-            claim_pia2_o <= 1'b0;
-            claim_via_o  <= 1'b0;
+            claim_pia1_o   <= 1'b0;
+            claim_pia2_o   <= 1'b0;
+            claim_via_oe_o <= 1'b0;
+            claim_via_cs_o <= 1'b0;
         end else if (cpu_addr_strobe_i || snap_dly[0]) begin
-            claim_pia1_o <= !cpu_we_i && pia1_read_claim;
-            claim_pia2_o <= 1'b1;
-            claim_via_o  <= via_claim_reg;
+            claim_pia1_o   <= !cpu_we_i && pia1_read_claim;
+            claim_pia2_o   <= 1'b1;
+            claim_via_oe_o <= via_oe_claim;
+            claim_via_cs_o <= via_cs_claim;
         end
     end
 
@@ -841,7 +848,7 @@ module ieee (
                         default: ;
                     endcase
                     cpu_data_oe <= 1'b1;
-                end else if (snap_via && claim_via_o) begin
+                end else if (snap_via && claim_via_oe_o) begin
                     // Serve composed VIA Port B ($E840) or snooped VIA DDRB ($E842).
                     cpu_data_o  <= (snap_rs == 4'd0) ? via_pb_composed : via_ddrb;
                     cpu_data_oe <= 1'b1;
