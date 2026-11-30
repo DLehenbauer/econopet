@@ -1310,13 +1310,92 @@ START_TEST(det_edge_and_recovery_paths) {
     dos_cluster_close(&c, 0u, 8u);
     ck_assert_uint_eq(c.units[0].lstdrv, model == DOS_MODEL_4040 ? 0u : 1u);
 
-    // (i) Self-concat `COPY` (`C0:BIGSRC=0:BIGSRC,0:BIGSRC`) while an `@:` replacement channel is open on `BIGSRC`
-    // (`dirent[0] & $20 != 0`) triggers sliced `CLSDIR -> DELFIL` on `IWSA` at `CY30`!
-    dos_cluster_open(&c, 0u, 6u, "@0:BIGSRC,S,W");
-    dos_cluster_write(&c, 0u, 6u, (const uint8_t*)"REPL", 4u, true);
-    dos_cluster_cmd(&c, 0u, "C0:BIGSRC=0:BIGSRC,0:BIGSRC");
-    dos_cluster_expect_status_code(&c, 0u, 0u);
-    dos_cluster_close(&c, 0u, 6u);
+    // (i) Self-concat `COPY` (`C0:BIG20=0:BIG20,0:TAIL1`) on a >16-sector chain (`5,100` bytes = 21 sectors) while
+    // an `@:` replacement channel is open (`dirent[0] & $20 != 0`) yields into `DOS_BULK_CHAIN` (`phase == 8`) at
+    // `CY30` (`CLSDIR -> DELFIL`), both on clean completion and on an injected write fault inside `phase == 8`!
+    {
+        uint8_t chain21[5100];
+        memset(chain21, 0x5au, sizeof(chain21));
+        dos_cluster_open(&c, 0u, 2u, "0:TAIL1,S,W");
+        dos_cluster_write(&c, 0u, 2u, (const uint8_t*)"TAIL", 4u, true);
+        dos_cluster_close(&c, 0u, 2u);
+
+        dos_cluster_open(&c, 0u, 2u, "0:BIG20,S,W");
+        dos_cluster_write(&c, 0u, 2u, chain21, sizeof(chain21), true);
+        dos_cluster_close(&c, 0u, 2u);
+
+        dos_cluster_open(&c, 0u, 6u, "@0:BIG20,S,W");
+        dos_cluster_write(&c, 0u, 6u, (const uint8_t*)"REPL", 4u, true);
+        const unsigned int pre_writes = c.oracles[0].write_count;
+        const dos_step_t launch_self_cpy[] = {
+            {.op = DOS_STEP_LISTEN_BEGIN, .unit_mask = 1u << 0u, .sa = 15u, .is_open = false},
+            {.op = DOS_STEP_LISTEN_BYTES,
+             .end_eoi = true,
+             .len = sizeof("C0:BIG20=0:BIG20,0:TAIL1") - 1u,
+             .bytes = "C0:BIG20=0:BIG20,0:TAIL1"},
+            {.op = DOS_STEP_UNLISTEN, .drain_immediately = false},
+        };
+        dos_cluster_run_steps(&c, launch_self_cpy, count_of(launch_self_cpy), "launch_self_cpy_phase8");
+        const unsigned int copy_total_writes = c.oracles[0].write_count - pre_writes;
+        ck_assert_uint_gt(copy_total_writes, 1u);
+
+        bool saw_copy = false;
+        bool saw_phase8 = false;
+        while (dos_work_pending(&c.units[0])) {
+            if (c.units[0].bulk.kind == DOS_BULK_COPY) {
+                saw_copy = true;
+            } else if (c.units[0].bulk.kind == DOS_BULK_CHAIN && c.units[0].bulk.phase == 8u) {
+                saw_phase8 = true;
+            }
+            const dos_step_t one_slice = {.op = DOS_STEP_WORK_SLICES, .max_bytes = 1u};
+            dos_cluster_step(&c, &one_slice, "step_self_cpy_phase8");
+        }
+        ck_assert(saw_copy);
+        ck_assert(saw_phase8);
+        dos_cluster_expect_status_code(&c, 0u, 0u);
+        dos_cluster_close(&c, 0u, 6u);
+        dos_cluster_cmd(&c, 0u, "S0:BIG20");
+        dos_cluster_expect_status_code(&c, 0u, 1u);
+
+        // Now repeat on `BIG20F` with a write fault armed on the final post-`DELFIL` `CLSDIR`/`MAPOUT` write inside
+        // `dos_resume_close_delfil` (`phase == 8`), proving `phase == 8` is entered and `CMDER3` (`FREICH`) cleans up!
+        dos_cluster_open(&c, 0u, 2u, "0:BIG20F,S,W");
+        dos_cluster_write(&c, 0u, 2u, chain21, sizeof(chain21), true);
+        dos_cluster_close(&c, 0u, 2u);
+
+        dos_cluster_open(&c, 0u, 6u, "@0:BIG20F,S,W");
+        dos_cluster_write(&c, 0u, 6u, (const uint8_t*)"REPL", 4u, true);
+        const dos_step_t arm_phase8_wr = {.op = DOS_STEP_ARM_FAULT,
+                                          .unit = 0u,
+                                          .drive = 0u,
+                                          .fail_write_after = copy_total_writes - 1u,
+                                          .fail_write_count = 1u};
+        dos_cluster_step(&c, &arm_phase8_wr, "arm_phase8_write_fault");
+        const dos_step_t launch_self_flt[] = {
+            {.op = DOS_STEP_LISTEN_BEGIN, .unit_mask = 1u << 0u, .sa = 15u, .is_open = false},
+            {.op = DOS_STEP_LISTEN_BYTES,
+             .end_eoi = true,
+             .len = sizeof("C0:BIG20F=0:BIG20F,0:TAIL1") - 1u,
+             .bytes = "C0:BIG20F=0:BIG20F,0:TAIL1"},
+            {.op = DOS_STEP_UNLISTEN, .drain_immediately = false},
+        };
+        dos_cluster_run_steps(&c, launch_self_flt, count_of(launch_self_flt), "launch_self_cpy_phase8_fault");
+        bool saw_phase8_flt = false;
+        while (dos_work_pending(&c.units[0])) {
+            if (c.units[0].bulk.kind == DOS_BULK_CHAIN && c.units[0].bulk.phase == 8u) {
+                saw_phase8_flt = true;
+            }
+            const dos_step_t one_slice = {.op = DOS_STEP_WORK_SLICES, .max_bytes = 1u};
+            dos_cluster_step(&c, &one_slice, "step_self_cpy_phase8_fault");
+        }
+        ck_assert(saw_phase8_flt);
+        ck_assert_uint_eq(c.units[0].lintab[DOS_IRSA], DOS_UNUSED);
+        ck_assert_uint_eq(c.units[0].lintab[DOS_IWSA], DOS_UNUSED);
+        dos_cluster_expect_status_code(&c, 0u, 25u);
+        dos_cluster_close(&c, 0u, 6u);
+        dos_cluster_cmd(&c, 0u, "V0");
+        dos_cluster_expect_status_code(&c, 0u, 0u);
+    }
 
     // (j) `FORMAT` (`N1:UNMNT,UM` and `D1=0`) on an unmounted target drive reports `21, READ ERROR` (`NO_SYNC`), not `20`.
     const dos_step_t unm_d1 = {.op = DOS_STEP_UNMOUNT, .unit = 0u, .drive = 1u};

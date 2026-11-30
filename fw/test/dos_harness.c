@@ -603,7 +603,7 @@ void dos_cluster_assert_parity(const dos_cluster_t* const cluster, const char* c
             }
         }
 
-        // 6. Drive metadata, resident 4040 BAM pages (`$4100/$4200`), and `$4300` (`CMDBUF`, `NAMBUF`, `ERRBUF`).
+        // 6. Drive metadata, cached BAM pages (`$4100/$4200` across 4040/8050/8250), and `$4300` (`CMDBUF`, `NAMBUF`, `ERRBUF`).
         ck_assert_msg(unit->drvnum == rom_oracle_read(oracle, a->drvnum),
                       "DRVNUM mismatch unit=%u c=%u r=%u c_err='%.*s' r_err='%.*s' (%s)", u, unit->drvnum,
                       rom_oracle_read(oracle, a->drvnum), c_el < 28 ? c_el : 28, c_err_str, r_el < 28 ? r_el : 28,
@@ -612,18 +612,19 @@ void dos_cluster_assert_parity(const dos_cluster_t* const cluster, const char* c
                       "LSTDRV mismatch unit=%u c=%u r=%u c_err='%.*s' r_err='%.*s' (%s)", u, unit->lstdrv,
                       rom_oracle_read(oracle, a->lstdrv), c_el < 28 ? c_el : 28, c_err_str, r_el < 28 ? r_el : 28,
                       r_err_str, context_desc);
-        if (is_4040) {
-            for (unsigned int b = DOS_BAM0_BUF; b <= DOS_BAM1_BUF; ++b) {
-                const uint8_t* const r_bam = rom_oracle_buf_ptr(oracle, b);
-                if (memcmp(unit->bufs[b], r_bam, DISKIMAGE_SECTOR_SIZE) != 0) {
-                    for (size_t off = 0u; off < DISKIMAGE_SECTOR_SIZE; ++off) {
-                        if (unit->bufs[b][off] != r_bam[off]) {
-                            ck_abort_msg("4040 BAM%u+0x%02zx mismatch unit=%u c=$%02x r=$%02x (%s)", b - DOS_BAM0_BUF,
-                                         off, u, unit->bufs[b][off], r_bam[off], context_desc);
-                        }
+        for (unsigned int b = DOS_BAM0_BUF; b <= DOS_BAM1_BUF; ++b) {
+            const uint8_t* const r_bam = rom_oracle_buf_ptr(oracle, b);
+            if (memcmp(unit->bufs[b], r_bam, DISKIMAGE_SECTOR_SIZE) != 0) {
+                for (size_t off = 0u; off < DISKIMAGE_SECTOR_SIZE; ++off) {
+                    if (unit->bufs[b][off] != r_bam[off]) {
+                        ck_abort_msg("BAM%u+0x%02zx mismatch unit=%u model=%u c=$%02x r=$%02x (%s)", b - DOS_BAM0_BUF,
+                                     off, u, (unsigned int)cluster->models[u], unit->bufs[b][off], r_bam[off],
+                                     context_desc);
                     }
                 }
             }
+        }
+        if (is_4040) {
             const uint8_t* const r_p14 = rom_oracle_buf_ptr(oracle, DOS_CMD_BUF);
             ck_assert_msg(memcmp(unit->bufs[DOS_CMD_BUF], r_p14, 0x3cu) == 0,
                           "4040 $4300..$433B (CMDBUF/STRSIZ/TEMPSA) mismatch unit=%u (%s)", u, context_desc);
