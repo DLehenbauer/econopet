@@ -570,14 +570,17 @@ void dos_cluster_assert_parity(const dos_cluster_t* const cluster, const char* c
         ck_assert_msg(staged_stat[0] == r_err_dat, "status_stage[0] mismatch unit=%u c=$%02x r=$%02x (%s)", u,
                       staged_stat[0], r_err_dat, context_desc);
 
-        // 4. Open file channel (`0..5`) state parity.
+        // 4. File channel (`0..5`) state parity (both closed `$FF` slots and open active channels).
         for (uint8_t lx = 0u; lx < DOS_FILE_CHANNELS; ++lx) {
-            if ((unit->linuse & (1u << lx)) != 0u) {
-                continue;
-            }
             const uint8_t r_b0 = rom_oracle_read(oracle, (uint16_t)(a->buf0 + lx));
             const uint8_t r_b1 = rom_oracle_read(oracle, (uint16_t)(a->buf1 + lx));
             const uint8_t r_ss = rom_oracle_read(oracle, (uint16_t)(a->ss + lx));
+            if ((unit->linuse & (1u << lx)) != 0u) {
+                ck_assert_msg(unit->buf0[lx] == r_b0 && unit->buf1[lx] == r_b1 && unit->ss[lx] == r_ss,
+                              "free chan[%u] BUF0/1/SS mismatch unit=%u c=($%02x,$%02x,$%02x) r=($%02x,$%02x,$%02x) (%s)",
+                              lx, u, unit->buf0[lx], unit->buf1[lx], unit->ss[lx], r_b0, r_b1, r_ss, context_desc);
+                continue;
+            }
             const uint8_t r_ft = rom_oracle_read(oracle, (uint16_t)(a->filtyp + lx));
             const uint8_t r_rdy = rom_oracle_read(oracle, (uint16_t)(a->chnrdy + lx));
             const uint8_t r_dat = rom_oracle_read(oracle, (uint16_t)(a->chndat + lx));
@@ -612,6 +615,12 @@ void dos_cluster_assert_parity(const dos_cluster_t* const cluster, const char* c
                                   unit->sssgrp[lx], unit->ssstrk[lx], unit->ssssec[lx], r_grp, r_trk, r_sec,
                                   context_desc);
                 }
+            } else if ((unit->chnrdy[lx] & 1u) != 0u && ftype_code < DOS_RELTYP) {
+                const uint8_t r_nbkl = rom_oracle_read(oracle, (uint16_t)(a->recl + lx));
+                const uint8_t r_nbkh = rom_oracle_read(oracle, (uint16_t)(a->rech + lx));
+                ck_assert_msg(unit->nbkl[lx] == r_nbkl && unit->nbkh[lx] == r_nbkh,
+                              "SEQ writer NBKL/H[%u] mismatch unit=%u c=$%02x%02x r=$%02x%02x (%s)", lx, u,
+                              unit->nbkh[lx], unit->nbkl[lx], r_nbkh, r_nbkl, context_desc);
             }
 
             if ((unit->dir_published & (1u << lx)) != 0u && ftype_code != DOS_DIRTYP) {
@@ -674,6 +683,14 @@ void dos_cluster_assert_parity(const dos_cluster_t* const cluster, const char* c
                 }
             }
         }
+        for (uint8_t d = 0u; d < DOS_CLUSTER_DRIVES; ++d) {
+            const uint8_t r_id0 = rom_oracle_read(oracle, (uint16_t)(a->dskid + 2u * d));
+            const uint8_t r_id1 = rom_oracle_read(oracle, (uint16_t)(a->dskid + 2u * d + 1u));
+            ck_assert_msg(unit->dskid[d][0] == r_id0 && unit->dskid[d][1] == r_id1,
+                          "DSKID[%u] mismatch unit=%u model=%u c=%02x%02x r=%02x%02x (%s)", d, u,
+                          (unsigned int)cluster->models[u], unit->dskid[d][0], unit->dskid[d][1], r_id0, r_id1,
+                          context_desc);
+        }
         if (is_4040) {
             const uint8_t* const r_p14 = rom_oracle_buf_ptr(oracle, DOS_CMD_BUF);
             ck_assert_msg(memcmp(unit->bufs[DOS_CMD_BUF], r_p14, 0x3cu) == 0,
@@ -686,21 +703,14 @@ void dos_cluster_assert_parity(const dos_cluster_t* const cluster, const char* c
                 const uint8_t r_md = rom_oracle_read(oracle, (uint16_t)(a->mdirty + d));
                 const uint8_t r_wp = rom_oracle_read(oracle, (uint16_t)(a->wpsw + d));
                 const uint8_t r_nd = rom_oracle_read(oracle, (uint16_t)(a->nodrv + d));
-                ck_assert_msg(unit->mdirty[d] == r_md && unit->wpsw[d] == r_wp && unit->nodrv[d] == r_nd,
-                              "DOS 2.7 drv[%u] flags mismatch unit=%u c=(md=%u,wp=%u,nd=$%02x) "
-                              "r=(md=%u,wp=%u,nd=$%02x) (%s)",
-                              d, u, unit->mdirty[d], unit->wpsw[d], unit->nodrv[d], r_md, r_wp, r_nd, context_desc);
-                if (unit->nodrv[d] == 0u && (unit->dskid[d][0] != 0u || unit->dskid[d][1] != 0u)) {
-                    const uint16_t r_ndb = (uint16_t)(rom_oracle_read(oracle, (uint16_t)(a->ndbl + d)) |
-                                                      ((uint16_t)rom_oracle_read(oracle, (uint16_t)(a->ndbh + d)) << 8u));
-                    const uint8_t r_id0 = rom_oracle_read(oracle, (uint16_t)(a->dskid + 2u * d));
-                    const uint8_t r_id1 = rom_oracle_read(oracle, (uint16_t)(a->dskid + 2u * d + 1u));
-                    ck_assert_msg(unit->ndb[d] == r_ndb && unit->dskid[d][0] == r_id0 && unit->dskid[d][1] == r_id1,
-                                  "DOS 2.7 drv[%u] NDB/DSKID mismatch unit=%u c=(ndb=%u,id=%02x%02x) "
-                                  "r=(ndb=%u,id=%02x%02x) (%s)",
-                                  d, u, unit->ndb[d], unit->dskid[d][0], unit->dskid[d][1], r_ndb, r_id0, r_id1,
-                                  context_desc);
-                }
+                const uint16_t r_ndb = (uint16_t)(rom_oracle_read(oracle, (uint16_t)(a->ndbl + d)) |
+                                                  ((uint16_t)rom_oracle_read(oracle, (uint16_t)(a->ndbh + d)) << 8u));
+                ck_assert_msg(unit->mdirty[d] == r_md && unit->wpsw[d] == r_wp && unit->nodrv[d] == r_nd &&
+                                  unit->ndb[d] == r_ndb,
+                              "DOS 2.7 drv[%u] flags/NDB mismatch unit=%u c=(md=%u,wp=%u,nd=$%02x,ndb=%u) "
+                              "r=(md=%u,wp=%u,nd=$%02x,ndb=%u) (%s)",
+                              d, u, unit->mdirty[d], unit->wpsw[d], unit->nodrv[d], unit->ndb[d], r_md, r_wp, r_nd,
+                              r_ndb, context_desc);
             }
             const uint8_t* const r_p14 = rom_oracle_buf_ptr(oracle, DOS_CMD_BUF);
             ck_assert_msg(memcmp(unit->bufs[DOS_CMD_BUF], r_p14, 0x3au + 1u) == 0 &&
