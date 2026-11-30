@@ -1010,7 +1010,7 @@ END_TEST
 Suite* dos_soak_suite(void) {
     Suite* const suite = suite_create("dos_soak");
     TCase* const tc = tcase_create("soak_4unit");
-    const unsigned int timeout_s = (unsigned int)env_u64("ECONOPET_SOAK_TIMEOUT", 3600u, 0u, 604800u);
+    const unsigned int timeout_s = (unsigned int)env_u64("ECONOPET_SOAK_TIMEOUT", 3600u, 1u, 604800u);
     tcase_set_timeout(tc, timeout_s);
     tcase_add_checked_fixture(tc, NULL, soak_teardown);
     tcase_add_test(tc, dos_soak_run);

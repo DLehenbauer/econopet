@@ -520,21 +520,16 @@ if(BUILD_TESTS)
     endforeach()
 
     # Manual-only 8-shard multi-unit DOS differential fuzz/soak (`ctest --preset fw-soak --parallel`).
+    # Loaded via TEST_INCLUDE_FILES so runtime `ECONOPET_SOAK_TIMEOUT=<seconds>` updates CTest's deadline.
     set(DOS_SOAK_SHARD_COUNT 8)
     math(EXPR DOS_SOAK_LAST_SHARD "${DOS_SOAK_SHARD_COUNT} - 1")
-    foreach(soak_shard RANGE 0 ${DOS_SOAK_LAST_SHARD})
-        add_test(
-            NAME "dos_oracle_soak_${soak_shard}"
-            COMMAND ${SUPER_BUILD_DIR}/test/test/dos-oracle-test
-        )
-        set_tests_properties("dos_oracle_soak_${soak_shard}" PROPERTIES
-            LABELS "soak"
-            DEPENDS test_project
-            FIXTURES_REQUIRED dos_oracle_fixture
-            TIMEOUT ${ECONOPET_SOAK_TIMEOUT}
-            ENVIRONMENT "CK_RUN_SUITE=dos_soak;ECONOPET_SOAK_SHARD=${soak_shard};ECONOPET_SOAK_SHARD_COUNT=${DOS_SOAK_SHARD_COUNT};ECONOPET_SOAK_TIMEOUT=${ECONOPET_SOAK_TIMEOUT};${DOS_ORACLE_SAN_ENV};${ECONOPET_TEST_ENV}"
-        )
-    endforeach()
+    configure_file(
+        "${CMAKE_SOURCE_DIR}/cmake/DosSoakTests.cmake.in"
+        "${CMAKE_BINARY_DIR}/DosSoakTests.cmake"
+        @ONLY
+    )
+    set_property(DIRECTORY APPEND PROPERTY TEST_INCLUDE_FILES
+        "${CMAKE_BINARY_DIR}/DosSoakTests.cmake")
 endif()
 
 # Check the separately built firmware image and SD bootloader flash contract.

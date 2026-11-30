@@ -180,7 +180,8 @@ before relying on its results.
 - Run fast deterministic regression tests via `ctest --preset fw --parallel`
   (compiled with `ASan` + `UBSan`). Run the manual 4-unit state-aware soak
   suite via `ctest --preset fw-soak --parallel` (adjustable with
-  `ECONOPET_SOAK_SESSIONS`, `ECONOPET_SOAK_STEPS`, and `ECONOPET_SOAK_SEED`),
+  `ECONOPET_SOAK_SESSIONS`, `ECONOPET_SOAK_STEPS`, `ECONOPET_SOAK_SEED`, and
+  `ECONOPET_SOAK_TIMEOUT`),
   and measure independent C line/branch coverage with
   `python3 tools/drive-roms/dos_coverage.py --suite both`.
 

@@ -1,0 +1,24 @@
+# SPDX-License-Identifier: CC0-1.0
+# https://github.com/dlehenbauer/econopet
+
+# Resolve per-shard soak timeout at CTest runtime so `ECONOPET_SOAK_TIMEOUT=<seconds> ctest --preset fw-soak`
+# overrides the configured `@ECONOPET_SOAK_TIMEOUT@` default without reconfiguring CMake.
+set(_dos_soak_timeout "@ECONOPET_SOAK_TIMEOUT@")
+if(DEFINED ENV{ECONOPET_SOAK_TIMEOUT} AND NOT "$ENV{ECONOPET_SOAK_TIMEOUT}" STREQUAL "")
+    if(NOT "$ENV{ECONOPET_SOAK_TIMEOUT}" MATCHES "^[1-9][0-9]*$")
+        message(FATAL_ERROR
+            "Invalid ECONOPET_SOAK_TIMEOUT='$ENV{ECONOPET_SOAK_TIMEOUT}' (expected positive integer seconds)")
+    endif()
+    set(_dos_soak_timeout "$ENV{ECONOPET_SOAK_TIMEOUT}")
+endif()
+
+foreach(_soak_shard RANGE 0 @DOS_SOAK_LAST_SHARD@)
+    add_test("dos_oracle_soak_${_soak_shard}" "@SUPER_BUILD_DIR@/test/test/dos-oracle-test")
+    set_tests_properties("dos_oracle_soak_${_soak_shard}" PROPERTIES
+        LABELS "soak"
+        DEPENDS test_project
+        FIXTURES_REQUIRED dos_oracle_fixture
+        TIMEOUT "${_dos_soak_timeout}"
+        ENVIRONMENT "CK_RUN_SUITE=dos_soak;ECONOPET_SOAK_SHARD=${_soak_shard};ECONOPET_SOAK_SHARD_COUNT=@DOS_SOAK_SHARD_COUNT@;ECONOPET_SOAK_TIMEOUT=${_dos_soak_timeout};@DOS_ORACLE_SAN_ENV@;@ECONOPET_TEST_ENV@"
+    )
+endforeach()

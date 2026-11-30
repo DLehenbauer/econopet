@@ -41,10 +41,10 @@ bool dos_sync_wpsw(dos_unit_t* const unit, const dos_media_bank_t* const media, 
     const uint64_t cur_id = cur_state >> 1u;
     unit->wpsw_gen[d] = cur_state;
     ++unit->epoch;
-    if (prev_id != cur_id) {
-        unit->slot_ref[d] = (dos_media_ref_t){0};
-    }
     if (unit->model != DOS_MODEL_4040) {
+        if (prev_id != cur_id) {
+            unit->slot_ref[d] = (dos_media_ref_t){0};
+        }
         unit->wpsw[d] = 1u;
     }
     return true;

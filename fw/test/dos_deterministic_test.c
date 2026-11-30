@@ -742,22 +742,104 @@ START_TEST(det_media_faults_and_4unit) {
     const dos_step_t unwp_d1_cldchn = {.op = DOS_STEP_SET_WP, .unit = 1u, .drive = 1u, .flag = false};
     dos_cluster_step(&c, &unwp_d1_cldchn, "unwp_after_cldchn");
 
-    // Verify `tx_cache` invalidation (`++epoch`) across a mid-stage media swap on both 4040 (unit 0) and 8050 (unit 1)!
+    // Verify commit-time media synchronization (`dos_output_get`) when the backing slot changes WITHOUT eager
+    // synchronization:
+    // - 4040 (unit 0): `dos_output_get` invalidates `tx_cache` while preserving `slot_ref[0]` (so even a same-ID
+    //   replacement is caught), replays `GET` 200..263 into sector 3 with `ID_MISMATCH`, and unwinds with `29` +
+    //   frees `SA 2` upon entering sector 3 while partner drive 1's `SA 3` retains all 290 unread bytes!
+    // - 8050 (unit 1): `dos_output_get` (both on slot identity replacement and on a write-protect toggle) runs
+    //   `CLDCHN` on drive 0, freeing `SA 2` and discarding `tx_cache` while partner drive 1's `SA 3` stays intact!
     for (uint8_t u_idx = 0u; u_idx < 2u; ++u_idx) {
         dos_cluster_open(&c, u_idx, 2u, "0:MULTI,S,R");
+        dos_cluster_open(&c, u_idx, 3u, "1:PEER2,P,R");
+        ck_assert_uint_eq(dos_cluster_read(&c, u_idx, 2u, tmp, 200u, 64u, false), 200u);
+        uint8_t peer_head[10];
+        ck_assert_uint_eq(dos_cluster_read(&c, u_idx, 3u, peer_head, sizeof(peer_head), 10u, false), 10u);
+
         uint8_t stg[64];
         bool seoi = false;
         dos_source_t ssrc = {0};
+        // Stage bytes 200..263 (crossing sector 1->2 and prefetching sector 3 into `tx_cache.post_state`).
         ck_assert_uint_eq(dos_output_stage(&c.units[u_idx], &c.bank, 2u, stg, sizeof(stg), &seoi, &ssrc), 64u);
         const uint32_t pre_ep = c.units[u_idx].epoch;
-        const dos_step_t sw_mid = {.op = DOS_STEP_SWAP_DISK_ID, .unit = u_idx, .drive = 0u, .disk_id = {'E', 'P'}};
-        dos_cluster_step(&c, &sw_mid, "swap_mid_stage_epoch");
+
+        // Replace slot 0's `identity` directly WITHOUT changing the 2-byte disk ID and WITHOUT eager sync!
+        // On 4040, preserving `slot_ref[0]` in `dos_sync_wpsw` ensures even a same-ID mount replacement fails with `29`.
+        c.bank.units[u_idx].slots[0].identity = ++c.bank.generation;
+        ck_assert_uint_eq(c.units[u_idx].epoch, pre_ep);
+
         dos_output_get(&c.units[u_idx], &c.bank, c.models[u_idx], ssrc, 64u);
         ck_assert_uint_gt(c.units[u_idx].epoch, pre_ep);
-        dos_cluster_close(&c, u_idx, 2u);
-        // Sync oracle after direct `dos_output_stage`/`dos_output_get` check.
+        if (u_idx == 0u) {
+            // On 4040, `dos_output_get` discarded `tx_cache.post_state` (which had prefetched sector 3 with `OK`
+            // from the old disk) and replayed `GET` 200..263 against the new mount, latching `ID_MISMATCH` (`$0B`)
+            // on sector 3's buffer. Advancing across byte 507->508 into sector 3 hits `WATJOB` -> `29` and frees `SA 2`!
+            size_t adv = 0u;
+            while (adv < 256u && dos_find_channel(&c.units[0], 2u) != DOS_UNUSED) {
+                const unsigned int n = dos_output_stage(&c.units[0], &c.bank, 2u, stg, sizeof(stg), &seoi, &ssrc);
+                if (n == 0u) {
+                    break;
+                }
+                dos_output_get(&c.units[0], &c.bank, c.models[0], ssrc, n);
+                adv += n;
+            }
+            ck_assert_uint_eq(dos_find_channel(&c.units[0], 2u), DOS_UNUSED);
+            uint8_t st29[64] = {0};
+            bool eoi29 = false;
+            (void)dos_status_stage(&c.units[0], st29, sizeof(st29) - 1u, &eoi29);
+            ck_assert_ptr_nonnull(strstr((const char*)st29, "29, DISK ID MISMATCH"));
+        } else {
+            ck_assert_uint_eq(dos_find_channel(&c.units[u_idx], 2u), DOS_UNUSED);
+            ck_assert_uint_eq(dos_output_stage(&c.units[u_idx], &c.bank, 2u, stg, sizeof(stg), &seoi, &ssrc), 0u);
+        }
+
+        // Partner drive 1's `SA 3` must remain open and retain all 290 remaining `0xBB + (10 + i) * 29` bytes!
+        ck_assert_uint_ne(dos_find_channel(&c.units[u_idx], 3u), DOS_UNUSED);
+        uint8_t peer_rest[320];
+        bool peer_eoi = false;
+        size_t peer_got = 0u;
+        while (!peer_eoi) {
+            dos_source_t psrc = {0};
+            const unsigned int n = dos_output_stage(&c.units[u_idx], &c.bank, 3u, peer_rest + peer_got, 64u, &peer_eoi,
+                                                    &psrc);
+            ck_assert_uint_gt(n, 0u);
+            dos_output_get(&c.units[u_idx], &c.bank, c.models[u_idx], psrc, n);
+            peer_got += n;
+        }
+        ck_assert_uint_eq(peer_got, 290u);
+        for (size_t i = 0u; i < peer_got; ++i) {
+            ck_assert_uint_eq(peer_rest[i], (uint8_t)(0xbbu + (10u + i) * 29u));
+        }
+
         const dos_step_t re_u = {.op = DOS_STEP_CONFIG_UNIT, .unit = u_idx, .model = c.models[u_idx]};
         dos_cluster_step(&c, &re_u, "resync_after_mid_stage");
+    }
+
+    // Also verify `dos_output_get` commit-time sync on DOS 2.7 across an un-synced write-protect toggle!
+    {
+        dos_cluster_open(&c, 1u, 2u, "0:MULTI,S,R");
+        dos_cluster_open(&c, 1u, 3u, "1:PEER2,P,R");
+        const uint8_t ch1 = dos_find_channel(&c.units[1], 3u);
+        ck_assert_uint_ne(ch1, DOS_UNUSED);
+        uint8_t stg[64];
+        bool seoi = false;
+        dos_source_t ssrc = {0};
+        ck_assert_uint_eq(dos_output_stage(&c.units[1], &c.bank, 2u, stg, sizeof(stg), &seoi, &ssrc), 64u);
+        const uint32_t pre_ep = c.units[1].epoch;
+        const diskimage_write_fn saved_wr = c.bank.units[1].slots[0].io.image.write;
+        // Toggle write-protect directly on slot 0 without eager sync (`epoch` stays `pre_ep`).
+        c.bank.units[1].slots[0].io.image.write = NULL;
+        ck_assert_uint_eq(c.units[1].epoch, pre_ep);
+        dos_output_get(&c.units[1], &c.bank, DOS_MODEL_8050, ssrc, 64u);
+        ck_assert_uint_eq(dos_find_channel(&c.units[1], 2u), DOS_UNUSED);
+        ck_assert_uint_eq(dos_find_channel(&c.units[1], 3u), ch1);
+        ck_assert_uint_eq(dos_output_stage(&c.units[1], &c.bank, 3u, stg, 16u, &seoi, &ssrc), 16u);
+        for (size_t i = 0u; i < 16u; ++i) {
+            ck_assert_uint_eq(stg[i], (uint8_t)(0xbbu + i * 29u));
+        }
+        c.bank.units[1].slots[0].io.image.write = saved_wr;
+        const dos_step_t re_u1 = {.op = DOS_STEP_CONFIG_UNIT, .unit = 1u, .model = DOS_MODEL_8050};
+        dos_cluster_step(&c, &re_u1, "resync_after_wp_commit_sync");
     }
 
     // 4. Transient read (`23,READ ERROR`) and write (`25,WRITE ERROR`) faults across `OPEN`, `TALK` prefetch, `PUT`, and `VALIDATE`!
@@ -818,7 +900,7 @@ START_TEST(det_media_faults_and_4unit) {
         {.op = DOS_STEP_UNLISTEN, .drain_immediately = false},
         // Launch `COPY` of `REL254` on unit 2 (`8250`, `CYEXT` multi-slice!) without draining!
         {.op = DOS_STEP_LISTEN_BEGIN, .unit_mask = 1u << 2u, .sa = 15u, .is_open = false},
-        {.op = DOS_STEP_LISTEN_BYTES, .end_eoi = true, .len = 19u, .bytes = "C1:BIGCPY=0:REL254"},
+        {.op = DOS_STEP_LISTEN_BYTES, .end_eoi = true, .len = sizeof("C1:BIGCPY=0:REL254") - 1u, .bytes = "C1:BIGCPY=0:REL254"},
         {.op = DOS_STEP_UNLISTEN, .drain_immediately = false},
         // Pull partial bursts (`stage_cap = 64, consume_limit = 7`, thrashing `unit_scratch`/`tx_cache` with peer unit 2!)
         {.op = DOS_STEP_TALK_BURST,
@@ -840,11 +922,25 @@ START_TEST(det_media_faults_and_4unit) {
          .consume_limit = 0u,
          .thrash_peer_unit = DOS_UNUSED,
          .stop_on_eoi = true},
-        // Drain all remaining bulk slices across units 0..2 and verify 8-disk + 4-unit RAM parity!
-        {.op = DOS_STEP_WORK_SLICES, .max_bytes = 0u},
     };
-    dos_cluster_run_steps(&c, concurrent_launch, count_of(concurrent_launch), "concurrent_4unit");
+    dos_cluster_run_steps(&c, concurrent_launch, count_of(concurrent_launch), "concurrent_4unit_launch");
+    // Unit 2 (`8250` `CYEXT` copying 725+ records of `REL254`) must still have cooperative slices pending!
+    ck_assert(dos_work_pending(&c.units[2]));
+    const dos_step_t drain_conc = {.op = DOS_STEP_WORK_SLICES, .max_bytes = 0u};
+    dos_cluster_step(&c, &drain_conc, "concurrent_4unit_drain");
     dos_cluster_close(&c, 3u, 2u);
+    dos_cluster_expect_status_code(&c, 0u, 0u);
+    dos_cluster_expect_status_code(&c, 1u, 0u);
+    dos_cluster_expect_status_code(&c, 2u, 0u);
+
+    // Read back super-side record 725 (`0x02D5`) of copied `1:BIGCPY,L` on unit 2 against the 8250 ROM oracle!
+    dos_cluster_open(&c, 2u, 2u, "1:BIGCPY,L");
+    dos_cluster_expect_status_code(&c, 2u, 0u);
+    const uint8_t pos_725[] = {'P', 2u, 0xd5u, 0x02u, 1u};
+    dos_cluster_cmd_bytes(&c, 2u, pos_725, sizeof(pos_725));
+    dos_cluster_expect_status_code(&c, 2u, 0u);
+    ck_assert_uint_gt(dos_cluster_read(&c, 2u, 2u, tmp, sizeof(tmp), 64u, true), 0u);
+    dos_cluster_close(&c, 2u, 2u);
 
     // Stall unit 0 (`RS = 0`) and prove runnable peer units 1..3 execute bulk slices without starvation!
     const uint8_t stall_u0[] = {'1', ':', 'H', 'A', 'N', 'G', ',', 'L', ',', 0u};
