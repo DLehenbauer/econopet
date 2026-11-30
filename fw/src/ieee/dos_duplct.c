@@ -127,7 +127,7 @@ void dos_duplicate_work(dos_ctx_t* const ctx) {
     }
 }
 
-/** Advance multi-slice `FORMAT` sector zeroing and metadata phases (`DOS_BULK_FORMAT`). */
+/** Advance multi-slice `FORMAT` sector zeroing (`DOS_BULK_FORMAT`) and run `NEW`/`DUPLCT` tail. */
 void dos_format_work(dos_ctx_t* const ctx) {
     // ROM sources:
     // https://github.com/mist64/cbmsrc/blob/01bd60f162ef92212ef0cb67546ae8f42be34168/DOS_4040/duplct#L122
@@ -136,13 +136,8 @@ void dos_format_work(dos_ctx_t* const ctx) {
     // Models the controller `FORMAT` payload (`4040-formatter` and `8050-8250-formatter`
     // in `drive-emulation-roms.json`) by zeroing every sector across `1..MAXTRK-1`,
     // yielding after one sector write per slice so `ieee_drive_task()` stays responsive,
-    // then entering either `N110` (`NEW`) or `CPYD1` (`DUPLCT`).
+    // then entering either synchronous `N110..N160` (`NEW`) or `CPYD1` (`DUPLCT`).
     dos_unit_t* const unit = ctx->unit;
-    if (unit->bulk.phase >= 2u) {
-        dos_new_metadata_work(ctx);
-        return;
-    }
-
     const bool for_duplicate = unit->bulk.u.format.for_duplicate;
     const uint8_t drv = unit->bulk.u.format.drive & 1u;
     unit->drvnum = drv;
@@ -179,8 +174,8 @@ void dos_format_work(dos_ctx_t* const ctx) {
 
     unit->jobs[0] = DOS_CTL_OK;
     if (!for_duplicate) {
-        unit->bulk.phase = 2u;
-        dos_new_metadata_work(ctx);
+        unit->bulk.kind = DOS_BULK_NONE;
+        dos_new_metadata(ctx);
         return;
     }
 

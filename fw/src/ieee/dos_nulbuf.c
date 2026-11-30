@@ -18,14 +18,13 @@ void dos_nulbuf(dos_ctx_t* const ctx) {
     // https://github.com/mist64/cbmsrc/blob/01bd60f162ef92212ef0cb67546ae8f42be34168/DOS_4040/nulbuf#L15
     // https://github.com/mist64/cbmsrc/blob/01bd60f162ef92212ef0cb67546ae8f42be34168/DOS_8250/nulbuf#L15
     //
-    // `RS == 0` causes `ADDNR` to return `C = 0` indefinitely after byte `2` and yields
-    // stalled cooperatively via `dos_stall` rather than hanging the MCU.
+    // `NULBUF` points `DIRBUF` to active buffer offset `0` (`SET00`), clears payload
+    // bytes `2..255` (`NB10`), and loops `NB20` (`STA NR,X / STA (DIRBUF),Y / JSR ADDNR`).
+    // When `RS == 0`, `NB20` stores the first `ADDNR` offset (`2` when `NR == 0`, else
+    // `NR`) and its `$FF` marker before subsequent `ADDNR` calls return `C = 0` forever.
+    // Yield stalled at that exact post-store state via `dos_stall`.
     dos_unit_t* const unit = ctx->unit;
     const uint8_t lx = unit->lindx;
-    if (unit->rs[lx] == 0u) {
-        dos_stall(ctx);
-    }
-
     dos_set00(unit);
     uint8_t* const page = unit->bufs[unit->dirbuf_buf];
     memset(page + DISKIMAGE_SECTOR_LINK_SIZE, 0, DISKIMAGE_SECTOR_PAYLOAD_SIZE);
@@ -36,6 +35,9 @@ void dos_nulbuf(dos_ctx_t* const ctx) {
     do {
         unit->nr[lx] = a;
         page[a] = 0xffu;
+        if (unit->rs[lx] == 0u) {
+            dos_stall(ctx);
+        }
         a = dos_addnr(unit, &carry, &z_flag);
     } while (!carry);
 

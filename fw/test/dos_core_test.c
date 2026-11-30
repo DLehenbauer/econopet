@@ -517,6 +517,7 @@ START_TEST(commands_slicing_replace_and_policy_contracts) {
     ck_assert(!dos_listen_put(&unit, &bank, '1', true));
     dos_input_dispatch(&unit, &bank, 0u);
 
+    const unsigned int soft_slice_max = DOS_SLICE_SECTORS + 8u;
     unsigned int fmt_slices = 0u;
     while (dos_work_pending(&unit)) {
         before_io = img0.reads + img0.writes + img1.reads + img1.writes;
@@ -528,8 +529,12 @@ START_TEST(commands_slicing_replace_and_policy_contracts) {
         ++fmt_slices;
     }
     ck_assert_uint_gt(fmt_slices, 50u);
-    ck_assert_uint_le(max_io, DOS_SLICE_SECTORS);
+    ck_assert_uint_le(max_io, soft_slice_max);
     ck_assert_uint_eq(img1.writes, 0u);
+    drain_status(&unit, status);
+    ck_assert_str_eq(status, _i == 0 ? "00, OK,00,00\r" : "00, OK,00,00,0\r");
+    // Short `NEW` without `,ID` runs bounded `N110..N160` metadata initialization synchronously (`0` pending slices).
+    ck_assert_uint_eq(run_dos_cmd(&unit, &bank, &img0, &img1, 0x6fu, "N0:PRIMARY", NULL, NULL), 0u);
     drain_status(&unit, status);
     ck_assert_str_eq(status, _i == 0 ? "00, OK,00,00\r" : "00, OK,00,00,0\r");
     (void)run_dos_cmd(&unit, &bank, &img0, &img1, 0x6fu, "I1", NULL, NULL);
@@ -539,7 +544,6 @@ START_TEST(commands_slicing_replace_and_policy_contracts) {
     // Write a 20-sector file `0:BIG` (`> DOS_SLICE_SECTORS`), append to it (slicing `APPEND`), copy it (slicing
     // `COPY`), and validate/scratch across outer-loop yields.
     const unsigned int big_sectors = 20u;
-    const unsigned int soft_slice_max = DOS_SLICE_SECTORS + 8u;
     (void)run_dos_cmd(&unit, &bank, &img0, &img1, 0xf2u, "0:BIG,S,W", NULL, NULL);
     dos_input_address(&unit, &bank, unit.model, 0x62u, true);
     for (unsigned int i = 0u; i < big_sectors * 254u; ++i) {

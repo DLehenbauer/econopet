@@ -795,8 +795,8 @@ void dos_numfre(dos_ctx_t* ctx);
 /** Execute `N` (`NEW`) command (`NEW`). */
 void dos_new(dos_ctx_t* ctx);
 
-/** Advance bounded `NEW` metadata phases (`<= DOS_SLICE_SECTORS` I/Os per slice, `new:N110..N160`). */
-void dos_new_metadata_work(dos_ctx_t* const ctx);
+/** Execute `NEW` BAM and directory initialization synchronously (`new:N110..N160`). */
+void dos_new_metadata(dos_ctx_t* const ctx);
 
 /* --- dos_newss.c --- */
 

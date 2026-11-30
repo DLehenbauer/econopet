@@ -43,11 +43,7 @@ void dos_new(dos_ctx_t* const ctx) {
             dos_hed2ts(unit);
             dos_cmder2(ctx, DOS_ERR_CBMVER);
         }
-        unit->bulk.kind = DOS_BULK_FORMAT;
-        unit->bulk.phase = 2u;
-        unit->bulk.u.format.drive = drv;
-        unit->bulk.u.format.for_duplicate = false;
-        dos_new_metadata_work(ctx);
+        dos_new_metadata(ctx);
         return;
     }
 
@@ -60,8 +56,8 @@ void dos_new(dos_ctx_t* const ctx) {
     dos_start_format(ctx, false);
 }
 
-/** Advance bounded `NEW` metadata phases (`<= DOS_SLICE_SECTORS` I/Os per slice, `new:N110..N160`). */
-void dos_new_metadata_work(dos_ctx_t* const ctx) {
+/** Execute `NEW` BAM and directory initialization synchronously (`new:N110..N160`). */
+void dos_new_metadata(dos_ctx_t* const ctx) {
     // ROM sources:
     // https://github.com/mist64/cbmsrc/blob/01bd60f162ef92212ef0cb67546ae8f42be34168/DOS_4040/new#L38
     // https://github.com/mist64/cbmsrc/blob/01bd60f162ef92212ef0cb67546ae8f42be34168/DOS_8250/new#L40
@@ -71,14 +67,9 @@ void dos_new_metadata_work(dos_ctx_t* const ctx) {
     // writes `NEWMAP`, `(39, 1)` (`0, $FF`), and `(39, 0)` (`38/0` link + `TRNHDR`), then
     // walks `(39, 0) -> BAM -> (39, 1)` via `OPNIRD` (`N150`) marking all BAM/directory sectors used.
     dos_unit_t* const unit = ctx->unit;
-    const uint8_t drv = unit->bulk.u.format.drive & 1u;
-    unit->drvnum = drv;
+    const uint8_t drv = unit->drvnum & 1u;
 
     if (unit->model == DOS_MODEL_4040) {
-        if (ctx->sector_io_count > DOS_SLICE_SECTORS - 2u) {
-            return;
-        }
-        unit->bulk.kind = DOS_BULK_NONE;
         dos_setbmp(unit);
         dos_clrbam(unit);
         unit->jobnum = (uint8_t)(DOS_BAM0_BUF + drv);
@@ -99,40 +90,29 @@ void dos_new_metadata_work(dos_ctx_t* const ctx) {
         return;
     }
 
-    // DOS 2.7 `N110..N160`: write empty BAM and directory sectors (`phase == 2`, `<= 6` writes),
-    // then mark `(39, 0) -> BAM -> (39, 1)` used, flush, and reload via `NF05` (`phase == 3`, `<= 11` I/Os).
-    if (unit->bulk.phase == 2u) {
-        if (ctx->sector_io_count + 6u > DOS_SLICE_SECTORS) {
-            return;
-        }
-        dos_newmap(ctx);
-        dos_setbmp(unit);
-        dos_setbj(unit);
-        dos_clrbam(unit);
-        unit->track = unit->dirtrk;
-        unit->sector = 1u;
-        unit->bufs[unit->bmpnt_buf][1] = 0xffu;
-        (void)dos_drtwrt(ctx);
+    // DOS 2.7 `N110..N160`: write empty BAM and directory sectors, then mark `(39, 0) -> BAM -> (39, 1)` used.
+    dos_newmap(ctx);
+    dos_setbmp(unit);
+    dos_setbj(unit);
+    dos_clrbam(unit);
+    unit->track = unit->dirtrk;
+    unit->sector = 1u;
+    unit->bufs[unit->bmpnt_buf][1] = 0xffu;
+    (void)dos_drtwrt(ctx);
 
-        trnhdr(unit);
-        --unit->sector;
-        dos_seth(unit, unit->jobnum);
-        unit->track = 0u;
-        unit->r0 = 0u;
-        uint8_t* const hdr_page = unit->bufs[unit->bmpnt_buf];
-        hdr_page[0] = unit->bamtrk[0];
-        hdr_page[1] = unit->bamsec[0];
-        hdr_page[2] = unit->vernum;
-        hdr_page[3] = 0u;
-        hdr_page[5] = 0u;
-        (void)dos_dowrit(ctx);
-        unit->bulk.phase = 3u;
-    }
+    trnhdr(unit);
+    --unit->sector;
+    dos_seth(unit, unit->jobnum);
+    unit->track = 0u;
+    unit->r0 = 0u;
+    uint8_t* const hdr_page = unit->bufs[unit->bmpnt_buf];
+    hdr_page[0] = unit->bamtrk[0];
+    hdr_page[1] = unit->bamsec[0];
+    hdr_page[2] = unit->vernum;
+    hdr_page[3] = 0u;
+    hdr_page[5] = 0u;
+    (void)dos_dowrit(ctx);
 
-    if (ctx->sector_io_count != 0u && ctx->sector_io_count + 11u > DOS_SLICE_SECTORS) {
-        return;
-    }
-    unit->bulk.kind = DOS_BULK_NONE;
     unit->track = unit->dirtrk;
     unit->sector = 0u;
     dos_setbmp(unit);

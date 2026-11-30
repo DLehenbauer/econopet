@@ -627,11 +627,18 @@ START_TEST(test_rel_side_and_8250_super_side_growth_and_finalize) {
     dos_unit_t unit;
     dos_reset(&unit, models[format]);
 
-    // `RS = 0` creation stalls in `NULBUF` (`dos_stalled == true`, `dos_work_pending == false`) and recovers on
-    // `dos_reset`.
-    (void)open_rel(&unit, &bank, 2u, 0u, "ZERO", 0);
+    // `RS = 0` creation stalls in `NULBUF` (`dos_stalled == true`, `dos_work_pending == false`) after clearing
+    // payload bytes `2..255`, storing `$FF` at byte `2`, and latching `NR = 2`, then recovers on `dos_reset`.
+    const uint8_t zero_ch = open_rel(&unit, &bank, 2u, 0u, "ZERO", 0);
+    ck_assert_uint_ne(zero_ch, DOS_UNUSED);
     ck_assert(!dos_work_pending(&unit));
     ck_assert(dos_stalled(&unit));
+    const uint8_t zero_act = unit.buf0[zero_ch] & 0x0fu;
+    ck_assert_uint_eq(unit.nr[zero_ch], DISKIMAGE_SECTOR_LINK_SIZE);
+    ck_assert_uint_eq(unit.bufs[zero_act][DISKIMAGE_SECTOR_LINK_SIZE], 0xffu);
+    for (unsigned int off = DISKIMAGE_SECTOR_LINK_SIZE + 1u; off < DISKIMAGE_SECTOR_SIZE; ++off) {
+        ck_assert_uint_eq(unit.bufs[zero_act][off], 0u);
+    }
     dos_reset(&unit, models[format]);
     ck_assert(!dos_stalled(&unit));
 

@@ -124,33 +124,41 @@ START_TEST(nulbuf_differential) {
     dos_init(&unit, oracle.model, 0u);
 
     for (unsigned int iteration = 0; iteration < iterations; ++iteration) {
-        const uint8_t size = 1 + random_next() % UINT8_MAX;
-        const uint8_t next = random_next();
+        const uint8_t size = iteration < 4u ? 0u : (uint8_t)(1u + random_next() % UINT8_MAX);
+        const uint8_t next = iteration < 3u ? (uint8_t)iteration : (uint8_t)random_next();
         for (unsigned int byte = 0; byte < DISKIMAGE_SECTOR_SIZE; ++byte) {
             const uint8_t val = random_next();
             unit.bufs[0][byte] = val;
             rom_oracle_write(&oracle, 0x1100 + byte, val);
         }
 
+        unit.stalled = false;
         unit.lindx = 0u;
         unit.buf0[0] = 0u;
         unit.buf1[0] = 0x81u;
         unit.rs[0] = size;
         unit.nr[0] = next;
         dos_ctx_t ctx = {.unit = &unit, .trap_armed = true};
-        ck_assert_int_eq(setjmp(ctx.cmderr_env), 0);
-        dos_nulbuf(&ctx);
+        const int trapped = setjmp(ctx.cmderr_env);
+        if (trapped == 0) {
+            dos_nulbuf(&ctx);
+        }
+        ck_assert_int_eq(unit.stalled, size == 0u);
 
         rom_oracle_write(&oracle, lindx, 0);
         rom_oracle_write(&oracle, buf0, 0);
         rom_oracle_write(&oracle, buf1, 0x81);
         rom_oracle_write(&oracle, rs, size);
         rom_oracle_write(&oracle, nr, next);
-        ck_assert_int_eq(rom_oracle_call_addr(&oracle, nulbuf), ROM_ORACLE_RETURNED);
+        const rom_oracle_result_t ores = rom_oracle_call_addr(&oracle, nulbuf);
+        ck_assert_int_eq(ores, size == 0u ? ROM_ORACLE_BUDGET_EXHAUSTED : ROM_ORACLE_RETURNED);
         ck_assert_msg(unit.nr[0] == rom_oracle_read(&oracle, nr) &&
                           memcmp(unit.bufs[0], &oracle.sram[0][256], DISKIMAGE_SECTOR_SIZE) == 0,
                       "NULBUF model=%d seed=0x%016" PRIx64 " iteration=%u size=%u NR=%u", _i, seed, iteration, size,
                       next);
+        if (size == 0u) {
+            ck_assert_int_eq(rom_oracle_boot(&oracle), ROM_ORACLE_IDLE);
+        }
     }
 }
 END_TEST
