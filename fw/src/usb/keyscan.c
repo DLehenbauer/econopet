@@ -77,10 +77,10 @@ bool is_key_down(const uint8_t matrix[ECONOPET_KBD_COL_COUNT], key_event_t event
     return (matrix[col] & mask) == 0;
 }
 
-int keyscan_is_shifted(const uint8_t matrix[ECONOPET_KBD_COL_COUNT]) {
-    const bool business = system_state.pet_keyboard_model == pet_keyboard_model_business;
-    return is_key_down(matrix, business ? PET_KEY_LSHIFT_B : PET_KEY_LSHIFT_N)
-        || is_key_down(matrix, business ? PET_KEY_RSHIFT_B : PET_KEY_RSHIFT_N);
+/** Recognize either layout's Shift positions for menu navigation only. */
+static bool menu_is_shifted(const uint8_t matrix[ECONOPET_KBD_COL_COUNT]) {
+    return is_key_down(matrix, PET_KEY_LSHIFT_N) || is_key_down(matrix, PET_KEY_RSHIFT_N)
+        || is_key_down(matrix, PET_KEY_LSHIFT_B) || is_key_down(matrix, PET_KEY_RSHIFT_B);
 }
 
 tui_action_t keyscan_navigation(const uint8_t matrix[ECONOPET_KBD_COL_COUNT]) {
@@ -142,13 +142,10 @@ tui_action_t keyscan_navigation(const uint8_t matrix[ECONOPET_KBD_COL_COUNT]) {
             return tui_action_none;
         }
 
-        // Decode only the configured layout, not unrelated keys at the other layout's positions.
-        const size_t keys_per_model = count_of(pet_keys) / 2;
-        const size_t first = system_state.pet_keyboard_model == pet_keyboard_model_business
-            ? keys_per_model : 0;
-        for (size_t i = first; i < first + keys_per_model; i++) {
+        // Accept both layouts even when an alternate position is another key.
+        for (size_t i = 0; i < count_of(pet_keys); i++) {
             if (event == pet_keys[i]) {
-                return keyscan_is_shifted(matrix) ? navigation_shifted[i] : navigation_unshifted[i];
+                return menu_is_shifted(matrix) ? navigation_shifted[i] : navigation_unshifted[i];
             }
         }
     }

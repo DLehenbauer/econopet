@@ -635,12 +635,13 @@ START_TEST(test_terminal_menu_aliases) {
 }
 END_TEST
 
-// Ordinary keys at the other PET layout's navigation positions are not menu commands.
-START_TEST(test_physical_layout_isolation) {
+// The menu routes navigation from the other PET layout even when the configured model differs.
+START_TEST(test_physical_layout_alias) {
     system_state.pet_keyboard_model = _i == 0 ? pet_keyboard_model_graphics : pet_keyboard_model_business;
-    const key_event_t foreign = _i == 0 ? PET_KEY_DOWN_B : PET_KEY_DOWN_N;
-    pet_key_matrix[PET_KEY_COL(foreign)] &= ~(1u << PET_KEY_ROW(foreign));
+    const key_event_t alternate = _i == 0 ? PET_KEY_DOWN_B : PET_KEY_DOWN_N;
+    pet_key_matrix[PET_KEY_COL(alternate)] &= ~(1u << PET_KEY_ROW(alternate));
     keyscan_sample();
+    ck_assert_int_eq(input_routing_navigation(), tui_action_down);
     ck_assert_int_eq(input_routing_navigation(), tui_action_none);
 }
 END_TEST
@@ -1814,7 +1815,7 @@ Suite* keyboard_suite(void) {
     tcase_add_test(core, test_runtime_injection_capacity);
     tcase_add_test(core, test_disconnect_preserves_terminal_key);
     tcase_add_test(core, test_terminal_menu_aliases);
-    tcase_add_loop_test(core, test_physical_layout_isolation, 0, 2);
+    tcase_add_loop_test(core, test_physical_layout_alias, 0, 2);
     suite_add_tcase(suite, core);
     TCase* const resets = tcase_create("reset");
     tcase_add_checked_fixture(resets, setup, teardown);
