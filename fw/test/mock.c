@@ -75,17 +75,16 @@ static void (*cpu_state_observer)(cpu_state_t);
 static cpu_state_t mock_cpu_state;
 static cpu_type_t selected_cpu;
 static uint8_t audio_control = ECONOPET_REG_AUDIO_ENABLE_MASK;
-static uint8_t video_control, via_orb, via_ddrb, via_pcr, via_ifr;
+static uint8_t video_control, via_orb, via_ddrb, via_pcr;
 static uint8_t pia_control[4], pia_ddr[4], pia_output[4];
 static bool pia_irq1[4];
+static bool pia_c2_strobed_low[4];
 static bool ieee_loopback_enabled;
 static bool prev_phys_atn = true;
 static bool prev_phys_srq = true;
 static uint16_t bus_stuck_low_mask, bus_stuck_high_mask, bus_bridge_a_mask, bus_bridge_b_mask;
 static bool isolation_leak_writes;
 static uint8_t isolation_leak_read_mask;
-static bool pia1_ca1_trap_enabled;
-static bool via_cb1_trap_enabled;
 static bool drop_mcu_via_ddrb_restore;
 static bool cpu_forwarding_io_write;
 static unsigned via_cass2_motor_energized_count;
@@ -689,11 +688,11 @@ void set_cpu(cpu_state_t state) {
         if (ieee_loopback_enabled) {
             via_orb = 0;
             via_ddrb = 0;
-            via_ifr = 0;
             memset(pia_control, 0, sizeof(pia_control));
             memset(pia_ddr, 0, sizeof(pia_ddr));
             memset(pia_output, 0, sizeof(pia_output));
             memset(pia_irq1, 0, sizeof(pia_irq1));
+            memset(pia_c2_strobed_low, 0, sizeof(pia_c2_strobed_low));
             prev_phys_atn = true;
             prev_phys_srq = true;
         }
@@ -724,14 +723,20 @@ void set_cpu_type_machine(cpu_type_t cpu, bool superpet_io) {
     selected_cpu = (cpu_type_t)((uint8_t)cpu | (superpet_io ? ECONOPET_CPU_SEL_SUPERPET_IO_MASK : 0));
 }
 
+/** Return whether a PIA port's C2 pin is currently driven low (manual low or un-restored Read-A/Write-B strobe). */
+static bool pia_c2_is_low(const unsigned port) {
+    const uint8_t mode = pia_control[port] & 0x38u;
+    return mode == 0x30u || ((pia_control[port] & 0x30u) == 0x20u && pia_c2_strobed_low[port]);
+}
+
 /** Compute physical PCB IEEE-488 connector nets and latch PIA2 CA1/CB1 edges when loopback is active. */
 static uint16_t compute_physical_ieee_nets(void) {
     uint16_t nets = (uint16_t)(pia_output[3] | (uint8_t)~pia_ddr[3]);
     if (((via_orb | (uint8_t)~via_ddrb) & ECONOPET_VIA_PORTB_ATN_OUT_MASK) != 0u) nets |= MOCK_IEEE_NET_ATN;
-    if ((pia_control[3] & 0x38u) != 0x30u) nets |= MOCK_IEEE_NET_DAV;
+    if (!pia_c2_is_low(3u)) nets |= MOCK_IEEE_NET_DAV;
     if (((via_orb | (uint8_t)~via_ddrb) & ECONOPET_VIA_PORTB_NRFD_OUT_MASK) != 0u) nets |= MOCK_IEEE_NET_NRFD;
-    if ((pia_control[2] & 0x38u) != 0x30u) nets |= MOCK_IEEE_NET_NDAC;
-    if ((pia_control[0] & 0x38u) != 0x30u) nets |= MOCK_IEEE_NET_EOI;
+    if (!pia_c2_is_low(2u)) nets |= MOCK_IEEE_NET_NDAC;
+    if (!pia_c2_is_low(0u)) nets |= MOCK_IEEE_NET_EOI;
     nets |= MOCK_IEEE_NET_SRQ;
 
     // Apply injected open-collector shorts before hard stuck-high/stuck-low clamps.
@@ -748,6 +753,7 @@ static uint16_t compute_physical_ieee_nets(void) {
         const bool pos_mode = (pia_control[2] & 0x02u) != 0u;
         if (atn == pos_mode || (pia2_ca1_both_edges && pos_mode)) {
             pia_irq1[2] = true;
+            if ((pia_control[2] & 0x38u) == 0x20u) pia_c2_strobed_low[2] = false;
         }
         prev_phys_atn = atn;
     }
@@ -755,6 +761,7 @@ static uint16_t compute_physical_ieee_nets(void) {
     if (srq != prev_phys_srq) {
         if (srq == ((pia_control[3] & 0x02u) != 0u)) {
             pia_irq1[3] = true;
+            if ((pia_control[3] & 0x38u) == 0x20u) pia_c2_strobed_low[3] = false;
         }
         prev_phys_srq = srq;
     }
@@ -769,10 +776,6 @@ uint8_t pet_io_read(const uint16_t address) {
     }
     const uint16_t nets = ieee_loopback_enabled ? compute_physical_ieee_nets() : 0xffffu;
     if (address == 0xe840) {
-        if (ieee_loopback_enabled) {
-            // W65C22 Table 2-11: reading ORB ($E840) clears CB1 (IFR[4]) and non-independent CB2 (IFR[3]).
-            via_ifr &= (uint8_t)~0x18u;
-        }
         uint8_t ext_pb = 0xffu;
         if (ieee_loopback_enabled) {
             if ((nets & MOCK_IEEE_NET_DAV) == 0u) ext_pb &= (uint8_t)~ECONOPET_VIA_PORTB_DAV_IN_MASK;
@@ -786,9 +789,6 @@ uint8_t pet_io_read(const uint16_t address) {
     }
     if (address == 0xe84c) {
         return via_pcr;
-    }
-    if (address == 0xe84d) {
-        return via_ifr & 0x7fu;
     }
     const bool is_pia1 = address >= 0xe810 && address <= 0xe813;
     const bool is_pia2 = address >= 0xe820 && address <= 0xe823;
@@ -808,6 +808,10 @@ uint8_t pet_io_read(const uint16_t address) {
     if (ieee_loopback_enabled) {
         if (port == 0 && (nets & MOCK_IEEE_NET_EOI) == 0u) input &= (uint8_t)~0x40u;
         if (port == 2 || port == 3) input = (uint8_t)(nets & MOCK_IEEE_NET_DIO_MASK);
+        // W65C21N Read-A Handshake ($24): reading ORA strobes CA2 low after sampling input pins.
+        if ((port == 0 || port == 2) && (pia_control[port] & 0x38u) == 0x20u) {
+            pia_c2_strobed_low[port] = true;
+        }
     }
     const uint8_t value = (input & ~pia_ddr[port]) | (pia_output[port] & pia_ddr[port]);
     return port == 0 ? value & (uint8_t)~pia1_stuck_low : value;
@@ -822,10 +826,6 @@ void pet_io_write(const uint16_t address, const uint8_t data) {
     }
     if (address == 0xe840) {
         via_orb = data;
-        if (ieee_loopback_enabled) {
-            // W65C22 Table 2-11: writing ORB ($E840) also clears CB1 (IFR[4]) and non-independent CB2 (IFR[3]).
-            via_ifr &= (uint8_t)~0x18u;
-        }
         if ((via_ddrb & 0x10u) != 0u && (via_orb & 0x10u) == 0u) {
             ++via_cass2_motor_energized_count;
         }
@@ -847,13 +847,6 @@ void pet_io_write(const uint16_t address, const uint8_t data) {
     if (address == 0xe84c) {
         via_pcr = data;
         text_mode_lower = (data & 0x0e) == 0x0e;
-        if (via_cb1_trap_enabled && (data & 0x10u) == 0u) {
-            via_ifr |= 0x10u;
-        }
-        return;
-    }
-    if (address == 0xe84d) {
-        via_ifr &= (uint8_t)~(data & 0x7fu);
         return;
     }
     const bool is_pia1 = address >= 0xe810 && address <= 0xe813;
@@ -862,13 +855,14 @@ void pet_io_write(const uint16_t address, const uint8_t data) {
     const unsigned port = (is_pia1 ? (address - 0xe810) : (address - 0xe820 + 4)) / 2;
     if (address & 1) {
         pia_control[port] = data & 0x3f;
-        if (port == 0 && pia1_ca1_trap_enabled && (data & 0x04u) != 0u) {
-            pia_irq1[0] = true;
-        }
+        pia_c2_strobed_low[port] = false;
     } else if (pia_control[port] & 4) {
         pia_output[port] = data;
         if (port == 0 && (data & 0x0f) < ECONOPET_KBD_COL_COUNT)
             pia1_rows |= (uint16_t)(1u << (data & 0x0f));
+        if (ieee_loopback_enabled && (port == 1 || port == 3) && (pia_control[port] & 0x38u) == 0x20u) {
+            pia_c2_strobed_low[port] = true;
+        }
     } else {
         pia_ddr[port] = data;
     }
@@ -1102,12 +1096,23 @@ uint8_t mock_cpu_io_read(const uint16_t address) {
             (isolation_leak_read_mask & MOCK_IEEE_READ_LEAK_PIA1) != 0u && address >= 0xe810u && address <= 0xe813u;
         const bool leak_pia2 =
             (isolation_leak_read_mask & MOCK_IEEE_READ_LEAK_PIA2) != 0u && address >= 0xe820u && address <= 0xe823u;
-        const bool leak_via = (isolation_leak_read_mask & MOCK_IEEE_READ_LEAK_VIA) != 0u && address == 0xe840u;
-        if (leak_pia1 || leak_pia2 || leak_via) {
+        const bool leak_via =
+            (isolation_leak_read_mask & MOCK_IEEE_READ_LEAK_VIA) != 0u && (address == 0xe840u || address == 0xe842u);
+        if (leak_pia1 || leak_pia2) {
+            // Simulate a leaked external PIA1/PIA2 read chip-select (clearing IRQA1 / strobing CA2)
+            // even when the FPGA still drives virtual data onto the CPU bus.
             const cpu_state_t saved = mock_cpu_state;
             mock_cpu_state &= (cpu_state_t)~CPU_READY;
             (void)pet_io_read(address);
             mock_cpu_state = saved;
+        }
+        if (leak_via) {
+            // In ieee.sv, cpu_data_oe for VIA is gated by claim_via_o, so an unclaimed VIA read returns physical I/O.
+            const cpu_state_t saved = mock_cpu_state;
+            mock_cpu_state &= (cpu_state_t)~CPU_READY;
+            const uint8_t phys = pet_io_read(address);
+            mock_cpu_state = saved;
+            return phys;
         }
 
         const uint8_t cpu_dio = (uint8_t)(mock_ieee.pia2_orb | (uint8_t)~mock_ieee.pia2_ddrb);
@@ -1174,14 +1179,12 @@ void mock_ieee_loopback_enable(const bool enabled) {
     prev_phys_atn = true;
     prev_phys_srq = true;
     memset(pia_irq1, 0, sizeof(pia_irq1));
+    memset(pia_c2_strobed_low, 0, sizeof(pia_c2_strobed_low));
     bus_stuck_low_mask = bus_stuck_high_mask = bus_bridge_a_mask = bus_bridge_b_mask = 0u;
     isolation_leak_writes = false;
     isolation_leak_read_mask = 0u;
-    pia1_ca1_trap_enabled = false;
-    via_cb1_trap_enabled = false;
     drop_mcu_via_ddrb_restore = false;
     via_cass2_motor_energized_count = 0u;
-    via_ifr = 0u;
     pia2_ca1_both_edges = false;
     rx_payload_count = 0u;
 }
@@ -1201,14 +1204,6 @@ void mock_ieee_set_isolation_faults(const bool leak_writes, const bool leak_read
 
 void mock_ieee_set_read_leak_mask(const uint8_t chip_mask) {
     isolation_leak_read_mask = chip_mask;
-}
-
-void mock_ieee_set_pia1_ca1_trap(const bool enabled) {
-    pia1_ca1_trap_enabled = enabled;
-}
-
-void mock_ieee_set_via_cb1_trap(const bool enabled) {
-    via_cb1_trap_enabled = enabled;
 }
 
 void mock_ieee_set_drop_unmounted_via_ddrb_writes(const bool drop) {

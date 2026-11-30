@@ -211,10 +211,13 @@ static void retire_physical_ieee_bus(const uint8_t parked_ddrb) {
  * guest writes VIA DDRB.
  */
 void system_park_ieee_io(void) {
-    // Clear VIA DDRB to 0x00 before pre-charging PB2:1 so a caller entering with
-    // PB4 enabled never asserts active-low ~CASS2_MOTOR while updating ORB.
+    // Preserve snooped non-IEEE VIA ORB bits (such as PB4 ~CASS2_MOTOR) and clear
+    // DDRB to 0x00 first so PB2:1 pre-charge never arms or asserts ~CASS2_MOTOR.
+    vet(!(get_cpu() & CPU_READY), "parking IEEE I/O while CPU is ready");
+    const uint8_t preserved_orb =
+        (uint8_t)(spi_read_at(ECONOPET_WB_IEEE_VIA_ORB_ADDR) & ~ECONOPET_VIA_PORTB_IEEE_OUT_MASK);
     pet_io_write(ECONOPET_VIA_DDRB_ADDR, 0x00u);
-    pet_io_write(ECONOPET_VIA_PORTB_ADDR, ECONOPET_VIA_PORTB_IEEE_OUT_MASK);
+    pet_io_write(ECONOPET_VIA_PORTB_ADDR, (uint8_t)(preserved_orb | ECONOPET_VIA_PORTB_IEEE_OUT_MASK));
     pet_io_write(ECONOPET_VIA_DDRB_ADDR, ECONOPET_VIA_PORTB_IEEE_OUT_MASK);
     pet_io_write(ECONOPET_VIA_DDRB_ADDR, 0x00u);
     parked_via_ddrb = 0x00u;

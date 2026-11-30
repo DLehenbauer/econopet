@@ -73,10 +73,6 @@ enum {
 void mock_ieee_set_isolation_faults(bool leak_writes, bool leak_reads);
 /** Inject selective per-chip read chip-select leakage while virtual IEEE isolation is active. */
 void mock_ieee_set_read_leak_mask(uint8_t chip_mask);
-/** Auto-arm physical PIA1 IRQA1 (CRA[7]=1) when PIA1 CRA enables port access so claimed $E810 reads can be trapped. */
-void mock_ieee_set_pia1_ca1_trap(bool enabled);
-/** Auto-arm physical VIA CB1 (IFR[4]=1) when VIA PCR configures negative-edge CB1 so claimed $E840 reads can be trapped. */
-void mock_ieee_set_via_cb1_trap(bool enabled);
 /** Drop physical VIA DDRB writes while virtual drives are unmounted to simulate broken VIA DDRB shadow restoration. */
 void mock_ieee_set_drop_unmounted_via_ddrb_writes(bool drop);
 /** Return how many physical VIA register transitions energized active-low ~CASS2_MOTOR (DDRB[4]=1 and ORB[4]=0). */

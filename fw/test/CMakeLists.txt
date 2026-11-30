@@ -185,7 +185,8 @@ add_rom_header(${PROJECT_NAME}
     ${CMAKE_CURRENT_BINARY_DIR}/usb/us_keymap.h
 )
 add_6502_blob_header(${PROJECT_NAME}
-    ${SRC_DIR}/diag/ieee_worker.s
+    ${SRC_DIR}/diag/ieee_worker.c
+    ${SRC_DIR}/diag/ieee_worker_entry.s
     ${SRC_DIR}/diag/ieee_worker.cfg
     ${CMAKE_CURRENT_BINARY_DIR}/diag/ieee_worker_blob.h
 )
@@ -375,7 +376,8 @@ add_executable(diag-ieee-fs-test
     "${FATFS_DIR}/ffsystem.c"
     "${FATFS_DIR}/ffunicode.c")
 add_6502_blob_header(diag-ieee-fs-test
-    "${SRC_DIR}/diag/ieee_worker.s"
+    "${SRC_DIR}/diag/ieee_worker.c"
+    "${SRC_DIR}/diag/ieee_worker_entry.s"
     "${SRC_DIR}/diag/ieee_worker.cfg"
     "${CMAKE_CURRENT_BINARY_DIR}/diag/ieee_worker_blob.h")
 target_include_directories(diag-ieee-fs-test PRIVATE

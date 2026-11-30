@@ -188,8 +188,6 @@ static void expect_case_failure(const size_t suite_index, const size_t case_inde
 
 START_TEST(test_ieee_plan_registered_and_passes_multiple_cycles_soft_and_phys) {
     init_ieee_diag_fixture(_i != 0);
-    mock_ieee_set_pia1_ca1_trap(true);
-    mock_ieee_set_via_cb1_trap(true);
     ck_assert_ptr_eq(diag_find_plan("ieee"), &diag_plan_ieee);
     ck_assert_uint_eq(diag_plan_ieee.suite_count, 2u);
 
@@ -314,8 +312,15 @@ START_TEST(test_ieee_worker_asserts_eoi_only_on_final_command_byte) {
     ck_assert_int_eq(bp_run_to(IEEE_WORKER_PAD0_ADDR, 100000u).status, bp_run_reached);
     ck_assert_uint_eq(spi_read_at(IEEE_WORKER_CMD_ADDR + IEEE_WORKER_CMD_FLAGS_OFFSET), IEEE_WORKER_FLAG_NOT_PRESENT);
 
+    // Reading status with no mounted units must abort TALK/TKSA immediately with FLAG_NOT_PRESENT ($80), not hang.
     ieee_drive_reset();
     ck_assert(ieee_drive_unmount_all());
+    const uint8_t read_absent[IEEE_WORKER_CMD_HEADER_BYTES] = {IEEE_WORKER_OP_READ_STATUS, 8u, 0u, 1u, 0u};
+    spi_write(IEEE_WORKER_CMD_ADDR, read_absent, sizeof(read_absent));
+    ck_assert_int_eq(bp_run_to(IEEE_WORKER_PAD1_ADDR, 100000u).status, bp_run_reached);
+    ck_assert_uint_eq(spi_read_at(IEEE_WORKER_CMD_ADDR + IEEE_WORKER_CMD_FLAGS_OFFSET), IEEE_WORKER_FLAG_NOT_PRESENT);
+    ck_assert_uint_eq(spi_read_at(IEEE_WORKER_CMD_ADDR + IEEE_WORKER_CMD_LEN_OFFSET), 0u);
+
     cleanup_ieee_diag_fixture();
 }
 END_TEST
@@ -348,20 +353,18 @@ START_TEST(test_ieee_isolation_detects_write_and_read_cs_leaks_per_case) {
     expect_case_failure(1u, 8u, "physical ATN glitched");
 
     mock_ieee_loopback_enable(true);
-    mock_ieee_set_isolation_faults(false, true);
+    mock_ieee_set_read_leak_mask(MOCK_IEEE_READ_LEAK_PIA2);
     expect_case_failure(1u, 9u, "leaked physical PIA2 $E820 read chip-select cleared pre-armed IRQA1");
 
-    // Selective PIA1-only read leakage (with PIA2 and VIA still suppressed) must also fail Case (1, 9).
+    // Selective PIA1-only read leakage triggers the on-board PIA1 CA2 Read-A strobe ($24) onto EOI_OUT -> PA6.
     mock_ieee_loopback_enable(true);
-    mock_ieee_set_pia1_ca1_trap(true);
     mock_ieee_set_read_leak_mask(MOCK_IEEE_READ_LEAK_PIA1);
-    expect_case_failure(1u, 9u, "leaked physical PIA1 $E810 read chip-select cleared pre-armed IRQA1");
+    expect_case_failure(1u, 9u, "leaked physical PIA1 $E810 read chip-select strobed CA2 (EOI_OUT) low");
 
-    // Selective VIA-only read leakage (with PIA1 and PIA2 still suppressed) must also fail Case (1, 9).
+    // Selective VIA-only read leakage causes OP_START_TALK's $E840 NRFD/NDAC check to read physical $FF.
     mock_ieee_loopback_enable(true);
-    mock_ieee_set_via_cb1_trap(true);
     mock_ieee_set_read_leak_mask(MOCK_IEEE_READ_LEAK_VIA);
-    expect_case_failure(1u, 9u, "leaked physical VIA $E840 read chip-select cleared pre-armed CB1");
+    expect_case_failure(1u, 9u, "virtual unit 8 failed OP_START_TALK handshake");
     cleanup_ieee_diag_fixture();
 }
 END_TEST
@@ -380,6 +383,26 @@ START_TEST(test_ieee_isolation_detects_missing_via_ddrb_restoration_on_unmount) 
 }
 END_TEST
 
+START_TEST(test_system_park_ieee_io_preserves_snooped_via_orb_cassette_bits) {
+    init_ieee_diag_fixture(false);
+    set_cpu(CPU_HALT);
+    // Simulate a guest leaving VIA ORB=$1E (PB4 ~CASS2_MOTOR high = off) and VIA DDRB=$1E before parking without reset.
+    mock_cpu_io_write(ECONOPET_VIA_PORTB_ADDR, 0x1eu);
+    mock_cpu_io_write(ECONOPET_VIA_DDRB_ADDR, 0x1eu);
+    ck_assert_int_eq(ieee_drive_mount_scratch(0u, SCRATCH_D64_PATH), DOS_MEDIA_OK);
+
+    system_park_ieee_io();
+    system_sync_parked_via_ddrb();
+    ck_assert_uint_eq(mock_via_cass2_motor_energized_count(), 0u);
+    ck_assert_uint_eq(pet_io_read(ECONOPET_VIA_DDRB_ADDR), 0x18u);
+    ck_assert_uint_eq(pet_io_read(ECONOPET_VIA_PORTB_ADDR) & 0x18u, 0x18u);
+
+    ieee_drive_reset();
+    ck_assert(ieee_drive_unmount_all());
+    cleanup_ieee_diag_fixture();
+}
+END_TEST
+
 Suite* diag_ieee_suite(void) {
     Suite* const suite = suite_create("diag_ieee");
     TCase* const tc = tcase_create("ieee");
@@ -391,6 +414,7 @@ Suite* diag_ieee_suite(void) {
     tcase_add_test(tc, test_ieee_port_short_matrix_detects_self_and_cross_signal_faults);
     tcase_add_test(tc, test_ieee_isolation_detects_write_and_read_cs_leaks_per_case);
     tcase_add_test(tc, test_ieee_isolation_detects_missing_via_ddrb_restoration_on_unmount);
+    tcase_add_test(tc, test_system_park_ieee_io_preserves_snooped_via_orb_cassette_bits);
     suite_add_tcase(suite, tc);
     return suite;
 }

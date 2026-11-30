@@ -267,9 +267,10 @@ add_rom_header(${FW_EXECUTABLE_NAME}
     ${CMAKE_CURRENT_BINARY_DIR}/usb/us_keymap.h
 )
 
-# Assemble and embed the 6502 SRAM helper for 'test ieee'.
+# Compile and embed the CC65 C 6502 SRAM helper for 'test ieee'.
 add_6502_blob_header(${FW_EXECUTABLE_NAME}
-    ${FW_SRC_DIR}/diag/ieee_worker.s
+    ${FW_SRC_DIR}/diag/ieee_worker.c
+    ${FW_SRC_DIR}/diag/ieee_worker_entry.s
     ${FW_SRC_DIR}/diag/ieee_worker.cfg
     ${CMAKE_CURRENT_BINARY_DIR}/diag/ieee_worker_blob.h
 )

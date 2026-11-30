@@ -144,7 +144,8 @@ add_executable(econopet_diag_ieee_tests
     "${ECONOPET_ROOT}/fw/src/diag/diag.c"
     "${ECONOPET_ROOT}/fw/src/diag/ieee.c")
 add_6502_blob_header(econopet_diag_ieee_tests
-    "${ECONOPET_ROOT}/fw/src/diag/ieee_worker.s"
+    "${ECONOPET_ROOT}/fw/src/diag/ieee_worker.c"
+    "${ECONOPET_ROOT}/fw/src/diag/ieee_worker_entry.s"
     "${ECONOPET_ROOT}/fw/src/diag/ieee_worker.cfg"
     "${CMAKE_CURRENT_BINARY_DIR}/diag/ieee_worker_blob.h")
 target_compile_options(econopet_diag_ieee_tests PRIVATE
