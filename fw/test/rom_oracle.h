@@ -308,6 +308,12 @@ typedef struct {
     uint64_t fdc_cycles;
     /** Number of controller jobs executed since `rom_oracle_load`. */
     unsigned int job_count;
+    /** Last executed controller job metadata for distinguishing forward read progress from cyclic stalls. */
+    uint8_t last_job_op;
+    uint8_t last_job_drive;
+    uint8_t last_job_trk;
+    uint8_t last_job_sec;
+    uint8_t last_job_status;
     /** Number of successful controller `WRITE` and `EXEC` mutations since `rom_oracle_load`. */
     unsigned int write_count;
     /** Outcome of the most recent `rom_oracle_run` invocation. */

@@ -911,6 +911,11 @@ static void fdc_execute_job(rom_oracle_t* const oracle, const unsigned int job, 
         *rom_oracle_sram_byte(oracle, ORACLE_JOB_BASE + job) = synthetic_override;
     }
     const uint8_t final_status = *rom_oracle_sram_byte(oracle, ORACLE_JOB_BASE + job);
+    oracle->last_job_op = operation;
+    oracle->last_job_drive = (uint8_t)drive;
+    oracle->last_job_trk = header[2];
+    oracle->last_job_sec = header[3];
+    oracle->last_job_status = final_status;
     if (operation == ORACLE_EXEC) {
         const unsigned int fmt_pages = oracle->model == DOS_MODEL_4040 ? 3u : 4u;
         for (unsigned int b = 0u; b < fmt_pages; ++b) {

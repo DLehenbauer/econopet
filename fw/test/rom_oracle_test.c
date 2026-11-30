@@ -749,6 +749,65 @@ START_TEST(warm_and_cold_reset) {
 }
 END_TEST
 
+/** Verify 8250 `V0` (`VALIDATE`) over a 4,100-block SEQ file completes without falsely stalling. */
+START_TEST(validate_near_full_d82) {
+    load_model(2);
+    format_disks(2);
+
+    // Chain 4,100 distinct sectors across non-system D82 tracks (`1..37`, `40..154`) and publish
+    // a single closed `SEQ` entry (`BIGSEQ`) on `(39, 1)`.
+    const unsigned int target_blocks = 4100u;
+    uint8_t chain_trk[4100];
+    uint8_t chain_sec[4100];
+    unsigned int count = 0u;
+    for (unsigned int trk = 1u; trk <= 154u && count < target_blocks; ++trk) {
+        if (trk == 38u || trk == 39u) {
+            continue;
+        }
+        unsigned int secs = 0u;
+        ck_assert(diskimage_track_sectors(diskimage_type_d82, trk, &secs));
+        for (unsigned int sec = 0u; sec < secs && count < target_blocks; ++sec) {
+            chain_trk[count] = (uint8_t)trk;
+            chain_sec[count] = (uint8_t)sec;
+            ++count;
+        }
+    }
+    ck_assert_uint_eq(count, target_blocks);
+
+    for (unsigned int i = 0u; i < target_blocks; ++i) {
+        uint32_t off = 0u;
+        ck_assert(diskimage_sector_offset(diskimage_type_d82, chain_trk[i], chain_sec[i], &off));
+        uint8_t* const sector = images[0] + off;
+        memset(sector, 0, DISKIMAGE_SECTOR_SIZE);
+        if (i + 1u < target_blocks) {
+            sector[0] = chain_trk[i + 1u];
+            sector[1] = chain_sec[i + 1u];
+        } else {
+            sector[0] = 0u;
+            sector[1] = 2u;
+        }
+    }
+
+    uint32_t dir1_off = 0u;
+    ck_assert(diskimage_sector_offset(diskimage_type_d82, 39u, 1u, &dir1_off));
+    uint8_t* const dir1 = images[0] + dir1_off;
+    memset(dir1, 0, DISKIMAGE_SECTOR_SIZE);
+    dir1[0] = 0u;
+    dir1[1] = 0xffu;
+    dir1[2] = 0x81u;
+    dir1[3] = chain_trk[0];
+    dir1[4] = chain_sec[0];
+    memset(dir1 + 5, 0xa0, 16);
+    memcpy(dir1 + 5, "BIGSEQ", 6);
+    dir1[30] = (uint8_t)(target_blocks & 0xffu);
+    dir1[31] = (uint8_t)(target_blocks >> 8u);
+
+    command("V0");
+    ck_assert_int_eq(oracle.last_result, ROM_ORACLE_IDLE);
+    expect_status("00, OK,00,00,0\r");
+}
+END_TEST
+
 /** Verify that a cycle-budget stall inside `GET` aborts `rom_oracle_get` instead of passing silently. */
 START_TEST(stalled_get_aborts) {
     load_model(0);
@@ -844,6 +903,7 @@ Suite* rom_oracle_suite(void) {
     tcase_add_loop_test(cases, zero_record_stalls, 0, 3);
     tcase_add_loop_test(cases, warm_and_cold_reset, 0, 3);
     tcase_add_loop_test(cases, absent_media, 0, 3);
+    tcase_add_test(cases, validate_near_full_d82);
     suite_add_tcase(suite, cases);
     return suite;
 }

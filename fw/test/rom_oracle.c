@@ -388,6 +388,7 @@ rom_oracle_result_t rom_oracle_run(rom_oracle_t* const oracle, const uint16_t en
     unsigned int last_writes = oracle->write_count;
     unsigned int last_jobs = oracle->job_count;
     unsigned int write_extensions = 0u;
+    uint32_t seen_reads[2][155] = {0};
     bool seen_idle = false;
     for (unsigned int tick = 0; tick < budget; ++tick) {
         oracle->pins = m6502_tick(&oracle->cpu, oracle->pins);
@@ -418,8 +419,19 @@ rom_oracle_result_t rom_oracle_run(rom_oracle_t* const oracle, const uint16_t en
             } else if (oracle->job_count != last_jobs) {
                 const unsigned int delta_jobs = oracle->job_count - last_jobs;
                 last_jobs = oracle->job_count;
-                const unsigned int penalty = delta_jobs * 4000u;
-                tick = tick + penalty < budget ? tick + penalty : budget - 1u;
+                bool unique_read = false;
+                if (delta_jobs == 1u && oracle->last_job_op == ORACLE_READ && oracle->last_job_status == ORACLE_OK &&
+                    oracle->last_job_drive < 2u && oracle->last_job_trk < 155u && oracle->last_job_sec < 32u) {
+                    const uint32_t bit = 1u << oracle->last_job_sec;
+                    if ((seen_reads[oracle->last_job_drive][oracle->last_job_trk] & bit) == 0u) {
+                        seen_reads[oracle->last_job_drive][oracle->last_job_trk] |= bit;
+                        unique_read = true;
+                    }
+                }
+                if (!unique_read) {
+                    const unsigned int penalty = delta_jobs * 4000u;
+                    tick = tick + penalty < budget ? tick + penalty : budget - 1u;
+                }
             }
         }
     }
