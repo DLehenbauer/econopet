@@ -356,15 +356,29 @@ START_TEST(test_ieee_isolation_detects_write_and_read_cs_leaks_per_case) {
     mock_ieee_set_read_leak_mask(MOCK_IEEE_READ_LEAK_PIA2);
     expect_case_failure(1u, 9u, "leaked physical PIA2 $E820 read chip-select cleared pre-armed IRQA1");
 
-    // Selective PIA1-only read leakage triggers the on-board PIA1 CA2 Read-A strobe ($24) onto EOI_OUT -> PA6.
+    // Leaked PIA1 /IO_OE returns physical EOI_IN=1 instead of virtual EOI=0 on claimed $E810 reads.
     mock_ieee_loopback_enable(true);
     mock_ieee_set_read_leak_mask(MOCK_IEEE_READ_LEAK_PIA1);
-    expect_case_failure(1u, 9u, "leaked physical PIA1 $E810 read chip-select strobed CA2 (EOI_OUT) low");
+    expect_case_failure(1u, 9u, "claimed PIA1 $E810 read expected EOI=0");
 
-    // Selective VIA-only read leakage causes OP_START_TALK's $E840 NRFD/NDAC check to read physical $FF.
+    // Selective VIA /IO_OE leakage causes OP_START_TALK's $E840 NRFD/NDAC check to read physical $FF.
     mock_ieee_loopback_enable(true);
     mock_ieee_set_read_leak_mask(MOCK_IEEE_READ_LEAK_VIA);
     expect_case_failure(1u, 9u, "virtual unit 8 failed OP_START_TALK handshake");
+
+    // Suppressing physical PIA1 or VIA CS on claimed reads leaves Cassette #1/#2 IRQ flags stuck.
+    mock_ieee_loopback_enable(true);
+    mock_ieee_set_suppress_shared_read_cs_mask(MOCK_IEEE_READ_LEAK_PIA1);
+    expect_case_failure(1u, 9u, "claimed $E810 read suppressed physical PIA1 CS and left Port A IRQ flag stuck");
+
+    mock_ieee_loopback_enable(true);
+    mock_ieee_set_suppress_shared_read_cs_mask(MOCK_IEEE_READ_LEAK_VIA);
+    expect_case_failure(1u, 9u, "claimed $E840 read suppressed physical VIA CS and left Port B IRQ flag stuck");
+
+    // Inverting virtual VIA PB5 (VERT) during claimed $E840 reads fails the shared VIA/PIA1 case.
+    mock_ieee_loopback_enable(true);
+    mock_ieee_set_invert_virtual_vert(true);
+    expect_case_failure(1u, 10u, "isolated $E840 VIA PB5 (VERT) polarity mismatch");
     cleanup_ieee_diag_fixture();
 }
 END_TEST

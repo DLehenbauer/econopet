@@ -35,16 +35,24 @@
 
 /** PIA control and Port A bit masks supplementing hardware_contract.h. */
 #define PIA_CONTROL_C1_POS_EDGE_MASK 0x02u
+#define PIA_CONTROL_C2_POS_EDGE_INPUT 0x14u
 #define PIA_CONTROL_C2_OUTPUT_MASK 0x20u
-#define PIA_CONTROL_C2_READ_STROBE 0x24u
+#define PIA_CONTROL_IRQ2_MASK 0x40u
 #define PIA_CONTROL_IRQ1_MASK 0x80u
 #define PIA1_PORTA_EOI_IN_MASK 0x40u
 
-/** VIA Port B bit masks supplementing hardware_contract.h. */
+/** VIA Port B, PCR, and IFR constants supplementing hardware_contract.h. */
+#define VIA_IFR_ADDR 0xe84du
+#define VIA_IFR_CB2_MASK 0x08u
+#define VIA_IFR_CLEAR_ALL 0x7fu
+#define VIA_PCR_CB2_POS_EDGE_INPUT 0x40u
+#define VIA_PCR_CB2_MANUAL_LOW 0xc0u
 #define VIA_PORTB_CASS_WRITE_MASK 0x08u
 #define VIA_PORTB_CASS2_MOTOR_MASK 0x10u
+#define VIA_PORTB_VERT_MASK 0x20u
 #define VIA_PORTB_CINT_DDRB (ECONOPET_VIA_PORTB_CASS_OUT_MASK | ECONOPET_VIA_PORTB_IEEE_OUT_MASK)
 #define VIA_PORTB_RELEASED_ORB (VIA_PORTB_CASS2_MOTOR_MASK | VIA_PORTB_CASS_WRITE_MASK | ECONOPET_VIA_PORTB_IEEE_OUT_MASK)
+#define VERT_BRACKET_RETRY_LIMIT 4u
 
 /** Open-collector bus byte constants. */
 #define IEEE_BUS_ALL_LOW 0x00u
@@ -851,6 +859,8 @@ static void case_isolation_slot_cycle(const void* const context) {
     const uint8_t drive = slot & 1u;
 
     // Ensure clean unmounted starting state and verify physical loopback before mounting.
+    pulse_hardware_reset();
+    ieee_drive_reset();
     diag_check(ieee_drive_unmount_all(), "failed to unmount before slot %u test", (unsigned)slot);
     diag_check(!ieee_drive_enabled(), "ieee_drive_enabled() remained true before slot %u mount", (unsigned)slot);
     cpu_boot();
@@ -900,6 +910,8 @@ static void case_isolation_slot_cycle(const void* const context) {
 /** Hammer suppressed registers with 6502 stores and RMW instructions under both CA1 polarities. */
 static void case_isolation_write_and_rmw_suppression(const void* const context) {
     (void)context;
+    pulse_hardware_reset();
+    ieee_drive_reset();
     diag_check(ieee_drive_unmount_all(), "unmount failed before write suppression check");
     cpu_boot();
     diag_check(ieee_drive_mount_scratch(0u, IEEE_DIAG_SCRATCH_PATH) == DOS_MEDIA_OK,
@@ -940,6 +952,8 @@ static void case_isolation_write_and_rmw_suppression(const void* const context) 
 /** Verify isolated 6502 reads return virtual values, suppress physical PIA1/PIA2 read side effects, and turn around $E810. */
 static void case_isolation_read_cs_and_turnaround(const void* const context) {
     (void)context;
+    pulse_hardware_reset();
+    ieee_drive_reset();
     diag_check(ieee_drive_unmount_all(), "unmount failed before read CS check");
     cpu_boot();
     configure_mcu_controller_released();
@@ -964,12 +978,33 @@ static void case_isolation_read_cs_and_turnaround(const void* const context) {
     diag_check(spi_read_at(IEEE_WORKER_CMD_ADDR + IEEE_WORKER_CMD_FLAGS_OFFSET) == 0x00u,
                "virtual unit 8 failed OP_START_TALK handshake");
 
-    // Stage one EOI byte ('Z') in TX_LAST so dev_dav_n == 0 and dev_eoi_n == 0 claim $E810,
-    // and arm physical PIA1 CA2 in Read-A Handshake mode ($24) so any leaked physical $E810
-    // read latches physical EOI_OUT (CA2 -> PA6) low on real hardware without external dongles.
+    // Stage one EOI byte ('Z') in TX_LAST so dev_dav_n == 0 and dev_eoi_n == 0 claim $E810.
+    // Self-arm physical PIA1 IRQA2 (CRA[6] = 1 via W65C21N CA2 low -> input pull-up rising edge,
+    // then restore manual CA2 high) and physical VIA IFR[3] (CB2 flag via W65C22N CB2 low -> input
+    // pull-up rising edge). Claimed $E810 and $E840 reads mute U8 (~IO_OE) so the guest receives
+    // virtual IEEE levels, while still asserting PIA1/VIA CS so Cassette #1/#2 IRQ flags clear.
     spi_write_at(ECONOPET_WB_IEEE_SA_ADDR, 0x00u);
     spi_write_at(ECONOPET_WB_IEEE_TX_LAST_ADDR, 'Z');
-    pet_io_write(ECONOPET_PIA1_CRA_ADDR, PIA_CONTROL_C2_READ_STROBE);
+
+    pet_io_write(ECONOPET_PIA1_CRA_ADDR, ECONOPET_PIA_CONTROL_C2_LOW);
+    sleep_us(RESET_PULSE_US);
+    (void)pet_io_read(ECONOPET_PIA1_PORTA_ADDR);
+    pet_io_write(ECONOPET_PIA1_CRA_ADDR, PIA_CONTROL_C2_POS_EDGE_INPUT);
+    sleep_us(RESET_PULSE_US);
+    pet_io_write(ECONOPET_PIA1_CRA_ADDR, ECONOPET_PIA_CONTROL_C2_HIGH);
+    diag_check((pet_io_read(ECONOPET_PIA1_CRA_ADDR) & PIA_CONTROL_IRQ2_MASK) != 0u,
+               "failed to self-arm physical PIA1 IRQA2 flag on W65C21N");
+
+    const uint8_t saved_pcr = pet_io_read(ECONOPET_VIA_PCR_ADDR);
+    pet_io_write(ECONOPET_VIA_PCR_ADDR,
+                 (uint8_t)((saved_pcr & ECONOPET_VIA_PCR_CA2_MASK) | VIA_PCR_CB2_MANUAL_LOW));
+    sleep_us(RESET_PULSE_US);
+    pet_io_write(VIA_IFR_ADDR, VIA_IFR_CLEAR_ALL);
+    pet_io_write(ECONOPET_VIA_PCR_ADDR,
+                 (uint8_t)((saved_pcr & ECONOPET_VIA_PCR_CA2_MASK) | VIA_PCR_CB2_POS_EDGE_INPUT));
+    sleep_us(RESET_PULSE_US);
+    diag_check((pet_io_read(VIA_IFR_ADDR) & VIA_IFR_CB2_MASK) != 0u,
+               "failed to self-arm physical VIA Port B CB2 IRQ flag on W65C22N");
 
     // Run back-to-back 6502 reads across PIA2, VIA, and claimed PIA1 ($E810) and inspect all 8 results.
     cpu_run_worker(IEEE_WORKER_OP_CLAIMED_READS, 0u, 0u, false);
@@ -991,7 +1026,7 @@ static void case_isolation_read_cs_and_turnaround(const void* const context) {
                    (claimed.pia1_pa & ECONOPET_PIA1_PORTA_KEY_MASK) == 0x05u,
                "claimed PIA1 $E810 read expected EOI=0 and row=5, got $%02X", (unsigned)claimed.pia1_pa);
 
-    // Pre-armed physical PIA2 IRQA1 MUST remain set (any leaked $E820 read CS would have cleared it),
+    // Pre-armed physical PIA2 IRQA1 MUST remain set (any leaked $E820 read CS would clear ATN glitch latches),
     // and clear on a direct physical $E820 read over io_controller.
     diag_check((pet_io_read(ECONOPET_PIA2_CRA_ADDR) & PIA_CONTROL_IRQ1_MASK) != 0u,
                "leaked physical PIA2 $E820 read chip-select cleared pre-armed IRQA1");
@@ -999,14 +1034,13 @@ static void case_isolation_read_cs_and_turnaround(const void* const context) {
     diag_check((pet_io_read(ECONOPET_PIA2_CRA_ADDR) & PIA_CONTROL_IRQ1_MASK) == 0u,
                "direct physical PIA2 $E820 read did not clear IRQA1");
 
-    // Physical PIA1 PA6 (EOI_IN) MUST still be high before this first direct PORTA read strobes CA2 low,
-    // and low on the second read (confirming the on-board Read-A strobe trap itself works).
-    const uint8_t pia1_first_pa = pet_io_read(ECONOPET_PIA1_PORTA_ADDR);
-    diag_check((pia1_first_pa & PIA1_PORTA_EOI_IN_MASK) != 0u,
-               "leaked physical PIA1 $E810 read chip-select strobed CA2 (EOI_OUT) low");
-    const uint8_t pia1_second_pa = pet_io_read(ECONOPET_PIA1_PORTA_ADDR);
-    diag_check((pia1_second_pa & PIA1_PORTA_EOI_IN_MASK) == 0u,
-               "direct physical PIA1 $E810 read did not strobe CA2 (EOI_OUT) low");
+    // Conversely, claimed $E810 and $E840 reads MUST still assert physical PIA1/VIA CS behind muted U8
+    // so Cassette #1 (BIT $E810) and Cassette #2 (BIT $E840) interrupt flags clear while isolated.
+    diag_check((pet_io_read(ECONOPET_PIA1_CRA_ADDR) & PIA_CONTROL_IRQ2_MASK) == 0u,
+               "claimed $E810 read suppressed physical PIA1 CS and left Port A IRQ flag stuck");
+    diag_check((pet_io_read(VIA_IFR_ADDR) & VIA_IFR_CB2_MASK) == 0u,
+               "claimed $E840 read suppressed physical VIA CS and left Port B IRQ flag stuck");
+    pet_io_write(ECONOPET_VIA_PCR_ADDR, saved_pcr);
 
     // Flush the staged virtual talker byte so DAV and EOI release, then verify idle $E810 passes through to PIA1.
     ieee_drive_reset();
@@ -1024,6 +1058,8 @@ static void case_isolation_read_cs_and_turnaround(const void* const context) {
 /** Verify VIA cassette PB4:3 DDRB lazy sync and PIA1 keyboard/cassette passthrough while IEEE stays isolated. */
 static void case_isolation_shared_cassette_and_pia1(const void* const context) {
     (void)context;
+    pulse_hardware_reset();
+    ieee_drive_reset();
     diag_check(ieee_drive_unmount_all(), "unmount failed before shared I/O check");
     cpu_boot();
     configure_mcu_controller_released();
@@ -1050,13 +1086,31 @@ static void case_isolation_shared_cassette_and_pia1(const void* const context) {
     diag_check((pet_io_read(ECONOPET_VIA_PORTB_ADDR) & ECONOPET_VIA_PORTB_CASS_OUT_MASK) == VIA_PORTB_CASS2_MOTOR_MASK,
                "physical VIA cassette outputs PB4:3 did not reflect guest ORB ($10)");
 
-    // Toggle CASS_WRITE high while still trying to pull ATN/NRFD low ($18).
+    // Toggle CASS_WRITE high while still trying to pull ATN/NRFD low ($18), and bracket
+    // the guest $E840 read with physical VIA PB5 samples to verify vertical-retrace polarity parity.
     spi_write_at(IEEE_WORKER_PAYLOAD_ADDR, IEEE_BUS_ALL_HIGH);
-    cpu_run_worker(IEEE_WORKER_OP_SHARED_CASS_IO, ECONOPET_VIA_PORTB_CASS_OUT_MASK, VIA_PORTB_CINT_DDRB, false);
+    bool vert_bracketed = false;
+    uint8_t cpu_vert = 0u;
+    uint8_t phys_vert = 0u;
+    for (unsigned int attempt = 0u; attempt < VERT_BRACKET_RETRY_LIMIT; ++attempt) {
+        const uint8_t vert_before = (uint8_t)(pet_io_read(ECONOPET_VIA_PORTB_ADDR) & VIA_PORTB_VERT_MASK);
+        cpu_run_worker(IEEE_WORKER_OP_SHARED_CASS_IO, ECONOPET_VIA_PORTB_CASS_OUT_MASK, VIA_PORTB_CINT_DDRB, false);
+        const uint8_t vert_after = (uint8_t)(pet_io_read(ECONOPET_VIA_PORTB_ADDR) & VIA_PORTB_VERT_MASK);
+        if (vert_before == vert_after) {
+            phys_vert = vert_before;
+            cpu_vert = (uint8_t)(spi_read_at(IEEE_WORKER_RESULT_ADDR + 1u) & VIA_PORTB_VERT_MASK);
+            vert_bracketed = true;
+            break;
+        }
+    }
     verify_physical_isolated("VIA cassette toggle check", ECONOPET_VIA_PORTB_CASS_OUT_MASK);
     diag_check((pet_io_read(ECONOPET_VIA_PORTB_ADDR) & ECONOPET_VIA_PORTB_CASS_OUT_MASK) ==
                    ECONOPET_VIA_PORTB_CASS_OUT_MASK,
                "physical VIA CASS_WRITE toggle did not pass through");
+    diag_check(vert_bracketed, "VIA PB5 vertical retrace failed to settle across bracketed sample");
+    diag_check(cpu_vert == phys_vert,
+               "isolated $E840 VIA PB5 (VERT) polarity mismatch: guest=$%02X physical=$%02X",
+               (unsigned)cpu_vert, (unsigned)phys_vert);
 
     cpu_run_worker(IEEE_WORKER_OP_RELEASE_BUS, 0u, 0u, false);
     ieee_drive_reset();
@@ -1071,6 +1125,8 @@ static void case_isolation_shared_cassette_and_pia1(const void* const context) {
  */
 static void case_isolation_hot_park_and_restore(const void* const context) {
     (void)context;
+    pulse_hardware_reset();
+    ieee_drive_reset();
     diag_check(ieee_drive_unmount_all(), "unmount failed before hot-park check");
     cpu_boot();
 

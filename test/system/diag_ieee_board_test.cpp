@@ -140,8 +140,13 @@ struct BoardIeeeLoopback {
         const auto p1_cur = pia1.peek_inputs();
         const uint8_t p1_pa = static_cast<uint8_t>(
             (p1_cur.port_a & ~Pia1EoiInMask) | ((nets & NetEoi) != 0u ? Pia1EoiInMask : 0x00u));
-        if (p1_pa != p1_cur.port_a) {
-            board.io().pia1().inputs([p1_pa](econopet::io::Inputs& in) { in.port_a = p1_pa; });
+        // W65C21N pin 39 (CA2) reflects c2_out when configured as output and pulls high when input.
+        const bool p1_ca2 = (pia1.state().pa.cr & M6520_CR_C2_OUTPUT) != 0 ? pia1.state().pa.c2_out : true;
+        if (p1_pa != p1_cur.port_a || p1_ca2 != p1_cur.ca2) {
+            board.io().pia1().inputs([p1_pa, p1_ca2](econopet::io::Inputs& in) {
+                in.port_a = p1_pa;
+                in.ca2 = p1_ca2;
+            });
         }
 
         const auto p2_cur = pia2.peek_inputs();
@@ -162,8 +167,13 @@ struct BoardIeeeLoopback {
         if ((nets & NetNdac) == 0u) via_ieee &= static_cast<uint8_t>(~ECONOPET_VIA_PORTB_NDAC_IN_MASK);
         const uint8_t via_pb =
             static_cast<uint8_t>((via_cur.port_b & ~ECONOPET_VIA_PORTB_IEEE_IN_MASK) | via_ieee);
-        if (via_pb != via_cur.port_b) {
-            board.io().via().inputs([via_pb](econopet::io::Inputs& in) { in.port_b = via_pb; });
+        // W65C22N pin 19 (CB2) reflects c2_out when configured as output and pulls high when input.
+        const bool via_cb2 = M6522_PCR_CB2_OUTPUT((&via.state())) ? via.state().pb.c2_out : true;
+        if (via_pb != via_cur.port_b || via_cb2 != via_cur.cb2) {
+            board.io().via().inputs([via_pb, via_cb2](econopet::io::Inputs& in) {
+                in.port_b = via_pb;
+                in.cb2 = via_cb2;
+            });
         }
     }
 };
@@ -202,7 +212,8 @@ bool run_single_board_case(System& system, const BoardIeeeLoopback& loopback, si
 
     uint32_t claimed_pia1_reads = 0u;
     uint32_t passthrough_pia1_reads = 0u;
-    uint32_t claimed_pia2_via_reads = 0u;
+    uint32_t claimed_pia2_reads = 0u;
+    uint32_t claimed_via_reads = 0u;
     auto previous = system.snapshot();
     auto read_cs_observer = system.observe([&](const System& board) {
         const auto current = board.snapshot();
@@ -210,21 +221,26 @@ bool run_single_board_case(System& system, const BoardIeeeLoopback& loopback, si
             previous.cpu_ready_o && previous.cpu_we_n_o) {
             const uint16_t addr = previous.cpu_addr_o.value();
             if (addr == ECONOPET_PIA1_PORTA_ADDR) {
+                // Physical PIA1 CS always asserts on $E810 reads so Cassette #1 IRQ flags clear,
+                // while ~IO_OE mutes U8 whenever ieee.sv claims the read.
+                EXPECT_FALSE(previous.pia1_cs_n_o) << "physical PIA1 CS missing during $E810 read";
                 if (previous.cpu_data_oe != 0u) {
-                    EXPECT_TRUE(previous.pia1_cs_n_o) << "physical PIA1 CS asserted during claimed $E810 read";
                     EXPECT_TRUE(previous.io_oe_n_o) << "physical IO_OE asserted during claimed $E810 read";
                     ++claimed_pia1_reads;
                 } else {
-                    EXPECT_FALSE(previous.pia1_cs_n_o) << "physical PIA1 CS missing during idle $E810 read";
                     EXPECT_FALSE(previous.io_oe_n_o) << "physical IO_OE missing during idle $E810 read";
                     ++passthrough_pia1_reads;
                 }
-            } else if ((addr >= ECONOPET_PIA2_PORTA_ADDR && addr <= ECONOPET_PIA2_CRB_ADDR) ||
-                       addr == ECONOPET_VIA_PORTB_ADDR || addr == ECONOPET_VIA_DDRB_ADDR) {
-                EXPECT_TRUE(previous.pia2_cs_n_o) << "physical PIA2 CS asserted during claimed IEEE read";
-                EXPECT_TRUE(previous.via_cs_n_o) << "physical VIA CS asserted during claimed IEEE read";
-                EXPECT_TRUE(previous.io_oe_n_o) << "physical IO_OE asserted during claimed IEEE read";
-                ++claimed_pia2_via_reads;
+            } else if (addr >= ECONOPET_PIA2_PORTA_ADDR && addr <= ECONOPET_PIA2_CRB_ADDR) {
+                EXPECT_TRUE(previous.pia2_cs_n_o) << "physical PIA2 CS asserted during claimed PIA2 read";
+                EXPECT_TRUE(previous.io_oe_n_o) << "physical IO_OE asserted during claimed PIA2 read";
+                ++claimed_pia2_reads;
+            } else if (addr == ECONOPET_VIA_PORTB_ADDR || addr == ECONOPET_VIA_DDRB_ADDR) {
+                // Physical VIA CS always asserts on $E840/$E842 reads so Cassette #2 IRQ flags clear,
+                // while ~IO_OE mutes U8 so ieee.sv drives CPU/D without bus contention.
+                EXPECT_FALSE(previous.via_cs_n_o) << "physical VIA CS missing during claimed VIA read";
+                EXPECT_TRUE(previous.io_oe_n_o) << "physical IO_OE asserted during claimed VIA read";
+                ++claimed_via_reads;
             }
         }
         previous = current;
@@ -241,7 +257,8 @@ bool run_single_board_case(System& system, const BoardIeeeLoopback& loopback, si
     if (check_read_cs_pins) {
         EXPECT_GE(claimed_pia1_reads, 1u);
         EXPECT_GE(passthrough_pia1_reads, 1u);
-        EXPECT_GE(claimed_pia2_via_reads, 7u);
+        EXPECT_GE(claimed_pia2_reads, 5u);
+        EXPECT_GE(claimed_via_reads, 2u);
     }
     return passed;
 }

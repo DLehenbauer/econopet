@@ -71,8 +71,12 @@ enum {
 
 /** Inject write or read chip-select leakage faults while virtual IEEE isolation is active. */
 void mock_ieee_set_isolation_faults(bool leak_writes, bool leak_reads);
-/** Inject selective per-chip read chip-select leakage while virtual IEEE isolation is active. */
+/** Inject selective per-chip read chip-select / transceiver leakage while virtual IEEE isolation is active. */
 void mock_ieee_set_read_leak_mask(uint8_t chip_mask);
+/** Suppress physical PIA1/VIA read chip-selects during claimed reads (simulating stuck Cassette #1/#2 IRQ bug). */
+void mock_ieee_set_suppress_shared_read_cs_mask(uint8_t chip_mask);
+/** Invert virtual VIA PB5 (VERT) polarity during claimed $E840 reads (simulating VSYNC inversion bug). */
+void mock_ieee_set_invert_virtual_vert(bool invert);
 /** Drop physical VIA DDRB writes while virtual drives are unmounted to simulate broken VIA DDRB shadow restoration. */
 void mock_ieee_set_drop_unmounted_via_ddrb_writes(bool drop);
 /** Return how many physical VIA register transitions energized active-low ~CASS2_MOTOR (DDRB[4]=1 and ORB[4]=0). */

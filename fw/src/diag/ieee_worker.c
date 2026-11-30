@@ -457,6 +457,7 @@ unsigned char ieee_worker_dispatch(void) {
             IO_WRITE(PIA1_PORTA, PAYLOAD_PTR[0]);
         }
         RESULT_PTR[0] = IO_READ(VIA_DDRB);
+        RESULT_PTR[1] = IO_READ(VIA_PORTB);
         break;
     case IEEE_WORKER_OP_HOT_PARK_SETUP:
         op_hot_park_setup(arg);
