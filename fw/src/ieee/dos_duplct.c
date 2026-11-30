@@ -182,15 +182,22 @@ void dos_format_work(dos_ctx_t* const ctx) {
                 if (wr == DOS_MEDIA_READ_ONLY) {
                     format_error(ctx, DOS_CTL_WRITE_PROTECT);
                 }
-                if (unit->model != DOS_MODEL_4040) {
-                    // `901887-01.bin` `$06D3..$06D7` (`LDA #$05 / JMP $07F8`) and `$0818..$0823`
-                    // write `(FMTTRK, FMTSEC)` into `HDRS[0]` and exit with `$05` (`23,READ ERROR`).
-                    unit->hdr_ts[0][0] = trk;
-                    unit->hdr_ts[0][1] = sec;
+                // Match real 6504 `FORMAT`: the formatter writes every sector on the track
+                // before verifying `0..max_s-1` and failing on the first bad sector.
+                if (unit->bulk.u.format.fault_sec == DOS_UNUSED) {
+                    unit->bulk.u.format.fault_sec = sec;
                 }
-                format_error(ctx, DOS_CTL_CHECKSUM);
             }
             ++sec;
+        }
+        if (unit->bulk.u.format.fault_sec != DOS_UNUSED) {
+            if (unit->model != DOS_MODEL_4040) {
+                // `901887-01.bin` `$06D3..$06D7` (`LDA #$05 / JMP $07F8`) and `$0818..$0823`
+                // write `(FMTTRK, FMTSEC)` into `HDRS[0]` and exit with `$05` (`23,READ ERROR`).
+                unit->hdr_ts[0][0] = trk;
+                unit->hdr_ts[0][1] = unit->bulk.u.format.fault_sec;
+            }
+            format_error(ctx, DOS_CTL_CHECKSUM);
         }
         sec = 0u;
         if (unit->model == DOS_MODEL_8250) {
@@ -277,15 +284,8 @@ void dos_start_format(dos_ctx_t* const ctx, const bool for_duplicate) {
     static const uint8_t zero_sector[DISKIMAGE_SECTOR_SIZE] = {0};
     ++ctx->sector_io_count;
     const dos_media_result_t wr = dos_media_write(ctx->media, ref, 1u, 0u, zero_sector);
-    if (wr != DOS_MEDIA_OK) {
-        if (wr == DOS_MEDIA_READ_ONLY) {
-            format_error(ctx, DOS_CTL_WRITE_PROTECT);
-        }
-        if (unit->model != DOS_MODEL_4040) {
-            unit->hdr_ts[0][0] = 1u;
-            unit->hdr_ts[0][1] = 0u;
-        }
-        format_error(ctx, DOS_CTL_CHECKSUM);
+    if (wr == DOS_MEDIA_READ_ONLY) {
+        format_error(ctx, DOS_CTL_WRITE_PROTECT);
     }
 
     // `DOS_8250/new#L18-L28` and `DOS_8250/duplct#L135-L170`: full `NEW` (`FORMAT`) does not
@@ -293,13 +293,16 @@ void dos_start_format(dos_ctx_t* const ctx, const bool for_duplicate) {
     // pending host media insertion into `wpsw[drv]` before updating `slot_ref[drv]`).
     (void)dos_sync_wpsw(unit, ctx->media, ctx->unit_index, drv);
     unit->slot_ref[drv] = ref;
-    dos_set_media_id(unit, drv, ref.identity, unit->dskid[drv][0], unit->dskid[drv][1]);
+    if (wr == DOS_MEDIA_OK) {
+        dos_set_media_id(unit, drv, ref.identity, unit->dskid[drv][0], unit->dskid[drv][1]);
+    }
 
     unit->bulk.kind = DOS_BULK_FORMAT;
     unit->bulk.phase = 0u;
     unit->bulk.u.format.drive = drv;
     unit->bulk.u.format.track = 1u;
     unit->bulk.u.format.sector = 1u;
+    unit->bulk.u.format.fault_sec = wr == DOS_MEDIA_OK ? DOS_UNUSED : 0u;
     unit->bulk.u.format.for_duplicate = for_duplicate;
     dos_format_work(ctx);
 }

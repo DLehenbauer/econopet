@@ -37,7 +37,7 @@ bool dos_ieee_atn_byte(dos_unit_t* const unit, dos_media_bank_t* const media, co
     if (dos_busy(unit)) {
         return false;
     }
-    dos_idle_step(unit, media, false);
+    dos_poll_wpsw(unit, media);
     dos_atn_begin(unit);
 
     // `DCDE20`: `UNLISTEN` (`$3F`) clears `LSNACT` and `ADRSED` while preserving `TLKACT`.

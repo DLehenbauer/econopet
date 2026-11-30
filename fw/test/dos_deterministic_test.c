@@ -1470,21 +1470,27 @@ START_TEST(det_edge_and_recovery_paths) {
     // while leaving Track 2 untouched!
     {
         const diskimage_type_t d1_type = c.bank.units[0].slots[1].io.image.type;
-        uint32_t t1s0 = 0u, t2s0 = 0u, t2s3 = 0u, t78s0 = 0u, t78s3 = 0u;
+        uint32_t t1s0 = 0u, t2s0 = 0u, t2s2 = 0u, t2s3 = 0u, t78s0 = 0u, t78s2 = 0u, t78s3 = 0u;
         ck_assert(diskimage_sector_offset(d1_type, 1u, 0u, &t1s0));
         ck_assert(diskimage_sector_offset(d1_type, 2u, 0u, &t2s0));
+        ck_assert(diskimage_sector_offset(d1_type, 2u, 2u, &t2s2));
         ck_assert(diskimage_sector_offset(d1_type, 2u, 3u, &t2s3));
         c.c_disks[0][1].bytes[t1s0] = 0xa5u;
         c.r_disks[0][1][t1s0] = 0xa5u;
         c.c_disks[0][1].bytes[t2s0] = 0xa5u;
         c.r_disks[0][1][t2s0] = 0xa5u;
+        c.c_disks[0][1].bytes[t2s2] = 0xa5u;
+        c.r_disks[0][1][t2s2] = 0xa5u;
         c.c_disks[0][1].bytes[t2s3] = 0xa5u;
         c.r_disks[0][1][t2s3] = 0xa5u;
         if (model == DOS_MODEL_8250) {
             ck_assert(diskimage_sector_offset(d1_type, 78u, 0u, &t78s0));
+            ck_assert(diskimage_sector_offset(d1_type, 78u, 2u, &t78s2));
             ck_assert(diskimage_sector_offset(d1_type, 78u, 3u, &t78s3));
             c.c_disks[0][1].bytes[t78s0] = 0xa5u;
             c.r_disks[0][1][t78s0] = 0xa5u;
+            c.c_disks[0][1].bytes[t78s2] = 0xa5u;
+            c.r_disks[0][1][t78s2] = 0xa5u;
             c.c_disks[0][1].bytes[t78s3] = 0xa5u;
             c.r_disks[0][1][t78s3] = 0xa5u;
         }
@@ -1501,15 +1507,18 @@ START_TEST(det_edge_and_recovery_paths) {
         if (model == DOS_MODEL_4040) {
             ck_assert_ptr_nonnull(strstr((const char*)st_buf, "21,READ ERROR,02,00\r"));
             ck_assert_uint_eq(c.c_disks[0][1].bytes[t2s0], 0x00u);
-            ck_assert_uint_eq(c.c_disks[0][1].bytes[t2s3], 0xa5u);
+            ck_assert_uint_eq(c.c_disks[0][1].bytes[t2s2], 0xa5u);
+            ck_assert_uint_eq(c.c_disks[0][1].bytes[t2s3], 0x00u);
         } else if (model == DOS_MODEL_8050) {
             ck_assert_ptr_nonnull(strstr((const char*)st_buf, "23,READ ERROR,02,02,1\r"));
             ck_assert_uint_eq(c.c_disks[0][1].bytes[t2s0], 0x00u);
-            ck_assert_uint_eq(c.c_disks[0][1].bytes[t2s3], 0xa5u);
+            ck_assert_uint_eq(c.c_disks[0][1].bytes[t2s2], 0xa5u);
+            ck_assert_uint_eq(c.c_disks[0][1].bytes[t2s3], 0x00u);
         } else {
             ck_assert_ptr_nonnull(strstr((const char*)st_buf, "23,READ ERROR,78,02,1\r"));
             ck_assert_uint_eq(c.c_disks[0][1].bytes[t78s0], 0x00u);
-            ck_assert_uint_eq(c.c_disks[0][1].bytes[t78s3], 0xa5u);
+            ck_assert_uint_eq(c.c_disks[0][1].bytes[t78s2], 0xa5u);
+            ck_assert_uint_eq(c.c_disks[0][1].bytes[t78s3], 0x00u);
             ck_assert_uint_eq(c.c_disks[0][1].bytes[t2s0], 0xa5u);
         }
         dos_cluster_expect_status_code(&c, 0u, model == DOS_MODEL_4040 ? 21u : 23u);
@@ -1719,6 +1728,35 @@ START_TEST(det_edge_and_recovery_paths) {
             dos_cluster_close(&c, 0u, 2u);
         }
         dos_cluster_assert_parity(&c, "after_staged_channel_cldchn_commit");
+
+        // Regression: partial non-EOI command bytes left in `CMDBUF` must not be prepended to `dos_open()`.
+        dos_open(&c.units[0], &c.bank, 0u, 15u, (const uint8_t*)"I0", 2u);
+        dos_input_address(&c.units[0], &c.bank, model, 0x6fu, true);
+        dos_input_put(&c.units[0], (uint8_t)'B', false);
+        dos_input_put(&c.units[0], (uint8_t)'A', false);
+        dos_input_put(&c.units[0], (uint8_t)'D', false);
+        dos_open(&c.units[0], &c.bank, 0u, 4u, (const uint8_t*)"#", 1u);
+        ck_assert_uint_ne(c.units[0].lintab[4], DOS_UNUSED);
+        ck_assert(dos_close(&c.units[0], &c.bank, model, 4u));
+
+        // Regression: synchronous `CLOSE` after a `WPSW` swap latched while `cmdwat` was active must run
+        // `IDLE`/`VIDLE` housekeeping (`CLDCHN`) on DOS 2.7, closing sibling open channels on that drive.
+        dos_open(&c.units[0], &c.bank, 0u, 2u, (const uint8_t*)"0:BADLNK,S,R", 12u);
+        dos_open(&c.units[0], &c.bank, 0u, 3u, (const uint8_t*)"0:BADLNK,S,R", 12u);
+        ck_assert_uint_ne(c.units[0].lintab[2], DOS_UNUSED);
+        ck_assert_uint_ne(c.units[0].lintab[3], DOS_UNUSED);
+        dos_input_address(&c.units[0], &c.bank, model, 0x6fu, true);
+        dos_input_put(&c.units[0], (uint8_t)'I', false);
+        dos_input_put(&c.units[0], (uint8_t)'0', true);
+        ck_assert(c.units[0].cmdwat);
+        ++c.bank.units[0].slots[0].identity;
+        ck_assert(dos_close(&c.units[0], &c.bank, model, 2u));
+        ck_assert_uint_eq(c.units[0].lintab[2], DOS_UNUSED);
+        if (model != DOS_MODEL_4040) {
+            ck_assert_uint_eq(c.units[0].lintab[3], DOS_UNUSED);
+        } else {
+            ck_assert(dos_close(&c.units[0], &c.bank, model, 3u));
+        }
 
         // Mid-`FORMAT` unmount on C (`dos_format_work` slice boundary) reports `21,READ ERROR,01,01,1` (DOS 2.7) / `01,00` (4040)!
         dos_input_address(&c.units[0], &c.bank, model, 0x6fu, true);

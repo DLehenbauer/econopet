@@ -103,7 +103,7 @@ void dos_input_address(dos_unit_t* const unit, dos_media_bank_t* const media, co
     const bool ok = dos_ieee_atn_byte(unit, media, command);
     if ((command & 0xf0u) == 0xe0u && ok && !dos_work_pending(unit)) {
         (void)dos_ieee_atn_byte(unit, media, 0x3fu);
-        dos_idle_step(unit, media, false);
+        dos_idle_step(unit, media);
     }
 }
 
@@ -193,7 +193,7 @@ void dos_input_dispatch(dos_unit_t* const unit, dos_media_bank_t* const media, c
         unit->tlkadr = (uint8_t)(0x48u | uid);
     }
     (void)dos_ieee_atn_byte(unit, media, 0x3fu);
-    dos_idle_step(unit, media, true);
+    dos_idle_step(unit, media);
 }
 
 /** Start a direct, directory, ordinary-file, or REL OPEN on `secondary`. */
@@ -222,8 +222,8 @@ void dos_open(dos_unit_t* const unit, dos_media_bank_t* const media, const unsig
 
     (void)dos_ieee_atn_byte(unit, media, unit->lsnadr);
     (void)dos_ieee_atn_byte(unit, media, (uint8_t)(0xf0u | (secondary & 0x0fu)));
+    unit->buftab[DOS_CMD_BUF] = 0u;
     if (length == 0u) {
-        unit->buftab[DOS_CMD_BUF] = 0u;
         unit->cmdwat = true;
     } else {
         for (unsigned int i = 0u; i < length; ++i) {
@@ -256,7 +256,7 @@ bool dos_close(dos_unit_t* const unit, dos_media_bank_t* const media, const dos_
         return false;
     }
     (void)dos_ieee_atn_byte(unit, media, 0x3fu);
-    dos_idle_step(unit, media, false);
+    dos_idle_step(unit, media);
     return true;
 }
 
@@ -485,7 +485,7 @@ unsigned int dos_output_stage(dos_unit_t* const unit, dos_media_bank_t* const me
                               uint8_t* const output, const unsigned int capacity, bool* const eoi,
                               dos_source_t* const source) {
     // Host transport talker router selecting `ERRCHN` (`SA == 15`) or open file channel `0..5`.
-    dos_idle_step(unit, media, false);
+    dos_poll_wpsw(unit, media);
     source->status = secondary == DOS_CMDSA;
     source->channel = source->status ? DOS_UNUSED : dos_find_channel(unit, secondary);
     if (source->status) {
@@ -502,7 +502,7 @@ unsigned int dos_output_stage(dos_unit_t* const unit, dos_media_bank_t* const me
 void dos_output_get(dos_unit_t* const unit, dos_media_bank_t* const media, const dos_model_t model,
                     const dos_source_t source, const unsigned int count) {
     // Host transport commit router matching `dos_output_stage`.
-    dos_idle_step(unit, media, false);
+    dos_poll_wpsw(unit, media);
     if (source.status) {
         dos_status_get(unit, model, count);
     } else {

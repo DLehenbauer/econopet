@@ -59,29 +59,30 @@ void dos_sync_wpsw_unit(dos_unit_t* const unit, const dos_media_bank_t* const me
     }
 }
 
-/** Execute foreground `IDLE`/`VIDLE` step (`CMDWAT` -> `PARSXQ` when `execute_cmdwat`, then `IDLE2`/`IDL1`). */
-void dos_idle_step(dos_unit_t* const unit, dos_media_bank_t* const media, const bool execute_cmdwat) {
+/** Synchronize host media `WPSW` latches and run DOS 2.7 `CLDCHN` on a new media transition. */
+void dos_poll_wpsw(dos_unit_t* const unit, dos_media_bank_t* const media) {
+    // Polls host slot generation changes at ATN/talker boundaries without executing `CMDWAT`.
+    if (dos_busy(unit)) {
+        return;
+    }
+    dos_sync_wpsw_unit(unit, media);
+}
+
+/** Execute foreground `IDLE`/`VIDLE` step (`CMDWAT` -> `PARSXQ`, then `IDLE2`/`IDL1` housekeeping). */
+void dos_idle_step(dos_unit_t* const unit, dos_media_bank_t* const media) {
     // ROM sources:
     // https://github.com/mist64/cbmsrc/blob/01bd60f162ef92212ef0cb67546ae8f42be34168/DOS_4040/idle#L4
     // https://github.com/mist64/cbmsrc/blob/01bd60f162ef92212ef0cb67546ae8f42be34168/DOS_8250/idle#L5
     //
-    // Single foreground `IDLE`/`VIDLE` state machine shared across host bus boundaries:
-    // synchronizes slot `WPSW`/`epoch` state, dispatches a completed `CMDWAT` frame via
-    // `PARSXQ` when `execute_cmdwat` is set (post-`UNLISTEN`), and runs `IDLE2`/`IDL1`
-    // open-channel accounting and DOS 2.7 `CLDCHN` whenever no bulk slice is pending.
+    // Single foreground `IDLE`/`VIDLE` step shared across post-`UNLISTEN` and post-`CLOSE`
+    // boundaries: synchronizes slot `WPSW` latches, dispatches any completed `CMDWAT` frame
+    // via `PARSXQ`, and unconditionally runs `IDLE2`/`IDL1` open-channel accounting and
+    // DOS 2.7 `CLDCHN` whenever no bulk slice is pending.
     if (dos_busy(unit)) {
         return;
     }
-    if (!execute_cmdwat) {
-        dos_sync_wpsw_unit(unit, media);
-        return;
-    }
-
     (void)dos_sync_wpsw(unit, media, unit->unit_index, 0u);
     (void)dos_sync_wpsw(unit, media, unit->unit_index, 1u);
-    if (unit->model != DOS_MODEL_4040 && !unit->cmdwat) {
-        dos_idle_housekeeping(unit, media, unit->unit_index);
-    }
     if (unit->cmdwat) {
         unit->cmdwat = false;
         dos_ctx_t ctx = {.unit = unit, .media = media, .unit_index = unit->unit_index, .trap_armed = true};

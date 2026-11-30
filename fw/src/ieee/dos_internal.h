@@ -672,8 +672,11 @@ bool dos_sync_wpsw(dos_unit_t* unit, const dos_media_bank_t* media, unsigned int
 /** Synchronize `WPSW` across both slots of `unit` and run idle `CLDCHN` when in the foreground idle loop. */
 void dos_sync_wpsw_unit(dos_unit_t* unit, const dos_media_bank_t* media);
 
-/** Execute foreground `IDLE`/`VIDLE` step (optional `CMDWAT` -> `PARSXQ` dispatch plus `IDLE2`/`IDL1` scan). */
-void dos_idle_step(dos_unit_t* unit, dos_media_bank_t* media, bool execute_cmdwat);
+/** Synchronize host media `WPSW` latches and run DOS 2.7 `CLDCHN` on a new media transition. */
+void dos_poll_wpsw(dos_unit_t* unit, dos_media_bank_t* media);
+
+/** Execute foreground `IDLE`/`VIDLE` step (`CMDWAT` -> `PARSXQ`, then `IDLE2`/`IDL1` housekeeping). */
+void dos_idle_step(dos_unit_t* unit, dos_media_bank_t* media);
 
 /** Run `IDLE2..FILO4` (4040) / `IDL1..IDL9` (DOS 2.7) open-channel scan and `WPSW` cleanup (`IDLE`). */
 void dos_idle_housekeeping(dos_unit_t* const unit, const dos_media_bank_t* const media, const unsigned int unit_index);

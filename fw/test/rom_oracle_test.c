@@ -341,6 +341,15 @@ START_TEST(block_transactions) {
     ck_assert(rom_oracle_get(&oracle, 2, &byte, &eoi));
     ck_assert_uint_eq(byte, 0x41);
     ck_assert(eoi);
+
+    // Regression: stepping from inner zone 0 (track 35/77) to outer zone 3 (track 1) with high
+    // `trk_subticks` must not underflow `spb - trk_subticks` or spike `fdc_cycles`.
+    command(_i == 0 ? "U1:2,0,35,0" : "U1:2,0,77,0");
+    oracle.trk_subticks[0] = _i == 0 ? 630u : 310u;
+    const uint64_t fdc_before = oracle.fdc_cycles;
+    command("U1:2,0,1,0");
+    ck_assert_uint_lt(oracle.fdc_cycles - fdc_before, 2000000u);
+
     close_channel(2);
     command("B-F:0,1,0");
     expect_status(_i == 0 ? "00, OK,00,00\r" : "00, OK,00,00,0\r");
