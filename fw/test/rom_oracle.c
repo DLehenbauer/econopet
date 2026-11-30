@@ -323,11 +323,14 @@ static void controller_ready(rom_oracle_t* const oracle) {
         *sram_byte(oracle, ORACLE_CONTROLLER_FLAG + 1) = 0x32;
         *sram_byte(oracle, ORACLE_CONTROLLER_FLAG + 2) = 0xff;
     } else {
-        // MPI DOS 2.7 expects `DOS = 1`, `NSIDES = 1` (8050) or `2` (8250), and
-        // `$1000 = 1` to report a healthy controller after `CTEST2`.
+        // MPI DOS 2.7 `CNTLRI` (`901887-01` `$C370`, executed by `DSKINT:CTEST1`)
+        // sets `DOS = 1`, `NSIDES = 1` (8050) or `2` (8250), and `(TICK, DELAY, CUTMT)`
+        // = `($03, $0E, $2D)` at `$1000..$1002`.
         rom_oracle_write(oracle, oracle->image->addrs.dos, 1);
         rom_oracle_write(oracle, oracle->image->addrs.nsides, oracle->model == DOS_MODEL_8050 ? 1 : 2);
-        *sram_byte(oracle, ORACLE_CONTROLLER_FLAG) = 1;
+        *sram_byte(oracle, ORACLE_CONTROLLER_FLAG) = 0x03;
+        *sram_byte(oracle, ORACLE_CONTROLLER_FLAG + 1) = 0x0e;
+        *sram_byte(oracle, ORACLE_CONTROLLER_FLAG + 2) = 0x2d;
     }
 }
 

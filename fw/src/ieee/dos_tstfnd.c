@@ -31,7 +31,7 @@ void dos_nxtts(dos_ctx_t* const ctx) {
     dos_nxtds(ctx, 3u);
 }
 
-/** Allocate next sector starting from `(unit->track, unit->sector)` with `temp_passes` retries (`NXTDS`). */
+/** Allocate next sector from `(TRACK, SECTOR)` with `temp_passes` retries (`NXTDS`). */
 void dos_nxtds(dos_ctx_t* const ctx, uint8_t temp_passes) {
     // ROM sources:
     // https://github.com/mist64/cbmsrc/blob/01bd60f162ef92212ef0cb67546ae8f42be34168/DOS_4040/tstfnd#L12

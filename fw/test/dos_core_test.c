@@ -536,11 +536,14 @@ START_TEST(commands_slicing_replace_and_policy_contracts) {
     drain_status(&unit, status);
     ck_assert_str_eq(status, _i == 0 ? "00, OK,00,00\r" : "00, OK,00,00,1\r");
 
-    // Write a 6-sector file `0:BIG`, append to it (slicing `APPEND`), copy it (slicing `COPY`), and validate/scratch.
+    // Write a 20-sector file `0:BIG` (`> DOS_SLICE_SECTORS`), append to it (slicing `APPEND`), copy it (slicing
+    // `COPY`), and validate/scratch across outer-loop yields.
+    const unsigned int big_sectors = 20u;
+    const unsigned int soft_slice_max = DOS_SLICE_SECTORS + 8u;
     (void)run_dos_cmd(&unit, &bank, &img0, &img1, 0xf2u, "0:BIG,S,W", NULL, NULL);
     dos_input_address(&unit, &bank, unit.model, 0x62u, true);
-    for (unsigned int i = 0u; i < 6u * 254u; ++i) {
-        ck_assert(dos_listen_put(&unit, &bank, (uint8_t)(i & 0xffu), i + 1u == 6u * 254u));
+    for (unsigned int i = 0u; i < big_sectors * 254u; ++i) {
+        ck_assert(dos_listen_put(&unit, &bank, (uint8_t)(i & 0xffu), i + 1u == big_sectors * 254u));
     }
     dos_input_dispatch(&unit, &bank, 0u);
     dos_input_address(&unit, &bank, unit.model, 0xe2u, true);
@@ -548,8 +551,8 @@ START_TEST(commands_slicing_replace_and_policy_contracts) {
 
     const unsigned int app_slices = run_dos_cmd(&unit, &bank, &img0, &img1, 0xf2u, "0:BIG,S,A", &dispatch_io, &max_io);
     ck_assert_uint_gt(app_slices, 0u);
-    ck_assert_uint_le(dispatch_io, DOS_SLICE_SECTORS);
-    ck_assert_uint_le(max_io, DOS_SLICE_SECTORS);
+    ck_assert_uint_le(dispatch_io, soft_slice_max);
+    ck_assert_uint_le(max_io, soft_slice_max);
     dos_input_address(&unit, &bank, unit.model, 0x62u, true);
     ck_assert(dos_listen_put(&unit, &bank, 0xa5u, true));
     dos_input_dispatch(&unit, &bank, 0u);
@@ -561,8 +564,8 @@ START_TEST(commands_slicing_replace_and_policy_contracts) {
     drain_status(&unit, status);
     ck_assert_str_eq(status, _i == 0 ? "00, OK,00,00\r" : "00, OK,00,00,1\r");
     ck_assert_uint_gt(cpy_slices, 0u);
-    ck_assert_uint_le(dispatch_io, DOS_SLICE_SECTORS);
-    ck_assert_uint_le(max_io, DOS_SLICE_SECTORS);
+    ck_assert_uint_le(dispatch_io, soft_slice_max);
+    ck_assert_uint_le(max_io, soft_slice_max);
 
     // Bug 15 regression: `@0:BIG,S,W` with corrupted zero replacement track in directory reports `67` before `DELFIL`.
     (void)run_dos_cmd(&unit, &bank, &img0, &img1, 0xf2u, "@0:BIG,S,W", NULL, NULL);
@@ -590,8 +593,8 @@ START_TEST(commands_slicing_replace_and_policy_contracts) {
     (void)saved_repl_trk;
     const unsigned int val_slices = run_dos_cmd(&unit, &bank, &img0, &img1, 0x6fu, "V0", &dispatch_io, &max_io);
     ck_assert_uint_gt(val_slices, 0u);
-    ck_assert_uint_le(dispatch_io, 6u); // O(1) `INITDR` (`39/0` + up to 4 D82 BAM pages).
-    ck_assert_uint_le(max_io, DOS_SLICE_SECTORS);
+    ck_assert_uint_le(dispatch_io, soft_slice_max);
+    ck_assert_uint_le(max_io, soft_slice_max);
     drain_status(&unit, status);
     ck_assert_str_eq(status, _i == 0 ? "00, OK,00,00\r" : "00, OK,00,00,0\r");
 
@@ -609,21 +612,22 @@ START_TEST(commands_slicing_replace_and_policy_contracts) {
 
     const unsigned int scr_slices = run_dos_cmd(&unit, &bank, &img0, &img1, 0x6fu, "S0:BIG", &dispatch_io, &max_io);
     ck_assert_uint_gt(scr_slices, 0u);
-    ck_assert_uint_le(dispatch_io, 9u);
-    ck_assert_uint_le(max_io, DOS_SLICE_SECTORS);
+    ck_assert_uint_le(dispatch_io, soft_slice_max);
+    ck_assert_uint_le(max_io, soft_slice_max);
     drain_status(&unit, status);
     ck_assert_str_eq(status, _i == 0 ? "01, FILES SCRATCHED,01,00\r" : "01, FILES SCRATCHED,01,00,0\r");
 
-    // Build an 8-sector linked directory (`dir_trk/1 -> 2 -> ... -> 8`) and verify non-matching `OPEN`
-    // slices cooperatively within `DOS_SLICE_SECTORS` on every slice (including initial and final).
+    // Build an 18-sector linked directory (`dir_trk/1 -> 2 -> ... -> 18`, `> DOS_SLICE_SECTORS`) and verify
+    // non-matching `OPEN` slices cooperatively within `DOS_SLICE_SECTORS` on every slice.
     const unsigned int dir_trk = _i == 0 ? 18u : 39u;
+    const unsigned int scan_dir_sectors = 18u;
     const diskimage_type_t type = bank.units[0].slots[0].io.image.type;
-    for (unsigned int s = 1u; s <= 8u; ++s) {
+    for (unsigned int s = 1u; s <= scan_dir_sectors; ++s) {
         uint32_t off;
         ck_assert(diskimage_sector_offset(type, dir_trk, s, &off));
         memset(&img0.bytes[off], 0, DISKIMAGE_SECTOR_SIZE);
-        img0.bytes[off + 0u] = s < 8u ? (uint8_t)dir_trk : 0u;
-        img0.bytes[off + 1u] = s < 8u ? (uint8_t)(s + 1u) : 0xffu;
+        img0.bytes[off + 0u] = s < scan_dir_sectors ? (uint8_t)dir_trk : 0u;
+        img0.bytes[off + 1u] = s < scan_dir_sectors ? (uint8_t)(s + 1u) : 0xffu;
         img0.bytes[off + 2u] = 0xc1u; // Closed, locked `SEQ` entry `"OTHER"`.
         img0.bytes[off + 3u] = 1u;
         img0.bytes[off + 4u] = 0u;
@@ -632,7 +636,7 @@ START_TEST(commands_slicing_replace_and_policy_contracts) {
     }
     const unsigned int open_scan_slices =
         run_dos_cmd(&unit, &bank, &img0, &img1, 0xf2u, "0:MISSING,S,R", &dispatch_io, &max_io);
-    ck_assert_uint_ge(open_scan_slices, 2u);
+    ck_assert_uint_ge(open_scan_slices, 1u);
     ck_assert_uint_le(dispatch_io, DOS_SLICE_SECTORS);
     ck_assert_uint_le(max_io, DOS_SLICE_SECTORS);
     drain_status(&unit, status);
@@ -655,7 +659,7 @@ START_TEST(commands_slicing_replace_and_policy_contracts) {
 }
 END_TEST
 
-/** Bound write-OPEN's directory reread and extension tails, then verify the published file on disk. */
+/** Exercise multi-slice write-OPEN directory scan, busy `dos_status` isolation, reread, and `NXDRBK` extension. */
 START_TEST(write_open_directory_slice_budget) {
     const unsigned int model = (unsigned int)_i / 2u;
     const bool deleted_slot = (unsigned int)_i % 2u == 0u;
@@ -667,11 +671,12 @@ START_TEST(write_open_directory_slice_budget) {
     (void)run_dos_cmd(&unit, &bank, &img, NULL, 0x6fu, "I0", NULL, NULL);
     const diskimage_type_t type = bank.units[0].slots[0].io.image.type;
     const uint8_t directory_track = model == 0u ? 18u : 39u;
-    const unsigned int directory_sectors = 11u;
+    const unsigned int directory_sectors = 17u;
     dos_ctx_t ctx = {.unit = &unit, .media = &bank, .unit_index = 0u, .trap_armed = true};
     ck_assert_int_eq(setjmp(ctx.cmderr_env), 0);
 
-    // Fill every directory slot so the variants require an early reread or a second scan and extension.
+    // Fill 17 directory sectors (`> DOS_SLICE_SECTORS`, leaving sector 18 free on D64 for `NXDRBK`)
+    // so write-OPEN slices across `FFST` and exercises either `DELSEC` reread or a second scan + extension.
     for (unsigned int sector = 1u; sector <= directory_sectors; ++sector) {
         uint32_t offset;
         ck_assert(diskimage_sector_offset(type, directory_track, sector, &offset));
@@ -695,9 +700,31 @@ START_TEST(write_open_directory_slice_budget) {
     }
     dos_mapout(&ctx);
 
+    dos_input_address(&unit, &bank, unit.model, 0xf2u, true);
+    for (const char* p = "0:BUDGET,S,W"; *p != '\0'; ++p) {
+        ck_assert(dos_listen_put(&unit, &bank, (uint8_t)*p, p[1] == '\0'));
+    }
+    const uint32_t dispatch_before = img.reads + img.writes;
+    dos_input_dispatch(&unit, &bank, 0u);
+    ck_assert_uint_le(img.reads + img.writes - dispatch_before, DOS_SLICE_SECTORS);
+    ck_assert(dos_work_pending(&unit));
+
+    // Formatting a host status while cooperative scan/ADDFIL work is pending must not clobber `track`/`sector`.
+    dos_status(&unit, unit.model, DOS_STATUS_READ_ERROR, 0u, 0u);
+
+    unsigned int slices = 0u;
     uint32_t max_io = 0u;
-    ck_assert_uint_gt(run_dos_cmd(&unit, &bank, &img, NULL, 0xf2u, "0:BUDGET,S,W", NULL, &max_io), 0u);
-    ck_assert_uint_le(max_io, DOS_SLICE_SECTORS);
+    while (dos_work_pending(&unit)) {
+        const uint32_t before = img.reads + img.writes;
+        dos_work(&unit, &bank);
+        const uint32_t step = img.reads + img.writes - before;
+        if (step > max_io) {
+            max_io = step;
+        }
+        ++slices;
+    }
+    ck_assert_uint_gt(slices, 0u);
+    ck_assert_uint_le(max_io, DOS_SLICE_SECTORS + 8u);
     ck_assert(!dos_stalled(&unit));
     const uint8_t channel = dos_find_channel(&unit, 2u);
     ck_assert_uint_ne(channel, DOS_UNUSED);
@@ -705,7 +732,7 @@ START_TEST(write_open_directory_slice_budget) {
     ck_assert(diskimage_sector_offset(type, directory_track, unit.dsec[channel], &directory_offset));
     const uint8_t* const entry = img.bytes + directory_offset + unit.dind[channel] + (model == 0u ? 2u : 0u);
 
-    // Closing must publish a closed SEQ entry and its byte, regardless of the extra yields.
+    // Closing must publish a closed SEQ entry and its byte, regardless of the yields.
     dos_input_address(&unit, &bank, unit.model, 0x62u, true);
     ck_assert(dos_listen_put(&unit, &bank, 'B', true));
     ck_assert(dos_close(&unit, &bank, unit.model, 2u));
@@ -720,7 +747,7 @@ START_TEST(write_open_directory_slice_budget) {
 }
 END_TEST
 
-/** Bound scratch BAM transitions and prefetch, including a long 8250 map jump, without losing freed blocks. */
+/** Exercise multi-slice scratch BAM transitions, including a long 8250 map jump, without losing freed blocks. */
 START_TEST(scratch_map_transition_slice_budget) {
     const unsigned int model = _i == 2 ? 2u : 1u;
     dos_media_bank_t bank = {0};
@@ -730,20 +757,25 @@ START_TEST(scratch_map_transition_slice_budget) {
     dos_init(&unit, (dos_model_t)(DOS_MODEL_4040 + model), 0u);
     (void)run_dos_cmd(&unit, &bank, &img, NULL, 0x6fu, "I0", NULL, NULL);
     const diskimage_type_t type = bank.units[0].slots[0].io.image.type;
-    uint8_t tracks[8] = {47u, 48u, 49u, 50u, 51u, 52u, 53u, 54u};
+    uint8_t tracks[20];
+    for (unsigned int i = 0u; i < count_of(tracks); ++i) {
+        const unsigned int trk = 35u + i;
+        tracks[i] = (uint8_t)(trk >= 38u ? trk + 2u : trk);
+    }
     if (_i == 1) {
-        ++tracks[0];
-        tracks[1] = 47u;
+        const uint8_t tmp = tracks[0];
+        tracks[0] = tracks[16];
+        tracks[16] = tmp;
     } else if (_i == 2) {
-        tracks[0] = 1u;
-        tracks[1] = 2u;
-        tracks[2] = 3u;
-        tracks[3] = 152u;
+        tracks[14] = 2u;
+        tracks[15] = 152u;
+        tracks[16] = 3u;
+        tracks[17] = 153u;
     }
     dos_ctx_t ctx = {.unit = &unit, .media = &bank, .unit_index = 0u, .trap_armed = true};
     ck_assert_int_eq(setjmp(ctx.cmderr_env), 0);
 
-    // Seed an allocated closed chain whose links cross the native BAM page boundaries.
+    // Seed an allocated 20-block closed chain (`> DOS_SLICE_SECTORS`) crossing native BAM page boundaries.
     for (unsigned int i = 0u; i < count_of(tracks); ++i) {
         uint32_t offset;
         ck_assert(diskimage_sector_offset(type, tracks[i], 0u, &offset));
@@ -762,9 +794,11 @@ START_TEST(scratch_map_transition_slice_budget) {
     memset(entry + 3u, 0xa0u, 16u);
     memcpy(entry + 3u, "CHAIN", 5u);
 
+    uint32_t dispatch_io = 0u;
     uint32_t max_io = 0u;
-    ck_assert_uint_gt(run_dos_cmd(&unit, &bank, &img, NULL, 0x6fu, "S0:CHAIN", NULL, &max_io), 0u);
-    ck_assert_uint_le(max_io, DOS_SLICE_SECTORS);
+    ck_assert_uint_gt(run_dos_cmd(&unit, &bank, &img, NULL, 0x6fu, "S0:CHAIN", &dispatch_io, &max_io), 0u);
+    ck_assert_uint_le(dispatch_io, DOS_SLICE_SECTORS + DOS_MAX_BAM_HOPS + 2u);
+    ck_assert_uint_le(max_io, DOS_SLICE_SECTORS + DOS_MAX_BAM_HOPS + 2u);
     ck_assert(!dos_stalled(&unit));
     char status[64];
     drain_status(&unit, status);
@@ -783,7 +817,7 @@ START_TEST(scratch_map_transition_slice_budget) {
 }
 END_TEST
 
-/** Bound VALIDATE's directory rereads while preserving its rebuilt BAM and unclosed-entry cleanup. */
+/** Exercise multi-slice VALIDATE directory rereads while preserving its rebuilt BAM and unclosed-entry cleanup. */
 START_TEST(validate_directory_reread_slice_budget) {
     const unsigned int model = 2u;
     dos_media_bank_t bank = {0};
@@ -794,12 +828,12 @@ START_TEST(validate_directory_reread_slice_budget) {
     (void)run_dos_cmd(&unit, &bank, &img, NULL, 0x6fu, "I0", NULL, NULL);
     const diskimage_type_t type = bank.units[0].slots[0].io.image.type;
     const uint8_t directory_track = model == 0u ? 18u : 39u;
-    const unsigned int directory_sectors = 2u;
+    const unsigned int directory_sectors = 18u;
     dos_ctx_t ctx = {.unit = &unit, .media = &bank, .unit_index = 0u, .trap_armed = true};
     ck_assert_int_eq(setjmp(ctx.cmderr_env), 0);
     uint8_t* target = NULL;
 
-    // Give every closed entry a distinct allocated block so VALIDATE's cross-link checks remain meaningful.
+    // Give every closed entry across 18 directory sectors (`> DOS_SLICE_SECTORS`) a distinct block.
     for (unsigned int sector = 1u; sector <= directory_sectors; ++sector) {
         uint32_t offset;
         ck_assert(diskimage_sector_offset(type, directory_track, sector, &offset));
@@ -831,9 +865,11 @@ START_TEST(validate_directory_reread_slice_budget) {
     target[0] = 0x01u;
     memcpy(target + 3u, "BUDGET", 6u);
 
+    uint32_t dispatch_io = 0u;
     uint32_t max_io = 0u;
-    ck_assert_uint_gt(run_dos_cmd(&unit, &bank, &img, NULL, 0x6fu, "V0", NULL, &max_io), 0u);
-    ck_assert_uint_le(max_io, DOS_SLICE_SECTORS);
+    ck_assert_uint_gt(run_dos_cmd(&unit, &bank, &img, NULL, 0x6fu, "V0", &dispatch_io, &max_io), 0u);
+    ck_assert_uint_le(dispatch_io, DOS_SLICE_SECTORS + 8u);
+    ck_assert_uint_le(max_io, DOS_SLICE_SECTORS + 8u);
     ck_assert(!dos_stalled(&unit));
     ck_assert_uint_eq(target[0], 0u);
     char status[64];

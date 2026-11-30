@@ -98,8 +98,8 @@ uint8_t dos_freuse(dos_ctx_t* const ctx, uint8_t* const entry_off_out, uint8_t* 
     return unit->bufs[unit->bmpnt_buf][byte_off] & mask;
 }
 
-/** Traverse SETMAP's cached BAM pages, returning true before a budgeted flush/read would exceed the slice. */
-static bool setmap_run(dos_ctx_t* const ctx, const bool sliced, uint8_t* const hops) {
+/** Ensure the BAM sector covering `unit->track` is resident and return its entry offset (`SETMAP`). */
+uint8_t dos_setmap(dos_ctx_t* const ctx) {
     // ROM sources:
     // https://github.com/mist64/cbmsrc/blob/01bd60f162ef92212ef0cb67546ae8f42be34168/DOS_8250/frets#L95
     // https://github.com/mist64/cbmsrc/blob/01bd60f162ef92212ef0cb67546ae8f42be34168/DOS_4040/tstfnd#L12
@@ -108,11 +108,11 @@ static bool setmap_run(dos_ctx_t* const ctx, const bool sliced, uint8_t* const h
     // On DOS 2.7, `SETMAP` validates `1 <= track < MAXTRK` (`66`), steps off a resident
     // `(39, 0)` directory header via `RDNBAM`, rewinds via `RDBAM` when `track < LOTRK`,
     // walks forward via `RDNBAM` while `track >= HITRK`, re-checks `track >= LOTRK` (`67`),
-    // and leaves the selected page ready for `MBAM`.
+    // and computes `Y` via `MBAM`.
     dos_unit_t* const unit = ctx->unit;
     if (unit->model == DOS_MODEL_4040) {
         dos_setbmp(unit);
-        return false;
+        return (uint8_t)(unit->track << 2u);
     }
 
     dos_setbj(unit);
@@ -123,25 +123,17 @@ static bool setmap_run(dos_ctx_t* const ctx, const bool sliced, uint8_t* const h
 
     // Step from a resident directory header `(39, 0)` into the first BAM sector, or rewind if below `LOTRK`.
     if (unit->hdr_ts[unit->jobnum][0] == unit->dirtrk && unit->hdr_ts[unit->jobnum][1] == 0u) {
-        if (sliced && ctx->sector_io_count + 1u + (unit->mdirty[unit->drvnum & 1u] != 0u) > DOS_SLICE_SECTORS) {
-            return true;
-        }
         rdnbam(ctx);
     }
     if (unit->track < unit->bufs[unit->bmpnt_buf][unit->lotrk]) {
-        if (sliced && ctx->sector_io_count + 1u + (unit->mdirty[unit->drvnum & 1u] != 0u) > DOS_SLICE_SECTORS) {
-            return true;
-        }
         rdbam(ctx);
     }
 
     // Follow `RDNBAM` links up to `DOS_MAX_BAM_HOPS` (`4` BAM pages on 8250).
     // Yield stalled if a corrupt BAM sector links in a cycle with `HITRK <= track`.
+    uint8_t hops = 0u;
     while (unit->track >= unit->bufs[unit->bmpnt_buf][5]) {
-        if (sliced && ctx->sector_io_count + 1u + (unit->mdirty[unit->drvnum & 1u] != 0u) > DOS_SLICE_SECTORS) {
-            return true;
-        }
-        if (++*hops > DOS_MAX_BAM_HOPS) {
+        if (++hops > DOS_MAX_BAM_HOPS) {
             dos_stall(ctx);
         }
         rdnbam(ctx);
@@ -149,29 +141,7 @@ static bool setmap_run(dos_ctx_t* const ctx, const bool sliced, uint8_t* const h
     if (unit->track < unit->bufs[unit->bmpnt_buf][unit->lotrk]) {
         dos_cmder2(ctx, DOS_ERR_SYSTS);
     }
-    return false;
-}
-
-/** Ensure the BAM sector covering `unit->track` is resident and return its entry offset (`SETMAP`). */
-uint8_t dos_setmap(dos_ctx_t* const ctx) {
-    // ROM sources:
-    // https://github.com/mist64/cbmsrc/blob/01bd60f162ef92212ef0cb67546ae8f42be34168/DOS_8250/frets#L95
-    // https://github.com/mist64/cbmsrc/blob/01bd60f162ef92212ef0cb67546ae8f42be34168/DOS_4040/tstfnd#L12
-    //
-    // Bounded native callers run the complete traversal before selecting the track entry.
-    uint8_t hops = 0u;
-    (void)setmap_run(ctx, false, &hops);
-    return dos_mbam(ctx, ctx->unit->track, NULL);
-}
-
-/** Select a chain block's BAM within the slice budget, retaining the cyclic-map guard across yields. */
-bool dos_setmap_sliced(dos_ctx_t* const ctx) {
-    // ROM sources:
-    // https://github.com/mist64/cbmsrc/blob/01bd60f162ef92212ef0cb67546ae8f42be34168/DOS_8250/frets#L95
-    // https://github.com/mist64/cbmsrc/blob/01bd60f162ef92212ef0cb67546ae8f42be34168/DOS_4040/tstfnd#L12
-    //
-    // DELFIL resets map_hops for each link and calls FRETS only after this traversal completes.
-    return setmap_run(ctx, true, &ctx->unit->bulk.map_hops);
+    return dos_mbam(ctx, unit->track, NULL);
 }
 
 /** Set `unit->jobnum = DOS_BAM0_BUF + unit->drvnum` (`SETBJ`). */

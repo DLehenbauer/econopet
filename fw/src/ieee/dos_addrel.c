@@ -98,7 +98,7 @@ bool dos_addr1_preflight(dos_ctx_t* const ctx, bool* const one_more_out) {
     return true;
 }
 
-/** Step `AR45/AR50..AR70` within `DOS_SLICE_SECTORS`, returning true if more slices remain. */
+/** Step `AR45/AR50..AR70` across `DOS_SLICE_SECTORS` outer iterations, returning true if more slices remain. */
 bool dos_addrel_loop(dos_ctx_t* const ctx, bool* const one_more, bool* const finish_tail) {
     // ROM sources:
     // https://github.com/mist64/cbmsrc/blob/01bd60f162ef92212ef0cb67546ae8f42be34168/DOS_4040/addrel#L99
@@ -109,52 +109,45 @@ bool dos_addrel_loop(dos_ctx_t* const ctx, bool* const one_more, bool* const fin
     // via `PUTSS` until `(GRPNUM, SSNUM, SSIND)` is reached, and writes the final side sector
     // and BAM before repositioning via `FNDREL -> DBLBUF -> SSPOS -> POSITN`.
     dos_unit_t* const unit = ctx->unit;
-    dos_rel_bulk_t* const grow = &unit->bulk.rel;
     while (!*finish_tail) {
-        if (grow->phase == DOS_REL_GROW_BLOCK) {
-            // Allocation may flush and replace the cached BAM, so start each block with a full budget.
-            if (ctx->sector_io_count != 0u) {
-                return true;
-            }
-            if (*one_more) {
-                dos_dblbuf(ctx);
-                dos_sethdr(unit);
-                dos_nulbuf(ctx);
-                dos_nullnk(unit);
-            } else {
-                dos_dblbuf(ctx);
-                dos_sethdr(unit);
-                dos_nxtts(ctx);
-                dos_setlnk(unit);
-                dos_nulbuf(ctx);
-            }
-
-            dos_wrtout(ctx);
-            dos_getlnk(unit);
-            grow->link_trk = unit->track;
-            grow->link_sec = unit->sector;
-            dos_gethdr(unit);
-            grow->hdr_sec = unit->sector;
-            grow->hdr_trk = unit->track;
-            grow->phase = dos_gsspn(unit) == 0u ? DOS_REL_GROW_SIDE : DOS_REL_GROW_PUTSS;
+        // Yield at the outer block boundary (and start any `NEWSS` block on a fresh slice).
+        const bool needs_newss = unit->buftab[dos_ss_slot(unit)] == 0u;
+        if (ctx->sector_io_count >= DOS_SLICE_SECTORS || (needs_newss && ctx->sector_io_count != 0u)) {
+            return true;
+        }
+        if (*one_more) {
+            dos_dblbuf(ctx);
+            dos_sethdr(unit);
+            dos_nulbuf(ctx);
+            dos_nullnk(unit);
+        } else {
+            dos_dblbuf(ctx);
+            dos_sethdr(unit);
+            dos_nxtts(ctx);
+            dos_setlnk(unit);
+            dos_nulbuf(ctx);
         }
 
-        if (grow->phase == DOS_REL_GROW_SIDE) {
-            if (dos_newss(ctx)) {
-                return true;
-            }
+        dos_wrtout(ctx);
+        dos_getlnk(unit);
+        const uint8_t link_trk = unit->track;
+        const uint8_t link_sec = unit->sector;
+        dos_gethdr(unit);
+        const uint8_t hdr_sec = unit->sector;
+        const uint8_t hdr_trk = unit->track;
+
+        if (dos_gsspn(unit) == 0u) {
+            dos_newss(ctx);
             dos_setssp(unit, DOS_REL_POINTER_OFFSET);
             ++unit->r0;
-            grow->phase = DOS_REL_GROW_PUTSS;
         }
 
-        dos_putss(unit, grow->hdr_trk);
-        dos_putss(unit, grow->hdr_sec);
-        unit->sector = grow->link_sec;
-        unit->track = grow->link_trk;
-        grow->phase = DOS_REL_GROW_BLOCK;
+        dos_putss(unit, hdr_trk);
+        dos_putss(unit, hdr_sec);
+        unit->sector = link_sec;
+        unit->track = link_trk;
 
-        if (grow->link_trk == 0u) {
+        if (link_trk == 0u) {
             *finish_tail = true;
             break;
         }
@@ -178,24 +171,19 @@ bool dos_addrel_loop(dos_ctx_t* const ctx, bool* const one_more, bool* const fin
     }
 
     // `AR65..AR70`: write final side sector + BAM and reposition to target record.
-    if (grow->phase != DOS_REL_GROW_POSITION) {
-        if (ctx->sector_io_count != 0u) {
-            return true;
-        }
-        const uint8_t end_ptr = dos_gsspn(unit);
-        dos_ssdir(unit, 0u);
-        uint8_t* const ss_page = unit->bufs[unit->dirbuf_buf];
-        ss_page[0] = 0u;
-        ss_page[1] = (uint8_t)(end_ptr - 1u);
-        dos_wrtss(ctx);
-        (void)dos_watjob(ctx, dos_ss_slot(unit));
-        dos_mapout(ctx);
-        dos_fndrel(unit);
-        dos_dblbuf(ctx);
-        // Repositioning can read both data buffers. Do not combine it with metadata writes.
-        grow->phase = DOS_REL_GROW_POSITION;
+    if (ctx->sector_io_count != 0u) {
         return true;
     }
+    const uint8_t end_ptr = dos_gsspn(unit);
+    dos_ssdir(unit, 0u);
+    uint8_t* const ss_page = unit->bufs[unit->dirbuf_buf];
+    ss_page[0] = 0u;
+    ss_page[1] = (uint8_t)(end_ptr - 1u);
+    dos_wrtss(ctx);
+    (void)dos_watjob(ctx, dos_ss_slot(unit));
+    dos_mapout(ctx);
+    dos_fndrel(unit);
+    dos_dblbuf(ctx);
     if (dos_sspos(ctx)) {
         dos_setflg(unit, DOS_LRF);
         dos_cmderr(ctx, DOS_ERR_NOREC);
@@ -213,7 +201,6 @@ void dos_adrels(dos_ctx_t* const ctx) {
     // `ADRELS` (and 4040's inline `ADDREL` prologue) runs `SETDRN`, `SSEND`, and `POSBUF`,
     // saves `(GRPNUM, SSNUM, SSIND)` into `(R5/R3, R0, R1)`, and clears `RECPTR = 0`.
     dos_unit_t* const unit = ctx->unit;
-    unit->bulk.rel = (dos_rel_bulk_t){0};
     dos_setdrn(unit);
     dos_ssend(ctx);
     dos_posbuf(ctx);

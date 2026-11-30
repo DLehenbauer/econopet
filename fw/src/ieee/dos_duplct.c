@@ -73,7 +73,10 @@ void dos_duplicate_work(dos_ctx_t* const ctx) {
         }
 
         if (unit->bulk.phase == 0u) {
-            // `SETRH`: assign up to 11 descending sectors into buffers `10` down to `temp2`.
+            // `SETRH` + `READS`: assign up to 11 descending sectors into buffers `10..temp2` and read them.
+            if (ctx->sector_io_count != 0u && ctx->sector_io_count + 11u > DOS_SLICE_SECTORS) {
+                return;
+            }
             unit->track = trk;
             int sec = (int)unit->bulk.u.duplicate.next_sector;
             int temp2 = 10;
@@ -92,30 +95,22 @@ void dos_duplicate_work(dos_ctx_t* const ctx) {
             }
             unit->bulk.u.duplicate.next_sector = sec < 0 ? 0xffu : (uint8_t)sec;
             unit->bulk.u.duplicate.temp2 = (uint8_t)temp2;
-            unit->bulk.u.duplicate.buf_idx = (uint8_t)temp2;
+            for (uint8_t b = (uint8_t)temp2; b <= 10u; ++b) {
+                dos_setjob(ctx, (uint8_t)(DOS_JOB_READ | src_drv), b);
+            }
+            for (uint8_t b = (uint8_t)temp2; b <= 10u; ++b) {
+                (void)dos_watjob(ctx, b);
+            }
             unit->bulk.phase = 1u;
         }
 
         if (unit->bulk.phase == 1u) {
-            while (unit->bulk.u.duplicate.buf_idx <= 10u) {
-                if (ctx->sector_io_count >= DOS_SLICE_SECTORS) {
-                    return;
-                }
-                dos_setjob(ctx, (uint8_t)(DOS_JOB_READ | src_drv), unit->bulk.u.duplicate.buf_idx++);
+            const unsigned int batch = 11u - unit->bulk.u.duplicate.temp2;
+            if (ctx->sector_io_count != 0u && ctx->sector_io_count + batch > DOS_SLICE_SECTORS) {
+                return;
             }
             for (uint8_t b = unit->bulk.u.duplicate.temp2; b <= 10u; ++b) {
-                (void)dos_watjob(ctx, b);
-            }
-            unit->bulk.u.duplicate.buf_idx = unit->bulk.u.duplicate.temp2;
-            unit->bulk.phase = 2u;
-        }
-
-        if (unit->bulk.phase == 2u) {
-            while (unit->bulk.u.duplicate.buf_idx <= 10u) {
-                if (ctx->sector_io_count >= DOS_SLICE_SECTORS) {
-                    return;
-                }
-                dos_setjob(ctx, (uint8_t)(DOS_JOB_WRITE | dst_drv), unit->bulk.u.duplicate.buf_idx++);
+                dos_setjob(ctx, (uint8_t)(DOS_JOB_WRITE | dst_drv), b);
             }
             for (uint8_t b = unit->bulk.u.duplicate.temp2; b <= 10u; ++b) {
                 (void)dos_watjob(ctx, b);

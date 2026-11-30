@@ -148,7 +148,7 @@ void dos_copy_work(dos_ctx_t* const ctx) {
         }
 
         if (sub_phase == 1u) {
-            while (ctx->sector_io_count + 2u <= DOS_SLICE_SECTORS) {
+            while (ctx->sector_io_count < DOS_SLICE_SECTORS) {
                 unit->sa = DOS_IRSA;
                 (void)dos_fndrch(unit);
                 const uint8_t before_act = dos_getact(unit);

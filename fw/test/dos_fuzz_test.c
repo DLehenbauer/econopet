@@ -753,14 +753,17 @@ static bool fuzz_disk_flush(void* const ctx) {
     return true;
 }
 
+static void assert_status_parity(const dos_unit_t* unit, unsigned int sess, unsigned int step, const char* desc);
+
 /** Compare corrupt 8250 RDLG table overruns across each mirrored SRAM bank boundary. */
 START_TEST(rdlg_mirrors_differential) {
     static const struct {
         uint8_t side, mirror_slot, group;
         uint16_t mirror_address;
+        bool expect_controller_error;
     } cases[] = {
-        {6u, 3u, 255u, 0x2000u},  {6u, 3u, 254u, 0x2000u},         {10u, 7u, 255u, 0x3000u},
-        {10u, 7u, 254u, 0x3000u}, {2u, DOS_UNUSED, 254u, 0x1000u},
+        {6u, 3u, 255u, 0x2000u, false},  {6u, 3u, 254u, 0x2000u, false},        {10u, 7u, 255u, 0x3000u, false},
+        {10u, 7u, 254u, 0x3000u, false}, {2u, DOS_UNUSED, 255u, 0x1000u, true}, {2u, DOS_UNUSED, 254u, 0x1000u, false},
     };
     for (unsigned int i = 0u; i < count_of(cases); ++i) {
         prepare(2u, "RDLG mirrors");
@@ -798,6 +801,10 @@ START_TEST(rdlg_mirrors_differential) {
                 unit.bufs[cases[i].mirror_slot][2] = 1u;
                 rom_oracle_write(&oracle, cases[i].mirror_address + 2u, 1u);
             }
+        } else if (!cases[i].expect_controller_error) {
+            // Clear `$1001` (`DELAY`) so `GRPNUM = 255` skips to `254` and reads `$1000` (`TICK = 3`) as the sector.
+            unit.controller_prefix[1] = 0u;
+            rom_oracle_write(&oracle, 0x1001u, 0u);
         }
         if (cases[i].group == 254u) {
             unit.bufs[cases[i].side][255] = 39u;
@@ -806,16 +813,29 @@ START_TEST(rdlg_mirrors_differential) {
         rom_oracle_write(&oracle, rom_oracle_symbol(&oracle, "DSKID"), 0u);
         rom_oracle_write(&oracle, rom_oracle_symbol(&oracle, "DSKID") + 1u, 0u);
 
-        // Compare both selected coordinates after the native READ, including the controller-prefix mirror.
+        // Compare both selected coordinates and status after `RDLG`, including cold-boot `$1000..$1002`
+        // (`$03,$0E,$2D`).
         dos_ctx_t ctx = {.unit = &unit, .media = &bank, .unit_index = 0u, .trap_armed = true};
-        ck_assert_int_eq(setjmp(ctx.cmderr_env), 0);
-        dos_rdlg(&ctx);
-        ck_assert_int_eq(rom_oracle_call_addr(&oracle, rom_oracle_symbol(&oracle, "RDLG")), ROM_ORACLE_RETURNED);
+        const int trapped = setjmp(ctx.cmderr_env);
+        if (trapped == 0) {
+            dos_rdlg(&ctx);
+        }
+        const rom_oracle_result_t ores = rom_oracle_call_addr(&oracle, rom_oracle_symbol(&oracle, "RDLG"));
         const uint16_t header = rom_oracle_symbol(&oracle, "HDRS") + cases[i].side * 8u;
+        ck_assert_int_eq(trapped != 0, cases[i].expect_controller_error);
+        ck_assert_int_eq(ores, cases[i].expect_controller_error ? ROM_ORACLE_IDLE : ROM_ORACLE_RETURNED);
         ck_assert_uint_eq(unit.grpnum, cases[i].group);
         ck_assert_uint_eq(unit.grpnum, rom_oracle_read(&oracle, rom_oracle_symbol(&oracle, "GRPNUM")));
         ck_assert_uint_eq(unit.hdr_ts[cases[i].side][0], rom_oracle_read(&oracle, header + 2u));
         ck_assert_uint_eq(unit.hdr_ts[cases[i].side][1], rom_oracle_read(&oracle, header + 3u));
+        if (cases[i].expect_controller_error) {
+            ck_assert_uint_eq(unit.hdr_ts[cases[i].side][0], 14u);
+            ck_assert_uint_eq(unit.hdr_ts[cases[i].side][1], 45u);
+            assert_status_parity(&unit, 0u, i, "RDLG controller prefix error");
+        } else if (cases[i].mirror_slot == DOS_UNUSED) {
+            ck_assert_uint_eq(unit.hdr_ts[cases[i].side][0], 39u);
+            ck_assert_uint_eq(unit.hdr_ts[cases[i].side][1], 3u);
+        }
         free(disk.bytes);
     }
 }

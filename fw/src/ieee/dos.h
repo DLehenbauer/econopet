@@ -93,25 +93,11 @@ typedef struct {
     unsigned int length;
 } dos_status_progress_t;
 
-/** Host continuation for ADDREL and NEWSS, kept separate from the native ROM tables. */
-typedef struct {
-    /** Current ADDREL and NEWSS continuation phases. */
-    uint8_t phase, ss_phase;
-    /** Data block's forward link and own coordinates retained while NEWSS yields. */
-    uint8_t link_trk, link_sec, hdr_trk, hdr_sec;
-    /** NEWSS peer-table position, remaining peer index, and new side-sector coordinates. */
-    uint8_t ss_pos, ss_next, ss_trk, ss_sec;
-} dos_rel_bulk_t;
-
-/** Compact continuation state reserved for the bounded O(N)-sector outer loops. */
+/** Compact continuation state reserved for cooperative O(N)-sector outer loops. */
 typedef struct {
     uint8_t kind;
     uint8_t phase;
     uint16_t visited[2];
-    /** DELFIL progress and BAM hops retained across a budgeted map selection. */
-    uint8_t chain_phase, map_hops;
-    /** REL subroutine progress survives parking a COPY continuation in the union. */
-    dos_rel_bulk_t rel;
     union {
         struct {
             uint8_t drive;
@@ -124,7 +110,6 @@ typedef struct {
             uint8_t track;
             uint8_t next_sector;
             uint8_t temp2;
-            uint8_t buf_idx;
         } duplicate;
         struct {
             uint8_t saved[8];
@@ -151,8 +136,6 @@ typedef struct {
             uint8_t addfil_sec;
             uint8_t addfil_type;
             bool need_srchst;
-            /** Resume SRRE's directory reread before continuing SEARCH. */
-            bool need_srre;
             bool rel_one_more;
             bool rel_finish_tail;
             bool is_cpydtd;
@@ -317,7 +300,7 @@ dos_status_progress_t dos_status_progress(const dos_unit_t* unit);
 void dos_open(dos_unit_t* unit, dos_media_bank_t* media, unsigned int index, uint8_t secondary, const uint8_t* name,
               unsigned int length);
 
-/** Advance one bounded (`<= 4` sector I/Os) cooperative work slice. */
+/** Advance one cooperative O(N)-sector bulk work slice. */
 void dos_work(dos_unit_t* unit, dos_media_bank_t* media);
 
 /** Close `secondary` (`0..15`), returning false while `@:` `DELFIL` remains pending or on error. */

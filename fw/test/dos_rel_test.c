@@ -716,6 +716,74 @@ START_TEST(test_rel_growth_slice_budget) {
 }
 END_TEST
 
+/** Exercise multi-slice fragmented D82 REL allocation across distant BAM pages and retain the deferred write. */
+START_TEST(test_rel_fragmented_growth_slice_budget) {
+    const unsigned int format = 2u;
+    const bool side_sector_boundary = _i != 0;
+    const unsigned int record = side_sector_boundary ? 125u : 25u;
+    rel_disk_t disk;
+    dos_media_bank_t bank = {0};
+    mount_formatted(&bank, &disk, format, 0u);
+
+    // A low-side extent ends just before allocation crosses to the last BAM page.
+    for (unsigned int part = 0u; part < 4u; ++part) {
+        uint8_t* const bam = disk_sector(&disk, format, 38u, part * 3u);
+        for (unsigned int track = bam[4]; track < bam[5]; ++track) {
+            memset(bam + 6u + (track - bam[4]) * 5u, 0, 5u);
+        }
+    }
+    uint8_t* const first_bam = disk_sector(&disk, format, 38u, 0u);
+    for (unsigned int track = 1u; track <= (side_sector_boundary ? 5u : 1u); ++track) {
+        uint8_t* const entry = first_bam + 6u + (track - 1u) * 5u;
+        const unsigned int free_sectors = side_sector_boundary ? (track == 5u ? 4u : 29u) : 1u;
+        entry[0] = free_sectors;
+        for (unsigned int sector = 0u; sector < free_sectors; ++sector) {
+            entry[1u + sector / 8u] |= 1u << (sector % 8u);
+        }
+    }
+    uint8_t* const initial = first_bam + 6u + (38u - 1u) * 5u;
+    initial[0] = 3u;
+    initial[1] = (1u << 1u) | (1u << 2u) | (1u << 4u);
+    for (unsigned int trk = 152u; trk <= 153u; ++trk) {
+        uint8_t* const distant = disk_sector(&disk, format, 38u, 9u) + 6u + (trk - 151u) * 5u;
+        distant[0] = 16u;
+        distant[1] = 0xffu;
+        distant[2] = 0xffu;
+    }
+
+    dos_unit_t unit;
+    dos_reset(&unit, DOS_MODEL_8250);
+    ck_assert_uint_ne(open_rel(&unit, &bank, 2u, 0u, "FRAGMENTED", 254u), DOS_UNUSED);
+    send_position(&unit, &bank, 2u, record, 1u);
+    dos_input_address(&unit, &bank, DOS_MODEL_8250, IEEE_CMD_SECONDARY(2u), true);
+    ck_assert(dos_listen_put(&unit, &bank, 'F', false));
+    unsigned int slices = 0u;
+    unsigned int max_io = 0u;
+    while (dos_work_pending(&unit)) {
+        const unsigned int before = disk.reads + disk.writes;
+        dos_work(&unit, &bank);
+        const unsigned int io = disk.reads + disk.writes - before;
+        if (io > max_io) {
+            max_io = io;
+        }
+        ck_assert(!dos_stalled(&unit));
+        ck_assert_uint_lt(++slices, 4096u);
+    }
+    ck_assert_uint_gt(slices, 0u);
+    ck_assert_uint_le(max_io, DOS_SLICE_SECTORS + DOS_MAX_BAM_HOPS + 2u);
+    ck_assert(dos_close(&unit, &bank, DOS_MODEL_8250, 2u));
+    dos_reset(&unit, DOS_MODEL_8250);
+    const uint8_t channel = open_rel(&unit, &bank, 2u, 0u, "FRAGMENTED", -1);
+    ck_assert_uint_ne(channel, DOS_UNUSED);
+    send_position(&unit, &bank, 2u, record, 1u);
+    uint8_t output[2] = {0};
+    ck_assert_uint_eq(read_record(&unit, &bank, channel, output, sizeof(output)), 1u);
+    ck_assert_uint_eq(output[0], 'F');
+    ck_assert(dos_close(&unit, &bank, DOS_MODEL_8250, 2u));
+    free(disk.bytes);
+}
+END_TEST
+
 /** Bug 1 regression: `B-R`, `B-W`, `U1`, `U2`, `B-P` on open/modified REL channels never corrupt memory; `SA 14` ->
  * `70`. */
 START_TEST(test_rel_block_commands_memory_safety_and_sa14_rejection) {
@@ -772,6 +840,7 @@ Suite* dos_rel_suite(void) {
     tcase_add_loop_test(core, test_rel_snapshot_stage_forbid_writes_and_partial_get, 0, 3);
     tcase_add_loop_test(core, test_rel_side_and_8250_super_side_growth_and_finalize, 0, 3);
     tcase_add_loop_test(core, test_rel_growth_slice_budget, 0, 3);
+    tcase_add_loop_test(core, test_rel_fragmented_growth_slice_budget, 0, 2);
     tcase_add_loop_test(core, test_rel_block_commands_memory_safety_and_sa14_rejection, 0, 30);
     suite_add_tcase(suite, core);
     return suite;

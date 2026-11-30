@@ -113,13 +113,6 @@ bool dos_addfil_start(dos_ctx_t* const ctx, const dos_addfil_caller_t caller, co
         }
     }
 
-    // Reserve the reread/write pair, or a fresh budget for allocation, BAM replacement, and both writes.
-    const unsigned int tail_io = found_slot ? (unit->delsec != unit->sector ? 2u : 1u) : DOS_SLICE_SECTORS;
-    if (ctx->sector_io_count + tail_io > DOS_SLICE_SECTORS) {
-        unit->bulk.kind = DOS_BULK_GROW_OR_SCAN;
-        unit->bulk.phase = found_slot ? DOS_SCAN_ADDFIL_WRITE : DOS_SCAN_ADDFIL_EXTEND;
-        goto park_addfil;
-    }
     if (!found_slot) {
         dos_nxdrbk(ctx);
         allocated_dir_block = true;
@@ -153,9 +146,9 @@ void dos_addfil_after_scan(dos_ctx_t* const ctx, const bool found_slot) {
     // https://github.com/mist64/cbmsrc/blob/01bd60f162ef92212ef0cb67546ae8f42be34168/DOS_4040/addfil#L4
     // https://github.com/mist64/cbmsrc/blob/01bd60f162ef92212ef0cb67546ae8f42be34168/DOS_8250/addfil#L4
     //
-    // Resumes `AF15..AF50` after `DOS_SCAN_ADDFIL` completes, extending the
-    // directory via `NXDRBK` when no deleted slot was found and resuming the
-    // interrupted `OPEN`, `COPY`, or `CPYDTD` caller.
+    // Resumes `AF15..AF50` after `DOS_SCAN_ADDFIL` completes, reconstructing `IRSA`'s
+    // active directory coordinates via `CURBLK`, extending the directory via `NXDRBK`
+    // when no deleted slot was found, and resuming the `OPEN`, `COPY`, or `CPYDTD` caller.
     dos_unit_t* const unit = ctx->unit;
     const dos_addfil_caller_t caller = (dos_addfil_caller_t)unit->bulk.u.scan.addfil_caller;
     const uint8_t saved_sa = unit->bulk.u.scan.addfil_sa;
@@ -166,15 +159,11 @@ void dos_addfil_after_scan(dos_ctx_t* const ctx, const bool found_slot) {
     uint8_t saved_cpydtd[8];
     memcpy(saved_cpydtd, unit->bulk.u.scan.saved_cpydtd, sizeof(saved_cpydtd));
 
+    unit->sa = DOS_IRSA;
+    dos_curblk(unit);
     const uint8_t target_drv = unit->model == DOS_MODEL_4040 ? (unit->fildat[0] & 1u) : (unit->fildrv[0] & 1u);
     unit->drvnum = target_drv;
-    // Keep the scan result and saved caller registers without rescanning or publishing twice.
-    const unsigned int tail_io = found_slot ? (unit->delsec != unit->sector ? 2u : 1u) : DOS_SLICE_SECTORS;
-    if (ctx->sector_io_count + tail_io > DOS_SLICE_SECTORS) {
-        unit->bulk.kind = DOS_BULK_GROW_OR_SCAN;
-        unit->bulk.phase = found_slot ? DOS_SCAN_ADDFIL_WRITE : DOS_SCAN_ADDFIL_EXTEND;
-        return;
-    }
+
     bool allocated_dir_block = false;
     if (!found_slot) {
         dos_nxdrbk(ctx);

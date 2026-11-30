@@ -99,91 +99,60 @@ void dos_new_metadata_work(dos_ctx_t* const ctx) {
         return;
     }
 
-    // DOS 2.7 `N110..N160` split across bounded `<= 4`-sector metadata phases `2..7`.
-    for (;;) {
-        if (unit->bulk.phase == 2u) {
-            if (ctx->sector_io_count != 0u) {
-                return;
-            }
-            dos_newmap(ctx);
-            unit->bulk.phase = 3u;
-        }
-        if (unit->bulk.phase == 3u) {
-            if (ctx->sector_io_count > DOS_SLICE_SECTORS - 2u) {
-                return;
-            }
-            dos_setbmp(unit);
-            dos_setbj(unit);
-            dos_clrbam(unit);
-            unit->track = unit->dirtrk;
-            unit->sector = 1u;
-            unit->bufs[unit->bmpnt_buf][1] = 0xffu;
-            (void)dos_drtwrt(ctx);
-
-            trnhdr(unit);
-            --unit->sector;
-            dos_seth(unit, unit->jobnum);
-            unit->track = 0u;
-            unit->r0 = 0u;
-            uint8_t* const hdr_page = unit->bufs[unit->bmpnt_buf];
-            hdr_page[0] = unit->bamtrk[0];
-            hdr_page[1] = unit->bamsec[0];
-            hdr_page[2] = unit->vernum;
-            hdr_page[3] = 0u;
-            hdr_page[5] = 0u;
-            (void)dos_dowrit(ctx);
-            unit->bulk.phase = 4u;
-        }
-        if (unit->bulk.phase == 4u) {
-            if (ctx->sector_io_count != 0u) {
-                return;
-            }
-            unit->track = unit->dirtrk;
-            unit->sector = 0u;
-            dos_setbmp(unit);
-            dos_usedts(ctx);
-            dos_opnird(ctx);
-            unit->bulk.visited[0] = 0u;
-            unit->bulk.phase = 5u;
-        }
-        if (unit->bulk.phase == 5u) {
-            unit->sa = DOS_IRSA;
-            (void)dos_fndrch(unit);
-            while (unit->bulk.visited[0] < 8u) {
-                if (ctx->sector_io_count >= DOS_SLICE_SECTORS) {
-                    return;
-                }
-                dos_setpnt(unit, 0u);
-                unit->track = dos_getbyt(unit, NULL);
-                unit->sector = dos_getbyt(unit, NULL);
-                if (unit->track == 0u) {
-                    break;
-                }
-                ++unit->bulk.visited[0];
-                dos_usedts(ctx);
-                (void)dos_nxtbuf(ctx);
-            }
-            if (ctx->sector_io_count >= DOS_SLICE_SECTORS) {
-                unit->bulk.phase = 6u;
-                return;
-            }
-            dos_scrbam(ctx);
-            unit->bulk.phase = 7u;
-        }
-        if (unit->bulk.phase == 6u) {
-            dos_scrbam(ctx);
-            unit->bulk.phase = 7u;
-        }
-        if (unit->bulk.phase == 7u) {
-            if (ctx->sector_io_count != 0u) {
-                return;
-            }
-            unit->bulk.kind = DOS_BULK_NONE;
-            dos_nf05(ctx);
-            dos_endcmd(ctx);
+    // DOS 2.7 `N110..N160`: write empty BAM and directory sectors (`phase == 2`, `<= 6` writes),
+    // then mark `(39, 0) -> BAM -> (39, 1)` used, flush, and reload via `NF05` (`phase == 3`, `<= 11` I/Os).
+    if (unit->bulk.phase == 2u) {
+        if (ctx->sector_io_count + 6u > DOS_SLICE_SECTORS) {
             return;
         }
+        dos_newmap(ctx);
+        dos_setbmp(unit);
+        dos_setbj(unit);
+        dos_clrbam(unit);
+        unit->track = unit->dirtrk;
+        unit->sector = 1u;
+        unit->bufs[unit->bmpnt_buf][1] = 0xffu;
+        (void)dos_drtwrt(ctx);
+
+        trnhdr(unit);
+        --unit->sector;
+        dos_seth(unit, unit->jobnum);
+        unit->track = 0u;
+        unit->r0 = 0u;
+        uint8_t* const hdr_page = unit->bufs[unit->bmpnt_buf];
+        hdr_page[0] = unit->bamtrk[0];
+        hdr_page[1] = unit->bamsec[0];
+        hdr_page[2] = unit->vernum;
+        hdr_page[3] = 0u;
+        hdr_page[5] = 0u;
+        (void)dos_dowrit(ctx);
+        unit->bulk.phase = 3u;
     }
+
+    if (ctx->sector_io_count != 0u && ctx->sector_io_count + 11u > DOS_SLICE_SECTORS) {
+        return;
+    }
+    unit->bulk.kind = DOS_BULK_NONE;
+    unit->track = unit->dirtrk;
+    unit->sector = 0u;
+    dos_setbmp(unit);
+    dos_usedts(ctx);
+    dos_opnird(ctx);
+    unit->sa = DOS_IRSA;
+    (void)dos_fndrch(unit);
+    for (unsigned int hops = 0u; hops < 8u; ++hops) {
+        dos_setpnt(unit, 0u);
+        unit->track = dos_getbyt(unit, NULL);
+        unit->sector = dos_getbyt(unit, NULL);
+        if (unit->track == 0u) {
+            break;
+        }
+        dos_usedts(ctx);
+        (void)dos_nxtbuf(ctx);
+    }
+    dos_scrbam(ctx);
+    dos_nf05(ctx);
+    dos_endcmd(ctx);
 }
 
 /** Transfer disk label, ID, and `'2A'`/`'2C'` version into `DIRBUF` (`TRNHDR`). */

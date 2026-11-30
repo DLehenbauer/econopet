@@ -24,29 +24,22 @@ void dos_commands_work(dos_ctx_t* const ctx) {
         return;
     case DOS_BULK_CHAIN: {
         const uint8_t phase = unit->bulk.phase;
-        const uint8_t base_phase = phase & 0x7fu;
-        if (base_phase == CHAIN_SCRATCH_SIDE || base_phase == CHAIN_SCRATCH_DATA) {
+        if (phase == CHAIN_SCRATCH_SIDE || phase == CHAIN_SCRATCH_DATA) {
             if (dos_delfil_step(ctx)) {
                 return;
             }
             unit->bulk.kind = DOS_BULK_NONE;
-            dos_scratch_loop(ctx, base_phase == CHAIN_SCRATCH_SIDE, base_phase == CHAIN_SCRATCH_DATA);
+            dos_scratch_loop(ctx, phase == CHAIN_SCRATCH_SIDE, phase == CHAIN_SCRATCH_DATA);
             return;
         }
-        if (base_phase == CHAIN_VALIDATE_SIDE || base_phase == CHAIN_VALIDATE_DATA ||
-            base_phase == CHAIN_VALIDATE_DIR) {
-            if ((phase & 0x80u) != 0u) {
-                dos_opnird(ctx);
-                unit->bulk.visited[0] = 1u;
-                unit->bulk.phase = base_phase;
-            }
+        if (phase == CHAIN_VALIDATE_SIDE || phase == CHAIN_VALIDATE_DATA || phase == CHAIN_VALIDATE_DIR) {
             if (dos_validate_chain_step(ctx)) {
                 return;
             }
             unit->bulk.kind = DOS_BULK_NONE;
-            if (base_phase == CHAIN_VALIDATE_SIDE) {
+            if (phase == CHAIN_VALIDATE_SIDE) {
                 dos_validate_loop(ctx, true, true, false);
-            } else if (base_phase == CHAIN_VALIDATE_DATA) {
+            } else if (phase == CHAIN_VALIDATE_DATA) {
                 dos_validate_loop(ctx, true, false, true);
             } else if (ctx->sector_io_count != 0u) {
                 unit->bulk.kind = DOS_BULK_CHAIN;
@@ -160,7 +153,6 @@ bool dos_srchst_sliced(dos_ctx_t* const ctx, const dos_scan_phase_t phase, bool*
     // Runs `SRCHST`, yielding into `DOS_BULK_GROW_OR_SCAN` when `DOS_SLICE_SECTORS` is reached.
     dos_unit_t* const unit = ctx->unit;
     unit->bulk.u.scan.need_srchst = false;
-    unit->bulk.u.scan.need_srre = false;
     if (ctx->sector_io_count >= DOS_SLICE_SECTORS) {
         unit->bulk.u.scan.need_srchst = true;
         return arm_scan_yield(unit, phase, DOS_DIR_YIELD);
@@ -182,11 +174,6 @@ bool dos_srre_sliced(dos_ctx_t* const ctx, const dos_scan_phase_t phase, bool* c
     // Runs `SRRE`, yielding into `DOS_BULK_GROW_OR_SCAN` when `DOS_SLICE_SECTORS` is reached.
     dos_unit_t* const unit = ctx->unit;
     unit->bulk.u.scan.need_srchst = false;
-    unit->bulk.u.scan.need_srre = false;
-    if (ctx->sector_io_count > DOS_SLICE_SECTORS - 2u) {
-        unit->bulk.u.scan.need_srre = true;
-        return arm_scan_yield(unit, phase, DOS_DIR_YIELD);
-    }
     const dos_dir_result_t res = dos_srre_internal(ctx, true);
     if (arm_scan_yield(unit, phase, res)) {
         return true;
@@ -205,7 +192,6 @@ bool dos_search_sliced(dos_ctx_t* const ctx, const dos_scan_phase_t phase, bool*
     // `DOS_BULK_GROW_OR_SCAN` when `NXTBUF` reaches `DOS_SLICE_SECTORS`.
     dos_unit_t* const unit = ctx->unit;
     unit->bulk.u.scan.need_srchst = false;
-    unit->bulk.u.scan.need_srre = false;
     const dos_dir_result_t res = dos_search_internal(ctx, true);
     if (arm_scan_yield(unit, phase, res)) {
         return true;
@@ -220,14 +206,12 @@ bool dos_lookup_sliced(dos_ctx_t* const ctx, const dos_scan_phase_t phase) {
     // https://github.com/mist64/cbmsrc/blob/01bd60f162ef92212ef0cb67546ae8f42be34168/DOS_4040/lookup#L67
     // https://github.com/mist64/cbmsrc/blob/01bd60f162ef92212ef0cb67546ae8f42be34168/DOS_8250/lookup#L78
     //
-    // Runs `LOOKUP` (`OPTSCH -> SRCHST -> LK20..LK30`), resetting the slice counter after
-    // `OPTSCH` so initial `OPNIRD` double-buffering runs before the first yield check.
+    // Runs `LOOKUP` (`OPTSCH -> SRCHST -> LK20..LK30`), yielding at outer directory
+    // sector boundaries once `DOS_SLICE_SECTORS` is reached.
     dos_unit_t* const unit = ctx->unit;
     dos_optsch(ctx);
-    ctx->sector_io_count = 0u;
     unit->delind = 0u;
     unit->bulk.u.scan.need_srchst = false;
-    unit->bulk.u.scan.need_srre = false;
     return arm_scan_yield(unit, phase, dos_lookup_run(ctx, dos_srchst_internal(ctx, true), true));
 }
 
@@ -239,10 +223,8 @@ bool dos_ffst_sliced(dos_ctx_t* const ctx, const dos_scan_phase_t phase) {
     //
     // Runs `FFST`, yielding into `DOS_BULK_GROW_OR_SCAN` when `DOS_SLICE_SECTORS` is reached.
     dos_unit_t* const unit = ctx->unit;
-    ctx->sector_io_count = 0u;
     unit->delind = 0u;
     unit->bulk.u.scan.need_srchst = false;
-    unit->bulk.u.scan.need_srre = false;
     const dos_dir_result_t cur = dos_srchst_internal(ctx, true);
     if (cur == DOS_DIR_END) {
         unit->found = 0u;
@@ -259,12 +241,6 @@ bool dos_ffre_sliced(dos_ctx_t* const ctx, const dos_scan_phase_t phase) {
     // Runs `FFRE`, yielding into `DOS_BULK_GROW_OR_SCAN` when `DOS_SLICE_SECTORS` is reached.
     dos_unit_t* const unit = ctx->unit;
     unit->bulk.u.scan.need_srchst = false;
-    unit->bulk.u.scan.need_srre = false;
-    // SRRE reopens a double-buffered directory reader before SEARCH checks its budget.
-    if (ctx->sector_io_count > DOS_SLICE_SECTORS - 2u) {
-        unit->bulk.u.scan.need_srre = true;
-        return arm_scan_yield(unit, phase, DOS_DIR_YIELD);
-    }
     return arm_scan_yield(unit, phase, dos_fndfil_run(ctx, dos_srre_internal(ctx, true), true));
 }
 
@@ -274,19 +250,15 @@ dos_dir_result_t dos_scan_step(dos_ctx_t* const ctx) {
     // https://github.com/mist64/cbmsrc/blob/01bd60f162ef92212ef0cb67546ae8f42be34168/DOS_4040/lookup#L67
     // https://github.com/mist64/cbmsrc/blob/01bd60f162ef92212ef0cb67546ae8f42be34168/DOS_8250/lookup#L78
     //
-    // Resumes a yielded directory scan (pending `SRCHST`/`SRRE`, else `SEARCH`
-    // on open `IRSA`) and dispatches to raw `SRCHST`/`SEARCH` (`VALIDATE`,
-    // `ADDFIL`), `LOOKUP` (`LK05..LK30`), or `FNDFIL` (`FF25..FF40`).
+    // Resumes a yielded directory scan (pending `SRCHST`, else `SEARCH` on open `IRSA`)
+    // and dispatches to raw `SRCHST`/`SEARCH` (`VALIDATE`, `ADDFIL`), `LOOKUP`
+    // (`LK05..LK30`), or `FNDFIL` (`FF25..FF40`).
     dos_unit_t* const unit = ctx->unit;
     const dos_scan_phase_t phase = (dos_scan_phase_t)unit->bulk.phase;
     const bool start_fresh = unit->bulk.u.scan.need_srchst;
-    const bool reread = unit->bulk.u.scan.need_srre;
     unit->bulk.u.scan.need_srchst = false;
-    unit->bulk.u.scan.need_srre = false;
 
-    dos_dir_result_t cur = start_fresh ? dos_srchst_internal(ctx, true)
-                           : reread    ? dos_srre_internal(ctx, true)
-                                       : dos_search_internal(ctx, true);
+    dos_dir_result_t cur = start_fresh ? dos_srchst_internal(ctx, true) : dos_search_internal(ctx, true);
     if (phase == DOS_SCAN_VALIDATE_SRCHST || phase == DOS_SCAN_VALIDATE_SRRE || phase == DOS_SCAN_ADDFIL) {
         return cur;
     }
@@ -348,10 +320,10 @@ bool dos_work_pending(const dos_unit_t* const unit) {
     return unit->bulk.kind != DOS_BULK_NONE;
 }
 
-/** Advance one bounded `<= DOS_SLICE_SECTORS` cooperative work slice on `unit`. */
+/** Advance one cooperative O(N)-sector bulk work slice on `unit`. */
 void dos_work_slice(dos_unit_t* const unit, dos_media_bank_t* const media, const unsigned int unit_index) {
-    // Cooperative host slice dispatcher arming `cmderr_env` around one bounded sector-I/O
-    // budget and running `IDLE` housekeeping once all slices complete.
+    // Cooperative host slice dispatcher arming `cmderr_env` around one outer-loop
+    // `DOS_SLICE_SECTORS` slice and running `IDLE` housekeeping once all slices complete.
     if (unit->stalled || unit->bulk.kind == DOS_BULK_NONE) {
         return;
     }
@@ -364,9 +336,6 @@ void dos_work_slice(dos_unit_t* const unit, dos_media_bank_t* const media, const
                 dos_append_work(&ctx);
             } else if (phase == DOS_SCAN_ADDREL) {
                 dos_addrel_work(&ctx);
-            } else if (phase == DOS_SCAN_ADDFIL_WRITE || phase == DOS_SCAN_ADDFIL_EXTEND) {
-                unit->bulk.kind = DOS_BULK_NONE;
-                dos_addfil_after_scan(&ctx, phase == DOS_SCAN_ADDFIL_WRITE);
             } else {
                 const dos_dir_result_t res = dos_scan_step(&ctx);
                 if (res != DOS_DIR_YIELD) {
@@ -382,8 +351,7 @@ void dos_work_slice(dos_unit_t* const unit, dos_media_bank_t* const media, const
                     }
                 }
             }
-        } else if (unit->bulk.kind == DOS_BULK_CHAIN &&
-                   ((unit->bulk.phase & 0x7fu) == 3u || (unit->bulk.phase & 0x7fu) == 4u)) {
+        } else if (unit->bulk.kind == DOS_BULK_CHAIN && (unit->bulk.phase == 3u || unit->bulk.phase == 4u)) {
             dos_resume_close_delfil(&ctx);
         } else {
             dos_commands_work(&ctx);
@@ -400,7 +368,7 @@ bool dos_stalled(const dos_unit_t* const unit) {
     return unit->stalled;
 }
 
-/** Advance one bounded (`<= 4` sector I/Os) cooperative work slice. */
+/** Advance one cooperative O(N)-sector bulk work slice. */
 void dos_work(dos_unit_t* const unit, dos_media_bank_t* const media) {
     // Advance `epoch` to invalidate staged snapshots before stepping `dos_work_slice`.
     ++unit->epoch;

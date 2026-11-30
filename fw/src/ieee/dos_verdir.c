@@ -155,8 +155,8 @@ static bool validate_chain_start(dos_ctx_t* const ctx, const uint8_t phase) {
     // https://github.com/mist64/cbmsrc/blob/01bd60f162ef92212ef0cb67546ae8f42be34168/DOS_4040/verdir#L52
     // https://github.com/mist64/cbmsrc/blob/01bd60f162ef92212ef0cb67546ae8f42be34168/DOS_8250/verdir#L59
     //
-    // Marks the initial `(TRACK, SECTOR)` used, opens `IRSA` via `OPNIRD` (deferring
-    // `OPNIRD` to the next slice when `< 2` sector I/Os remain), and enters `MRK2..MRK1`.
+    // Marks the initial `(TRACK, SECTOR)` used, opens `IRSA` via `OPNIRD` so channel
+    // buffers retain the chain cursor across slices, and enters `MRK2..MRK1`.
     dos_unit_t* const unit = ctx->unit;
     if (unit->model == DOS_MODEL_4040) {
         dos_setbmp(unit);
@@ -164,11 +164,6 @@ static bool validate_chain_start(dos_ctx_t* const ctx, const uint8_t phase) {
     } else {
         dos_tschk(ctx);
         vused_dos27(ctx);
-    }
-    if (ctx->sector_io_count > DOS_SLICE_SECTORS - 2u) {
-        unit->bulk.kind = DOS_BULK_CHAIN;
-        unit->bulk.phase = (uint8_t)(phase | 0x80u);
-        return true;
     }
     dos_opnird(ctx);
     unit->bulk.visited[0] = 1u;

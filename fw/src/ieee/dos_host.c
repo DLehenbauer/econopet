@@ -48,12 +48,20 @@ void dos_reset(dos_unit_t* const unit, const dos_model_t model) {
 void dos_status(dos_unit_t* const unit, const dos_model_t model, const dos_status_code_t code, const uint8_t track,
                 const uint8_t sector) {
     // Public `dos.h` wrapper around `ERRMSG` advancing `epoch` to invalidate staged snapshots.
+    // Preserves active `track`/`sector` registers if formatted while cooperative work is pending.
     if (unit->model == DOS_MODEL_NONE && model != DOS_MODEL_NONE) {
         unit->model = model;
     }
+    const bool preserve_ts = dos_busy(unit);
+    const uint8_t saved_track = unit->track;
+    const uint8_t saved_sector = unit->sector;
     unit->track = track;
     unit->sector = sector;
     dos_errmsg(unit, status_code_to_bcd(code));
+    if (preserve_ts) {
+        unit->track = saved_track;
+        unit->sector = saved_sector;
+    }
     ++unit->epoch;
 }
 
@@ -412,7 +420,7 @@ void dos_get(dos_unit_t* const unit, dos_media_bank_t* const media, const uint8_
     // in O(1) when all `tx_cache.count` previewed bytes were consumed without an intervening
     // epoch change, or replays exact `GET` steps for partial bursts and dirty-buffer flushes.
     vet(channel < DOS_FILE_CHANNEL_COUNT, "invalid native GET channel %u", channel);
-    if (count == 0u) {
+    if (count == 0u || dos_busy(unit)) {
         return;
     }
 
@@ -489,7 +497,7 @@ void dos_status_get(dos_unit_t* const unit, const dos_model_t model, const unsig
     // Commits `count` consumed status bytes through `GETERC`, which reloads
     // `00, OK,00,00` (`OKERR`) once the trailing CR byte with EOI is consumed.
     (void)model;
-    if (count == 0u) {
+    if (count == 0u || dos_busy(unit)) {
         return;
     }
     ++unit->epoch;
