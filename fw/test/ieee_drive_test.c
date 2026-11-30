@@ -228,7 +228,7 @@ static void mount_writable(void) {
     ck_assert_int_eq(ieee_drive_try_mount(0, "writable.d64", NULL), DOS_MEDIA_OK);
 }
 
-// Failed CLOSE/mount/unmount/reset retain the FILE and write cursor until retry.
+// Failed host mount/unmount/reset (`dos_finalize`) retain the FILE and write cursor until retry.
 START_TEST(test_failed_write_survives_lifecycle_and_remounts_persisted_bytes) {
     mount_writable();
     mount_image(1, 0, "partner.d64");
@@ -236,10 +236,8 @@ START_TEST(test_failed_write_survives_lifecycle_and_remounts_persisted_bytes) {
     open_channel(8, 2, "0:FILE,S,W");
     write_payload(8, 22);
     test_fail_file_writes("/disk/writable.d64", true);
-    commands(IEEE_CMD_LISTEN(8), IEEE_CMD_CLOSE(2));
-    service();
-    status(8, "25, WRITE ERROR,17,00\r");
     ck_assert_int_eq(ieee_drive_try_mount(0, "writable.d64", NULL), DOS_MEDIA_IO_ERROR);
+    status(8, "25, WRITE ERROR,17,00\r");
     const size_t open_files = test_open_file_count();
     // Neither replacing the dirty target nor ejecting it as a partner may lose it.
     for (unsigned int slot = 0; slot < TEST_SLOTS_PER_UNIT; ++slot) {
@@ -263,22 +261,13 @@ START_TEST(test_failed_write_survives_lifecycle_and_remounts_persisted_bytes) {
     open_channel(8, 2, "0:FILE,S,R");
     commands(IEEE_CMD_TALK(8), IEEE_CMD_SECONDARY(2));
     service();
-    // Native CLSWRT's first failed WRTBUF/STRTIT resets BUFTAB to 0 before WATJOB unwinds,
-    // so a subsequent CLOSE 2 writes lstchr = 255 (254 bytes: 0..21 followed by zeroed tail).
-    size_t seen = 0;
-    while (seen < 254u) {
-        const size_t count = mock_ieee_data_count();
-        ck_assert_uint_gt(count, 0);
-        ck_assert_uint_le(seen + count, 254u);
-        for (size_t index = 0; index < count; ++index) {
-            const size_t pos = seen + index;
-            ck_assert_uint_eq(mock_ieee_data_byte(index), pos < 22u ? (uint8_t)pos : 0u);
-            ck_assert_int_eq(mock_ieee_data_eoi(index), pos == 253u);
-        }
-        seen += count;
-        mock_ieee_clear_data();
-        service();
+    ck_assert_uint_eq(mock_ieee_data_count(), 22u);
+    for (unsigned int index = 0; index < 22u; ++index) {
+        ck_assert_uint_eq(mock_ieee_data_byte(index), (uint8_t)index);
+        ck_assert_int_eq(mock_ieee_data_eoi(index), index == 21u);
     }
+    mock_ieee_clear_data();
+    service();
     ck_assert_uint_eq(mock_ieee_data_count(), 0);
     commands(IEEE_CMD_UNTALK, IEEE_CMD_UNLISTEN);
     service();

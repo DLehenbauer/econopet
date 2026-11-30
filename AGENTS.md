@@ -55,6 +55,7 @@ cmake --preset default              # Configure (run first)
 cmake --build --preset fw           # Build firmware only
 cmake --build --preset fw-test      # Build firmware tests
 ctest --preset fw --parallel        # Run firmware tests
+ctest --preset fw-soak --parallel   # 4-unit DOS differential soak
 ctest --preset gw --parallel        # Run gateware simulations (fast)
 cmake --build --preset gw           # Build FPGA bitstream (slow, ~2 min)
 cmake --build --preset sys-test     # Build host fixtures and hardware contract tests

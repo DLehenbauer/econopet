@@ -38,6 +38,14 @@ typedef struct {
     uint16_t idle_entry;
     /** Post-command idle loop label (`IDLE2` on 4040, `IDL1` on DOS 2.7). */
     uint16_t idle_loop;
+    /** Controller-error translation entry (`ERROR` on 4040, `JERROR` on DOS 2.7). */
+    uint16_t error_entry;
+    /** `CMDER3` unwind entry (`$D956` on 4040, `$F0AD` on DOS 2.7). */
+    uint16_t cmder3;
+    /** Start of job-retry routine (`TSTJOB` on 4040, `JTSTJB` on DOS 2.7). */
+    uint16_t tstjob_start;
+    /** Exclusive end of job-retry routine (`WATJOB` on 4040, `SETHDR` on DOS 2.7). */
+    uint16_t tstjob_end;
     /** `tst2:PUT` listener byte handler. */
     uint16_t put;
     /** `tst4:GET` talker byte advancer. */
@@ -68,7 +76,7 @@ typedef struct {
     uint16_t data;
     /** Zero-page `EOIFLG` latched EOI flag (`0x00` = EOI, `0x20` = non-EOI). */
     uint16_t eoiflg;
-    /** `$4300`-page `CMDNUM` command index (`0` when unused on 4040 `ATNIRQ`). */
+    /** `$4300`-page `CMDNUM` command index. */
     uint16_t cmdnum;
     /** Base address of the `DSKID` two-drive disk-ID table. */
     uint16_t dskid;
@@ -76,7 +84,87 @@ typedef struct {
     uint16_t dos;
     /** `$1000`-page `NSIDES` side count (`1` or `2`) on DOS 2.7 (`0` on 4040). */
     uint16_t nsides;
+    /** `$4300`-page `LINUSE` channel-allocation bitmask. */
+    uint16_t linuse;
+    /** `$4300`-page 16-bit `BUFUSE` buffer-allocation bitmask. */
+    uint16_t bufuse;
+    /** Base address of the 19-byte `LINTAB` secondary-address map. */
+    uint16_t lintab;
+    /** Base address of the 16-pair `BUFTAB` zero-page pointer table. */
+    uint16_t buftab;
+    /** Base address of the `BUF0` primary buffer table. */
+    uint16_t buf0;
+    /** Base address of the `BUF1` secondary buffer table. */
+    uint16_t buf1;
+    /** Base address of the `SS` side-sector buffer table. */
+    uint16_t ss;
+    /** Base address of the `FILTYP` channel file-type table. */
+    uint16_t filtyp;
+    /** Base address of the `LSTCHR` last-character offset table. */
+    uint16_t lstchr;
+    /** Base address of the `RECL`/`NBKL` table. */
+    uint16_t recl;
+    /** Base address of the `RECH`/`NBKH` table. */
+    uint16_t rech;
+    /** Base address of the `NR` next-record offset table. */
+    uint16_t nr;
+    /** Base address of the `RS` record-size table. */
+    uint16_t rs;
+    /** `$4300`-page `LSTDRV` last-selected drive variable. */
+    uint16_t lstdrv;
+    /** Zero-page `DRVNUM` active drive variable. */
+    uint16_t drvnum;
+    /** `$4300` base address of `CMDBUF`. */
+    uint16_t cmdbuf;
+    /** `$4300`-page `STRSIZ` filename-prefix length variable. */
+    uint16_t strsiz;
+    /** `$4300`-page `TEMPSA` saved secondary address variable. */
+    uint16_t tempsa;
+    /** `$43DC` base address of `ERRBUF`. */
+    uint16_t errbuf;
+    /** Base address of `NAMBUF` (`$41B4` on 4040, `$43B8` on DOS 2.7). */
+    uint16_t nambuf;
+    /** Zero-page `LSNADR` listener primary address (`$28 | unit`). */
+    uint16_t lsnadr;
+    /** Zero-page `TLKADR` talker primary address (`$48 | unit`). */
+    uint16_t tlkadr;
+    /** 4040 `$4300`-page `DIRENT` packed directory index table (`0` on DOS 2.7). */
+    uint16_t dirent;
+    /** DOS 2.7 `$4300`-page `MDIRTY` per-drive dirty-BAM table (`0` on 4040). */
+    uint16_t mdirty;
+    /** DOS 2.7 `$1000`-page `WPSW` write-protect/media-change table (`0` on 4040). */
+    uint16_t wpsw;
+    /** DOS 2.7 `$4300`-page `NODRV` drive-not-ready table (`0` on 4040). */
+    uint16_t nodrv;
+    /** DOS 2.7 `$4300`-page `NDBL` free-block low-byte table (`0` on 4040). */
+    uint16_t ndbl;
+    /** DOS 2.7 `$4300`-page `NDBH` free-block high-byte table (`0` on 4040). */
+    uint16_t ndbh;
+    /** DOS 2.7 `$4300`-page `DSEC` directory sector table (`0` on 4040). */
+    uint16_t dsec;
+    /** DOS 2.7 `$4300`-page `DIND` directory byte-offset table (`0` on 4040). */
+    uint16_t dind;
+    /** 8250 `$1000`-page `SSSGRP` resident super-side group table (`0` on 4040). */
+    uint16_t sssgrp;
+    /** 8250 `$1000`-page `SSSTRK` super-side track table (`0` on 4040). */
+    uint16_t ssstrk;
+    /** 8250 `$1000`-page `SSSSEC` super-side sector table (`0` on 4040). */
+    uint16_t ssssec;
+    /** DOS 2.7 `$1000`-page `TLGAP` inter-sector gap variable copied to `MAXGAP` (`$2075`, `0` on 4040). */
+    uint16_t tlgap;
 } rom_oracle_addrs_t;
+
+/** Per-image formatter/diagnostic residue provenance preserved across unit resets until remount/unmount. */
+typedef struct {
+    /** Bitmask of formatter pages (`0..2` on 4040, `0..3` on DOS 2.7) written onto this disk image. */
+    uint8_t fmt_mask;
+    /** True when DOS 2.7 `DSKINT:CTEST1` `CNTLRI` (`$C370..$C46F`) residue was written onto this disk image. */
+    bool cntlri_buf0;
+    /** Exact 256-value bitsets of DOS 2.7 `FMTTRK` (`$2070`), `FMTTRK+1` (`$2071`), and `TLGAP` (`$2075`) seen. */
+    uint8_t fmt_trk_seen[32];
+    uint8_t fmt_sec_seen[32];
+    uint8_t fmt_tlgap_seen[32];
+} rom_oracle_tail_prov_t;
 
 /** One ACME symbol name and 16-bit value parsed from a generated `.sym` file. */
 typedef struct {
@@ -99,6 +187,14 @@ typedef struct {
     bool write_protected;
     /** Two-byte disk ID cached from the header sector on mount or `EXEC` format. */
     uint8_t id[2];
+    /** Number of `READ`/`WVERFY` jobs to allow before injecting `fail_read_count` checksum errors. */
+    unsigned int fail_read_after;
+    /** Remaining transient `ORACLE_CHECKSUM` (`5`) errors to inject on `READ`/`WVERFY` jobs. */
+    unsigned int fail_read_count;
+    /** Number of `WRITE` jobs to allow before injecting `fail_write_count` verify errors. */
+    unsigned int fail_write_after;
+    /** Remaining transient `ORACLE_VERIFY_ERROR` (`7`) errors to inject on `WRITE` jobs. */
+    unsigned int fail_write_count;
 } rom_oracle_disk_t;
 
 /**
@@ -131,6 +227,18 @@ typedef struct {
     uint16_t rom_start;
     /** Drive 0 and drive 1 media bindings. */
     rom_oracle_disk_t disk[2];
+    /** Per-job (`0..14`) latched fault returned across `TSTJOB`/`JTSTJB`/`RECOV` retries of the same job. */
+    uint8_t latched_job_fault[ROM_ORACLE_JOB_COUNT];
+    /** Pending DOS 2.7 `WPSW` media-transition flags materialized on the next IEEE ATN boundary. */
+    bool pending_wpsw[2];
+    /** Mask of buffers `0..2` (4040 `FMT102`) or `0..3` (DOS 2.7 `VBAMS`) holding uploaded formatter code. */
+    uint8_t dirty_fmt_mask;
+    /** True when `bufs[0]` (`$1100`) holds DOS 2.7 `DSKINT:CTEST1` `CNTLRI` (`$C370..$C46F`) 6504 code. */
+    bool dirty_cntlri_buf0;
+    /** Last `(trk, sec)` written into `$2070..$2071` (`FMTTRK`) during DOS 2.7 `ORACLE_EXEC`. */
+    uint8_t dos27_fmt_ts[2];
+    /** `TLGAP` (`$10AD`) value copied into `MAXGAP` (`$2075`) during DOS 2.7 `ORACLE_EXEC`. */
+    uint8_t dos27_fmt_tlgap;
     /** Nonzero controller error code injected on matching `forced_operation` jobs across retries. */
     uint8_t forced_result;
     /** Masked job opcode (`0x80` `READ`, etc.) targeted by `forced_result`. */
@@ -158,6 +266,25 @@ void rom_oracle_load(rom_oracle_t* oracle, dos_model_t model, uint8_t unit_id);
 
 /** Return the 16-bit value of ACME label `name`, aborting via `vet()` if undefined. */
 uint16_t rom_oracle_symbol(const rom_oracle_t* oracle, const char* name);
+
+/** Return the pre-resolved hot-symbol address table for `oracle`'s loaded ROM family. */
+const rom_oracle_addrs_t* rom_oracle_addrs(const rom_oracle_t* oracle);
+
+/** Return a read-only pointer to the 256-byte SRAM page backing `BUFIND[buf_index]` (`0..14`). */
+const uint8_t* rom_oracle_buf_ptr(const rom_oracle_t* oracle, unsigned int buf_index);
+
+/** Return true if `value` equals the ROM formatter residue byte at `(buf_index, offset)`. */
+bool rom_oracle_is_fmt_residue_byte(const rom_oracle_t* oracle, unsigned int buf_index, uint8_t offset, uint8_t value);
+
+/** Record `oracle`'s active formatter/diagnostic buffer provenance into `*prov` when a sector is written. */
+void rom_oracle_record_tail_prov(const rom_oracle_t* oracle, rom_oracle_tail_prov_t* prov);
+
+/** Return true if `value` matches recorded formatter/diagnostic residue provenance `prov` at `offset`. */
+bool rom_oracle_matches_tail_prov(const rom_oracle_t* oracle, const rom_oracle_tail_prov_t* prov, uint8_t offset,
+                                  uint8_t value);
+
+/** Latch `WPSW[drive] = 1` on a quiescent DOS 2.7 oracle and execute one `IDL1..IDL9` `CLDCHN` pass. */
+void rom_oracle_step_idle_wpsw(rom_oracle_t* oracle, unsigned int drive);
 
 /** Read one byte through the model's hardware address decoder without side effects. */
 uint8_t rom_oracle_read(const rom_oracle_t* oracle, uint16_t address);

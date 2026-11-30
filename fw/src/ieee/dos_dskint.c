@@ -34,5 +34,7 @@ void dos_init(dos_unit_t* const unit, const dos_model_t model, const unsigned in
         unit->controller_prefix[2] = DOS_CONTROLLER_CUTMT;
     }
     unit->unit_index = (uint8_t)(unit_index & 0x07u);
+    unit->wpsw_gen[0] = UINT64_MAX;
+    unit->wpsw_gen[1] = UINT64_MAX;
     dos_init_tables(unit, unit_index);
 }

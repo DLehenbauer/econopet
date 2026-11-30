@@ -608,15 +608,7 @@ uint8_t dos_autoi(dos_ctx_t* const ctx) {
 
     // DOS 2.7 `JAUTOI`: latch `WPSW[drv] = 1` on a host media change before shifting `WPSW[drv]`.
     const uint8_t drv = unit->drvnum & 1u;
-    if (ctx->media != NULL) {
-        dos_media_ref_t ref;
-        const dos_media_result_t res = dos_media_reference(ctx->media, ctx->unit_index, drv, &ref);
-        if ((res == DOS_MEDIA_OK && unit->slot_ref[drv].identity != ref.identity) ||
-            (res == DOS_MEDIA_ABSENT && unit->slot_ref[drv].identity != 0u)) {
-            unit->slot_ref[drv] = (dos_media_ref_t){0};
-            unit->wpsw[drv] = 1u;
-        }
-    }
+    dos_sync_wpsw(unit, ctx->media, ctx->unit_index, drv);
     const bool check_switch = (unit->wpsw[drv] & 1u) != 0u;
     unit->wpsw[drv] >>= 1u;
     if (check_switch) {

@@ -55,6 +55,8 @@ option(BUILD_FPGA "Build the FPGA gateware subproject" ON)
 option(BUILD_FIRMWARE "Build the RP2040 firmware subproject" ON)
 option(BUILD_BOOTLOADER "Build the EconoPET SD-card bootloader" ON)
 option(BUILD_TESTS "Build the firmware unit tests" ON)
+option(ECONOPET_DOS_COVERAGE "Instrument host DOS engine sources with gcov coverage" OFF)
+set(ECONOPET_SOAK_TIMEOUT "3600" CACHE STRING "Per-shard timeout in seconds for manual DOS soak tests")
 option(BUILD_SYSTEM_TESTS "Build host, board, firmware integration and hardware contract tests" ON)
 option(BUILD_SDCARD "Build the SD card package" ON)
 option(BUILD_PRGS "Build the test programs" ON)
@@ -266,6 +268,7 @@ if(BUILD_TESTS)
         -DPICO_NO_HARDWARE=1
         -DPICO_SDK_PATH=$ENV{PICO_SDK_PATH}
         -DECONOPET_DRIVE_ROMS_DIR=${ECONOPET_DRIVE_ROMS_DIR}
+        -DECONOPET_DOS_COVERAGE=${ECONOPET_DOS_COVERAGE}
     )
     
     ExternalProject_Add(test_project
@@ -405,6 +408,12 @@ if(BUILD_TESTS)
     )
     set_tests_properties(drive_rom_oracle_tools PROPERTIES LABELS "fw;unit")
     add_test(
+        NAME dos_coverage_tools
+        COMMAND ${Python3_EXECUTABLE} -m unittest discover
+            -s "${CMAKE_SOURCE_DIR}/tools/drive-roms" -p test_dos_coverage.py
+    )
+    set_tests_properties(dos_coverage_tools PROPERTIES LABELS "fw;unit")
+    add_test(
         NAME firmware_tests
         COMMAND ${SUPER_BUILD_DIR}/test/test/firmware-test
     )
@@ -430,13 +439,20 @@ if(BUILD_TESTS)
         ENVIRONMENT "ECONOPET_TEST_SDCARD_ROOT=${CMAKE_SOURCE_DIR}/sdcard;${ECONOPET_TEST_ENV}"
     )
 
+    set(DOS_ORACLE_SAN_ENV
+        "ASAN_OPTIONS=strict_string_checks=1:check_initialization_order=1:detect_leaks=1;UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1"
+    )
+    set(DOS_ORACLE_FATAL_SAN_ENV
+        "ASAN_OPTIONS=strict_string_checks=1:check_initialization_order=1:detect_leaks=0;UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1"
+    )
+
     add_test(
         NAME dos_oracle_verify
         COMMAND ${Python3_EXECUTABLE} "${CMAKE_SOURCE_DIR}/tools/drive-roms/export_test_oracle.py"
             --verify-roms-dir "${ECONOPET_DRIVE_ROMS_DIR}"
     )
     set_tests_properties(dos_oracle_verify PROPERTIES
-        LABELS "fw;unit"
+        LABELS "fw;unit;soak"
         FIXTURES_SETUP dos_oracle_fixture
         ENVIRONMENT "${ECONOPET_TEST_ENV}"
     )
@@ -448,7 +464,7 @@ if(BUILD_TESTS)
         LABELS "fw;unit"
         DEPENDS test_project
         FIXTURES_REQUIRED dos_oracle_fixture
-        ENVIRONMENT "CK_RUN_SUITE=rom_oracle;${ECONOPET_TEST_ENV}"
+        ENVIRONMENT "CK_RUN_SUITE=rom_oracle;${DOS_ORACLE_SAN_ENV};${ECONOPET_TEST_ENV}"
     )
     add_test(
         NAME dos_oracle_fatal_tests
@@ -458,8 +474,28 @@ if(BUILD_TESTS)
         LABELS "fw;unit"
         DEPENDS test_project
         FIXTURES_REQUIRED dos_oracle_fixture
-        ENVIRONMENT "CK_RUN_SUITE=rom_oracle_fatal;${ECONOPET_TEST_ENV}"
+        ENVIRONMENT "CK_RUN_SUITE=rom_oracle_fatal;${DOS_ORACLE_FATAL_SAN_ENV};${ECONOPET_TEST_ENV}"
     )
+    foreach(det_case IN ITEMS
+        det_parser_and_policy
+        det_channels_and_blocks
+        det_files_and_dirs
+        det_bulk_commands
+        det_rel_matrix
+        det_edge_and_recovery_paths
+        det_media_faults_and_4unit)
+        add_test(
+            NAME "dos_oracle_${det_case}"
+            COMMAND ${SUPER_BUILD_DIR}/test/test/dos-oracle-test
+        )
+        set_tests_properties("dos_oracle_${det_case}" PROPERTIES
+            LABELS "fw;unit"
+            DEPENDS test_project
+            FIXTURES_REQUIRED dos_oracle_fixture
+            ENVIRONMENT "CK_RUN_SUITE=dos_deterministic;CK_RUN_CASE=${det_case};${DOS_ORACLE_SAN_ENV};${ECONOPET_TEST_ENV}"
+        )
+    endforeach()
+
     foreach(fuzz_case IN ITEMS
         parse_tagcmd_differential
         simprs_differential
@@ -470,12 +506,7 @@ if(BUILD_TESTS)
         nulbuf_differential
         side_count_differential
         rdlg_mirrors_differential
-        session_nonrel_4040
-        session_nonrel_8050
-        session_nonrel_8250
-        session_rel_4040
-        session_rel_8050
-        session_rel_8250)
+        sync_rom_labels_differential)
         add_test(
             NAME "dos_oracle_fuzz_${fuzz_case}"
             COMMAND ${SUPER_BUILD_DIR}/test/test/dos-oracle-test
@@ -484,9 +515,21 @@ if(BUILD_TESTS)
             LABELS "fw;unit"
             DEPENDS test_project
             FIXTURES_REQUIRED dos_oracle_fixture
-            ENVIRONMENT "CK_RUN_SUITE=dos_fuzz;CK_RUN_CASE=${fuzz_case};${ECONOPET_TEST_ENV}"
+            ENVIRONMENT "CK_RUN_SUITE=dos_fuzz;CK_RUN_CASE=${fuzz_case};${DOS_ORACLE_SAN_ENV};${ECONOPET_TEST_ENV}"
         )
     endforeach()
+
+    # Manual-only 8-shard multi-unit DOS differential fuzz/soak (`ctest --preset fw-soak --parallel`).
+    # Loaded via TEST_INCLUDE_FILES so runtime `ECONOPET_SOAK_TIMEOUT=<seconds>` updates CTest's deadline.
+    set(DOS_SOAK_SHARD_COUNT 8)
+    math(EXPR DOS_SOAK_LAST_SHARD "${DOS_SOAK_SHARD_COUNT} - 1")
+    configure_file(
+        "${CMAKE_SOURCE_DIR}/cmake/DosSoakTests.cmake.in"
+        "${CMAKE_BINARY_DIR}/DosSoakTests.cmake"
+        @ONLY
+    )
+    set_property(DIRECTORY APPEND PROPERTY TEST_INCLUDE_FILES
+        "${CMAKE_BINARY_DIR}/DosSoakTests.cmake")
 endif()
 
 # Check the separately built firmware image and SD bootloader flash contract.

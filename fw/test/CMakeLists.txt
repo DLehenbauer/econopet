@@ -2,8 +2,11 @@ project("firmware-test"
     VERSION 0.1.0
     LANGUAGES C)
 
-# Load version generation and locate external dependencies for the host target.
+# Load version generation, DOS source list, and external dependencies for the host target.
 include(${FW_DIR}/cmake/AddVersionHeader.cmake)
+include(${FW_DIR}/cmake/DosSources.cmake)
+
+option(ECONOPET_DOS_COVERAGE "Instrument DOS engine sources with gcov" OFF)
 
 # Include external projects
 set(EXTERNAL_DIR ${FW_DIR}/external)
@@ -24,6 +27,7 @@ set(SRC_DIR ${FW_DIR}/src)
 set(TEST_DIR ${FW_DIR}/test)
 get_filename_component(TEST_SUPPORT_DIR "${FW_DIR}/../test/support" ABSOLUTE)
 get_filename_component(PRGS_DIR "${FW_DIR}/../prgs" ABSOLUTE)
+econopet_get_dos_sources(DOS_ENGINE_SOURCES "${SRC_DIR}/ieee")
 
 add_executable(${PROJECT_NAME}
     ${SRC_DIR}/config/config.c
@@ -71,57 +75,7 @@ add_executable(${PROJECT_NAME}
     ${SRC_DIR}/ieee/diskimage.c
     ${SRC_DIR}/ieee/diskimage_file.c
     ${SRC_DIR}/ieee/dos_media.c
-    ${SRC_DIR}/ieee/dos_addfil.c
-    ${SRC_DIR}/ieee/dos_addrel.c
-    ${SRC_DIR}/ieee/dos_begin.c
-    ${SRC_DIR}/ieee/dos_block.c
-    ${SRC_DIR}/ieee/dos_close.c
-    ${SRC_DIR}/ieee/dos_controller.c
-    ${SRC_DIR}/ieee/dos_copyall.c
-    ${SRC_DIR}/ieee/dos_copysetup.c
-    ${SRC_DIR}/ieee/dos_dskint.c
-    ${SRC_DIR}/ieee/dos_duplct.c
-    ${SRC_DIR}/ieee/dos_erproc.c
-    ${SRC_DIR}/ieee/dos_fndrel.c
-    ${SRC_DIR}/ieee/dos_frets.c
-    ${SRC_DIR}/ieee/dos_getact.c
-    ${SRC_DIR}/ieee/dos_host.c
-    ${SRC_DIR}/ieee/dos_idle.c
-    ${SRC_DIR}/ieee/dos_ieee.c
-    ${SRC_DIR}/ieee/dos_jobs.c
-    ${SRC_DIR}/ieee/dos_lookup.c
-    ${SRC_DIR}/ieee/dos_lstdir.c
-    ${SRC_DIR}/ieee/dos_map.c
-    ${SRC_DIR}/ieee/dos_new.c
-    ${SRC_DIR}/ieee/dos_newss.c
-    ${SRC_DIR}/ieee/dos_nulbuf.c
-    ${SRC_DIR}/ieee/dos_opchnl.c
-    ${SRC_DIR}/ieee/dos_open.c
-    ${SRC_DIR}/ieee/dos_parsex.c
-    ${SRC_DIR}/ieee/dos_ramvar.c
-    ${SRC_DIR}/ieee/dos_record.c
-    ${SRC_DIR}/ieee/dos_rel1.c
-    ${SRC_DIR}/ieee/dos_rel2.c
-    ${SRC_DIR}/ieee/dos_rel3.c
-    ${SRC_DIR}/ieee/dos_rel4.c
-    ${SRC_DIR}/ieee/dos_rename.c
-    ${SRC_DIR}/ieee/dos_romtbl.c
-    ${SRC_DIR}/ieee/dos_schedule.c
-    ${SRC_DIR}/ieee/dos_scrtch.c
-    ${SRC_DIR}/ieee/dos_setdrv.c
-    ${SRC_DIR}/ieee/dos_ssend.c
-    ${SRC_DIR}/ieee/dos_sstest.c
-    ${SRC_DIR}/ieee/dos_ssutil.c
-    ${SRC_DIR}/ieee/dos_system.c
-    ${SRC_DIR}/ieee/dos_trnsfr.c
-    ${SRC_DIR}/ieee/dos_tst2.c
-    ${SRC_DIR}/ieee/dos_tst3.c
-    ${SRC_DIR}/ieee/dos_tst4.c
-    ${SRC_DIR}/ieee/dos_tstflg.c
-    ${SRC_DIR}/ieee/dos_tstfnd.c
-    ${SRC_DIR}/ieee/dos_tsutil.c
-    ${SRC_DIR}/ieee/dos_vector.c
-    ${SRC_DIR}/ieee/dos_verdir.c
+    ${DOS_ENGINE_SOURCES}
     ${SRC_DIR}/ieee/ieee_drive.c
     ${SRC_DIR}/usb/keyscan.c
     ${SRC_DIR}/usb/keyboard.c
@@ -364,60 +318,13 @@ target_compile_definitions(rom_oracle_model PRIVATE
 add_executable(dos-oracle-test
     dos_oracle_main.c
     rom_oracle_test.c
+    dos_harness.c
+    dos_deterministic_test.c
+    dos_soak_test.c
     dos_fuzz_test.c
     "${SRC_DIR}/ieee/diskimage.c"
     "${SRC_DIR}/ieee/dos_media.c"
-    "${SRC_DIR}/ieee/dos_addfil.c"
-    "${SRC_DIR}/ieee/dos_addrel.c"
-    "${SRC_DIR}/ieee/dos_begin.c"
-    "${SRC_DIR}/ieee/dos_block.c"
-    "${SRC_DIR}/ieee/dos_close.c"
-    "${SRC_DIR}/ieee/dos_controller.c"
-    "${SRC_DIR}/ieee/dos_copyall.c"
-    "${SRC_DIR}/ieee/dos_copysetup.c"
-    "${SRC_DIR}/ieee/dos_dskint.c"
-    "${SRC_DIR}/ieee/dos_duplct.c"
-    "${SRC_DIR}/ieee/dos_erproc.c"
-    "${SRC_DIR}/ieee/dos_fndrel.c"
-    "${SRC_DIR}/ieee/dos_frets.c"
-    "${SRC_DIR}/ieee/dos_getact.c"
-    "${SRC_DIR}/ieee/dos_host.c"
-    "${SRC_DIR}/ieee/dos_idle.c"
-    "${SRC_DIR}/ieee/dos_ieee.c"
-    "${SRC_DIR}/ieee/dos_jobs.c"
-    "${SRC_DIR}/ieee/dos_lookup.c"
-    "${SRC_DIR}/ieee/dos_lstdir.c"
-    "${SRC_DIR}/ieee/dos_map.c"
-    "${SRC_DIR}/ieee/dos_new.c"
-    "${SRC_DIR}/ieee/dos_newss.c"
-    "${SRC_DIR}/ieee/dos_nulbuf.c"
-    "${SRC_DIR}/ieee/dos_opchnl.c"
-    "${SRC_DIR}/ieee/dos_open.c"
-    "${SRC_DIR}/ieee/dos_parsex.c"
-    "${SRC_DIR}/ieee/dos_ramvar.c"
-    "${SRC_DIR}/ieee/dos_record.c"
-    "${SRC_DIR}/ieee/dos_rel1.c"
-    "${SRC_DIR}/ieee/dos_rel2.c"
-    "${SRC_DIR}/ieee/dos_rel3.c"
-    "${SRC_DIR}/ieee/dos_rel4.c"
-    "${SRC_DIR}/ieee/dos_rename.c"
-    "${SRC_DIR}/ieee/dos_romtbl.c"
-    "${SRC_DIR}/ieee/dos_schedule.c"
-    "${SRC_DIR}/ieee/dos_scrtch.c"
-    "${SRC_DIR}/ieee/dos_setdrv.c"
-    "${SRC_DIR}/ieee/dos_ssend.c"
-    "${SRC_DIR}/ieee/dos_sstest.c"
-    "${SRC_DIR}/ieee/dos_ssutil.c"
-    "${SRC_DIR}/ieee/dos_system.c"
-    "${SRC_DIR}/ieee/dos_trnsfr.c"
-    "${SRC_DIR}/ieee/dos_tst2.c"
-    "${SRC_DIR}/ieee/dos_tst3.c"
-    "${SRC_DIR}/ieee/dos_tst4.c"
-    "${SRC_DIR}/ieee/dos_tstflg.c"
-    "${SRC_DIR}/ieee/dos_tstfnd.c"
-    "${SRC_DIR}/ieee/dos_tsutil.c"
-    "${SRC_DIR}/ieee/dos_vector.c"
-    "${SRC_DIR}/ieee/dos_verdir.c"
+    ${DOS_ENGINE_SOURCES}
     "${TEST_SUPPORT_DIR}/test_support.c"
     "${TEST_SUPPORT_DIR}/test_fatal.c")
 target_include_directories(dos-oracle-test PRIVATE
@@ -425,5 +332,23 @@ target_include_directories(dos-oracle-test PRIVATE
     "${EXTERNAL_DIR}/pico-vfs/include"
     "${FW_DIR}/../test/external/chips")
 target_compile_options(dos-oracle-test PRIVATE -fno-omit-frame-pointer)
+if(ECONOPET_DOS_COVERAGE)
+    # Instrument DOS engine C units with gcov without sanitizer trap arcs so
+    # branch graphs reflect source-level branches identically across targets.
+    set_source_files_properties(${DOS_ENGINE_SOURCES} PROPERTIES
+        COMPILE_OPTIONS "-O0;-g;--coverage")
+    target_link_options(${PROJECT_NAME} PRIVATE --coverage)
+    target_link_options(dos-oracle-test PRIVATE --coverage)
+else()
+    # Enable ASan + UBSan on dos-oracle-test while keeping rom_oracle_model at
+    # un-instrumented -O2 -g so m6502_tick runs at full speed.
+    set(DOS_SANITIZER_FLAGS
+        -fsanitize=address,undefined
+        -fno-sanitize-recover=all
+        -fsanitize-address-use-after-scope
+        -fno-omit-frame-pointer)
+    target_compile_options(dos-oracle-test PRIVATE ${DOS_SANITIZER_FLAGS})
+    target_link_options(dos-oracle-test PRIVATE -fsanitize=address,undefined)
+endif()
 target_link_libraries(dos-oracle-test PRIVATE rom_oracle_model ${CHECK_LIBRARIES} subunit m)
 add_test(NAME dos_oracle_tests COMMAND dos-oracle-test)

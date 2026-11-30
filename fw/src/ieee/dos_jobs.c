@@ -139,15 +139,21 @@ uint8_t dos_doit(dos_ctx_t* const ctx, const uint8_t cmd, const uint8_t job) {
 /** Check `JOBS[job]`, returning the controller status (if `jobrtn` bit 7 is set) or unwinding on error (`WATJOB`). */
 uint8_t dos_watjob(dos_ctx_t* const ctx, const uint8_t job) {
     // ROM sources:
-    // https://github.com/mist64/cbmsrc/blob/01bd60f162ef92212ef0cb67546ae8f42be34168/DOS_4040/tst2#L157
-    // https://github.com/mist64/cbmsrc/blob/01bd60f162ef92212ef0cb67546ae8f42be34168/DOS_8250/jobs#L116
+    // https://github.com/mist64/cbmsrc/blob/01bd60f162ef92212ef0cb67546ae8f42be34168/DOS_4040/tst2#L97
+    // https://github.com/mist64/cbmsrc/blob/01bd60f162ef92212ef0cb67546ae8f42be34168/DOS_8250/jobs#L129
     //
     // `WATJOB` polls `TSTJOB`/`JTSTJB`, jumping to `ERROR` on completion code `>= 2`
     // unless `JOBRTN` bit 7 is set (`AUTOIT`/`JAUTOI`), and clears `JOBRTN` to `0` on return.
+    // On DOS 2.7, non-`WRITE_PROTECT` (`8`) and non-`ID_MISMATCH` (`11`) errors enter `RECOV`,
+    // where `REC01` sets `DRVNUM = LSTJOB[job] & 1` before `QUIT2 -> JSR ERROR` unwinds.
     dos_unit_t* const unit = ctx->unit;
     vet(job < DOS_PAGE_COUNT, "invalid WATJOB index %u", job);
     const uint8_t status = unit->jobs[job];
     if (status >= 2u && (unit->jobrtn & 0x80u) == 0u) {
+        if (unit->model != DOS_MODEL_4040 && status != DOS_CTL_WRITE_PROTECT &&
+            status != DOS_CTL_ID_MISMATCH) {
+            unit->drvnum = unit->lstjob[job] & 1u;
+        }
         dos_error(ctx, status, job);
     }
     unit->jobrtn = 0u;

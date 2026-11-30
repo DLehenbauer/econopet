@@ -651,9 +651,7 @@ _Noreturn void dos_error(dos_ctx_t* const ctx, const uint8_t ctl_err, const uint
             dos_initdr(ctx);
         } else {
             unit->slot_ref[drv] = (dos_media_ref_t){0};
-            if (unit->model != DOS_MODEL_4040) {
-                unit->wpsw[drv] = 1u;
-            }
+            dos_sync_wpsw(unit, ctx->media, ctx->unit_index, drv);
         }
         cmder3_unwind(ctx);
     }

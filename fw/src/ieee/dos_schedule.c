@@ -297,6 +297,8 @@ void dos_resume_close_delfil(dos_ctx_t* const ctx) {
 
     if (phase == 3u) {
         unit->sa = outer_sa;
+        unit->lsnact = 0u;
+        unit->adrsed = 0u;
         if (outer_sa < 2u) {
             dos_freich(unit);
         } else {
@@ -310,6 +312,10 @@ void dos_resume_close_delfil(dos_ctx_t* const ctx) {
                 return;
             }
         }
+        unit->lsnact = 0u;
+        unit->adrsed = 0u;
+        dos_endcmd(ctx);
+    } else if (phase == 8u) {
         dos_endcmd(ctx);
     }
 }
@@ -351,7 +357,8 @@ void dos_work_slice(dos_unit_t* const unit, dos_media_bank_t* const media, const
                     }
                 }
             }
-        } else if (unit->bulk.kind == DOS_BULK_CHAIN && (unit->bulk.phase == 3u || unit->bulk.phase == 4u)) {
+        } else if (unit->bulk.kind == DOS_BULK_CHAIN &&
+                   (unit->bulk.phase == 3u || unit->bulk.phase == 4u || unit->bulk.phase == 8u)) {
             dos_resume_close_delfil(&ctx);
         } else {
             dos_commands_work(&ctx);
