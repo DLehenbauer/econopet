@@ -1,0 +1,62 @@
+# SPDX-License-Identifier: CC0-1.0
+# https://github.com/dlehenbauer/econopet
+
+# Populate OUT_VAR with the 52 DOS engine C sources under IEEE_DIR (49 1:1
+# Commodore ROM assembly translation units plus host, scheduler, and controller
+# adapters). Shared by firmware.elf, firmware-test, dos-oracle-test, and
+# econopet_host_firmware.
+function(econopet_get_dos_sources OUT_VAR IEEE_DIR)
+    set(${OUT_VAR}
+        "${IEEE_DIR}/dos_addfil.c"
+        "${IEEE_DIR}/dos_addrel.c"
+        "${IEEE_DIR}/dos_begin.c"
+        "${IEEE_DIR}/dos_block.c"
+        "${IEEE_DIR}/dos_close.c"
+        "${IEEE_DIR}/dos_controller.c"
+        "${IEEE_DIR}/dos_copyall.c"
+        "${IEEE_DIR}/dos_copysetup.c"
+        "${IEEE_DIR}/dos_dskint.c"
+        "${IEEE_DIR}/dos_duplct.c"
+        "${IEEE_DIR}/dos_erproc.c"
+        "${IEEE_DIR}/dos_fndrel.c"
+        "${IEEE_DIR}/dos_frets.c"
+        "${IEEE_DIR}/dos_getact.c"
+        "${IEEE_DIR}/dos_host.c"
+        "${IEEE_DIR}/dos_idle.c"
+        "${IEEE_DIR}/dos_ieee.c"
+        "${IEEE_DIR}/dos_jobs.c"
+        "${IEEE_DIR}/dos_lookup.c"
+        "${IEEE_DIR}/dos_lstdir.c"
+        "${IEEE_DIR}/dos_map.c"
+        "${IEEE_DIR}/dos_new.c"
+        "${IEEE_DIR}/dos_newss.c"
+        "${IEEE_DIR}/dos_nulbuf.c"
+        "${IEEE_DIR}/dos_opchnl.c"
+        "${IEEE_DIR}/dos_open.c"
+        "${IEEE_DIR}/dos_parsex.c"
+        "${IEEE_DIR}/dos_ramvar.c"
+        "${IEEE_DIR}/dos_record.c"
+        "${IEEE_DIR}/dos_rel1.c"
+        "${IEEE_DIR}/dos_rel2.c"
+        "${IEEE_DIR}/dos_rel3.c"
+        "${IEEE_DIR}/dos_rel4.c"
+        "${IEEE_DIR}/dos_rename.c"
+        "${IEEE_DIR}/dos_romtbl.c"
+        "${IEEE_DIR}/dos_schedule.c"
+        "${IEEE_DIR}/dos_scrtch.c"
+        "${IEEE_DIR}/dos_setdrv.c"
+        "${IEEE_DIR}/dos_ssend.c"
+        "${IEEE_DIR}/dos_sstest.c"
+        "${IEEE_DIR}/dos_ssutil.c"
+        "${IEEE_DIR}/dos_system.c"
+        "${IEEE_DIR}/dos_trnsfr.c"
+        "${IEEE_DIR}/dos_tst2.c"
+        "${IEEE_DIR}/dos_tst3.c"
+        "${IEEE_DIR}/dos_tst4.c"
+        "${IEEE_DIR}/dos_tstflg.c"
+        "${IEEE_DIR}/dos_tstfnd.c"
+        "${IEEE_DIR}/dos_tsutil.c"
+        "${IEEE_DIR}/dos_vector.c"
+        "${IEEE_DIR}/dos_verdir.c"
+        PARENT_SCOPE)
+endfunction()

@@ -93,6 +93,7 @@ void dos_input_address(dos_unit_t* const unit, dos_media_bank_t* const media, co
     if (dos_busy(unit)) {
         return;
     }
+    dos_sync_wpsw_unit(unit, media);
 
     if (unit->cmdwat) {
         unit->cmdwat = false;
@@ -218,6 +219,7 @@ void dos_input_dispatch(dos_unit_t* const unit, dos_media_bank_t* const media, c
     unit->lsnadr = (uint8_t)(0x28u | unit->unit_index);
     unit->tlkadr = (uint8_t)(0x48u | unit->unit_index);
     unit->collecting = false;
+    dos_sync_wpsw_unit(unit, media);
     dos_atn_begin(unit);
     unit->lsnact = 0u;
     unit->adrsed = 0u;
@@ -285,14 +287,20 @@ bool dos_close(dos_unit_t* const unit, dos_media_bank_t* const media, const dos_
         return false;
     }
     ++unit->epoch;
+    dos_sync_wpsw_unit(unit, media);
     dos_atn_begin(unit);
     unit->orgsa = (uint8_t)(0xe0u | (secondary & 0x0fu));
     unit->sa = secondary & 0x0fu;
-    unit->lsnact = 0u;
+    // `DOS_4040/ieee#L48-L77` and `DOS_8250/ieee#L50-L78`: `DCDE70` executes `JSR CLOSE`
+    // while `LSNACT == LSNADR` (before `UNLISTEN` clears `LSNACT`), which 4040 `CMDER3`
+    // (`DOS_4040/erproc#L235-L269`) requires to run `LSNERR -> FRECHN` on `CLOSE` errors.
+    unit->lsnact = unit->lsnadr;
     unit->tlkact = 0u;
+    unit->adrsed = 0x20u;
 
     dos_ctx_t ctx = {.unit = unit, .media = media, .unit_index = unit->unit_index, .trap_armed = true};
     if (setjmp(ctx.cmderr_env) != 0) {
+        unit->adrsed = 0u;
         dos_idle_housekeeping(unit, media, unit->unit_index);
         return false;
     }
@@ -300,6 +308,8 @@ bool dos_close(dos_unit_t* const unit, dos_media_bank_t* const media, const dos_
     if (dos_work_pending(unit)) {
         return false;
     }
+    unit->lsnact = 0u;
+    unit->adrsed = 0u;
     dos_idle_housekeeping(unit, media, unit->unit_index);
     return true;
 }
@@ -425,7 +435,15 @@ void dos_get(dos_unit_t* const unit, dos_media_bank_t* const media, const uint8_
     }
 
     const uint8_t sa = find_readable_sa(unit, channel);
-    vet(sa != DOS_UNUSED, "native GET on unallocated channel %u", channel);
+    if (sa == DOS_UNUSED) {
+        // Channel was closed between `dos_stage` and `dos_get` (for example by DOS 2.7 `CLDCHN`
+        // on a media transition during `dos_output_get`). Discard any cached snapshot cleanly.
+        ++unit->epoch;
+        if (tx_cache.owner == unit) {
+            tx_cache.owner = NULL;
+        }
+        return;
+    }
 
     unsigned int remaining = count;
     if (tx_cache.owner == unit && tx_cache.epoch == unit->epoch && tx_cache.channel == channel && tx_cache.sa == sa &&
@@ -521,6 +539,9 @@ unsigned int dos_output_stage(dos_unit_t* const unit, dos_media_bank_t* const me
                               uint8_t* const output, const unsigned int capacity, bool* const eoi,
                               dos_source_t* const source) {
     // Host transport talker router selecting `ERRCHN` (`SA == 15`) or open file channel `0..5`.
+    if (!dos_busy(unit)) {
+        dos_sync_wpsw_unit(unit, media);
+    }
     source->status = secondary == DOS_CMDSA;
     source->channel = source->status ? DOS_UNUSED : dos_find_channel(unit, secondary);
     if (source->status) {
@@ -537,6 +558,9 @@ unsigned int dos_output_stage(dos_unit_t* const unit, dos_media_bank_t* const me
 void dos_output_get(dos_unit_t* const unit, dos_media_bank_t* const media, const dos_model_t model,
                     const dos_source_t source, const unsigned int count) {
     // Host transport commit router matching `dos_output_stage`.
+    if (!dos_busy(unit)) {
+        dos_sync_wpsw_unit(unit, media);
+    }
     if (source.status) {
         dos_status_get(unit, model, count);
     } else {

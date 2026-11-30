@@ -148,10 +148,24 @@ void dos_format_work(dos_ctx_t* const ctx) {
     dos_media_ref_t current_ref;
     if (ctx->media == NULL || dos_media_reference(ctx->media, ctx->unit_index, drv, &current_ref) != DOS_MEDIA_OK ||
         current_ref.identity != unit->slot_ref[drv].identity) {
-        format_error(ctx, DOS_CTL_NO_HEADER);
+        if (unit->model == DOS_MODEL_4040) {
+            unit->hdr_ts[0][0] = trk;
+            unit->hdr_ts[0][1] = 0u;
+        } else {
+            unit->bufs[3][0x70] = trk;
+            unit->bufs[3][0x71] = sec;
+            unit->hdr_ts[0][0] = trk;
+            unit->hdr_ts[0][1] = sec;
+        }
+        format_error(ctx, DOS_CTL_NO_SYNC);
     }
 
     while (trk < unit->maxtrk) {
+        if (unit->model == DOS_MODEL_4040) {
+            // `901468-14.bin` `SET_HEADER` (`$0765..$077F`) sets `HDRS[0]` to `(trk, 0)` per track.
+            unit->hdr_ts[0][0] = trk;
+            unit->hdr_ts[0][1] = 0u;
+        }
         const uint8_t max_s = dos_maxsec(unit, trk);
         while (sec < max_s) {
             // Yield after each erased sector so full-disk `NEW` keeps `ieee_drive_task()`
@@ -162,9 +176,22 @@ void dos_format_work(dos_ctx_t* const ctx) {
                 return;
             }
             ++ctx->sector_io_count;
+            if (unit->model != DOS_MODEL_4040) {
+                unit->bufs[3][0x70] = trk;
+                unit->bufs[3][0x71] = sec;
+            }
             const dos_media_result_t wr = dos_media_write(ctx->media, current_ref, trk, sec, zero_sector);
             if (wr != DOS_MEDIA_OK) {
-                format_error(ctx, wr == DOS_MEDIA_READ_ONLY ? DOS_CTL_WRITE_PROTECT : DOS_CTL_VERIFY);
+                if (wr == DOS_MEDIA_READ_ONLY) {
+                    format_error(ctx, DOS_CTL_WRITE_PROTECT);
+                }
+                if (unit->model != DOS_MODEL_4040) {
+                    // `901887-01.bin` `$06D3..$06D7` (`LDA #$05 / JMP $07F8`) and `$0818..$0823`
+                    // write `(FMTTRK, FMTSEC)` into `HDRS[0]` and exit with `$05` (`23,READ ERROR`).
+                    unit->hdr_ts[0][0] = trk;
+                    unit->hdr_ts[0][1] = sec;
+                }
+                format_error(ctx, DOS_CTL_CHECKSUM);
             }
             ++sec;
         }
@@ -205,18 +232,32 @@ void dos_start_format(dos_ctx_t* const ctx, const bool for_duplicate) {
     }
     if (unit->model != DOS_MODEL_4040) {
         unit->bufs[3][0x70] = 1u;
+        unit->bufs[3][0x71] = 0u;
         unit->bufs[3][0x73] = 0u;
         unit->bufs[3][0x75] = 76u;
     }
     dos_seth(unit, 0u);
+    if (unit->model == DOS_MODEL_4040) {
+        // `901468-14.bin` `$052B` runs `SET_HEADER` (`HDRS[0] = (1, 0)`) prior to media/WP checks.
+        unit->hdr_ts[0][0] = 1u;
+        unit->hdr_ts[0][1] = 0u;
+    }
 
     if (ctx->media == NULL) {
-        format_error(ctx, DOS_CTL_NO_HEADER);
+        if (unit->model != DOS_MODEL_4040) {
+            unit->hdr_ts[0][0] = 1u;
+            unit->hdr_ts[0][1] = 0u;
+        }
+        format_error(ctx, DOS_CTL_NO_SYNC);
     }
     dos_media_ref_t ref;
     const dos_media_result_t ref_res = dos_media_reference(ctx->media, ctx->unit_index, drv, &ref);
     if (ref_res != DOS_MEDIA_OK) {
-        format_error(ctx, DOS_CTL_NO_HEADER);
+        if (unit->model != DOS_MODEL_4040) {
+            unit->hdr_ts[0][0] = 1u;
+            unit->hdr_ts[0][1] = 0u;
+        }
+        format_error(ctx, ref_res == DOS_MEDIA_ABSENT ? DOS_CTL_NO_SYNC : DOS_CTL_CHECKSUM);
     }
 
     // Test write permission on `(1, 0)` immediately so write-protected media fails before slicing.
@@ -224,13 +265,22 @@ void dos_start_format(dos_ctx_t* const ctx, const bool for_duplicate) {
     ++ctx->sector_io_count;
     const dos_media_result_t wr = dos_media_write(ctx->media, ref, 1u, 0u, zero_sector);
     if (wr != DOS_MEDIA_OK) {
-        format_error(ctx, wr == DOS_MEDIA_READ_ONLY ? DOS_CTL_WRITE_PROTECT : DOS_CTL_VERIFY);
+        if (wr == DOS_MEDIA_READ_ONLY) {
+            format_error(ctx, DOS_CTL_WRITE_PROTECT);
+        }
+        if (unit->model != DOS_MODEL_4040) {
+            unit->hdr_ts[0][0] = 1u;
+            unit->hdr_ts[0][1] = 0u;
+        }
+        format_error(ctx, DOS_CTL_CHECKSUM);
     }
 
+    // `DOS_8250/new#L18-L28` and `DOS_8250/duplct#L135-L170`: full `NEW` (`FORMAT`) does not
+    // run `INITDR` or `AUTOI`, so `WPSW` and `NODRV` retain their prior values (latching any
+    // pending host media insertion into `wpsw[drv]` before updating `slot_ref[drv]`).
+    (void)dos_sync_wpsw(unit, ctx->media, ctx->unit_index, drv);
     unit->slot_ref[drv] = ref;
     dos_set_media_id(unit, drv, ref.identity, unit->dskid[drv][0], unit->dskid[drv][1]);
-    unit->wpsw[drv] = 0u;
-    unit->nodrv[drv] = 0u;
 
     unit->bulk.kind = DOS_BULK_FORMAT;
     unit->bulk.phase = 0u;

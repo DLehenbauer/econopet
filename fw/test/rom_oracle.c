@@ -60,6 +60,9 @@
 /** Controller error `3` (no sync character / empty drive slot, mapped to DOS `21` or `AUTOIT`/`JAUTOI` fallback). */
 #define ORACLE_NO_SYNC 3u
 
+/** Controller error `5` (data block checksum failure, mapped to DOS `23, READ ERROR`). */
+#define ORACLE_CHECKSUM 5u
+
 /** Controller error `7` (verify mismatch, mapped to DOS `25, WRITE ERROR`). */
 #define ORACLE_VERIFY_ERROR 7u
 
@@ -179,6 +182,50 @@ uint16_t rom_oracle_symbol(const rom_oracle_t* const oracle, const char* const n
     return image_symbol(oracle->image, name);
 }
 
+/** Return the pre-resolved symbol address table for `oracle`. */
+const rom_oracle_addrs_t* rom_oracle_addrs(const rom_oracle_t* const oracle) {
+    vet(oracle != NULL && oracle->image != NULL, "oracle has no loaded ROM image");
+    return &oracle->image->addrs;
+}
+
+/** Return a read-only pointer to the 256-byte physical SRAM page backing `BUFIND[buf_index]`. */
+const uint8_t* rom_oracle_buf_ptr(const rom_oracle_t* const oracle, const unsigned int buf_index) {
+    vet(oracle != NULL && buf_index < ROM_ORACLE_JOB_COUNT, "invalid oracle buffer index %u", buf_index);
+    const uint16_t addr = buffer_address[buf_index];
+    return &oracle->sram[(addr >> 12) - 1][addr & 0x03ff];
+}
+
+/** Return true if `value` equals the 4040 `FMT102` ROM byte copied into `buf_index` (`0..2`) at `offset`. */
+bool rom_oracle_is_4040_fmt_byte(const rom_oracle_t* const oracle, const unsigned int buf_index, const uint8_t offset,
+                                 const uint8_t value) {
+    if (oracle == NULL || oracle->image == NULL || oracle->model != DOS_MODEL_4040 || buf_index >= 3u) {
+        return false;
+    }
+    return value == oracle->image->rom[buf_index * 256u + offset];
+}
+
+/** Return true if `value` matches `901468-14.bin` `CODE` page `0`, `1`, or `2` at `offset`. */
+bool rom_oracle_matches_any_4040_fmt_byte(const rom_oracle_t* const oracle, const uint8_t offset, const uint8_t value) {
+    if (oracle == NULL || oracle->image == NULL || oracle->model != DOS_MODEL_4040) {
+        return false;
+    }
+    return value == oracle->image->rom[offset] || value == oracle->image->rom[0x100u + offset] ||
+           value == oracle->image->rom[0x200u + offset];
+}
+
+/** Latch `WPSW[drive] = 1` on a quiescent DOS 2.7 oracle and execute one `IDL1..IDL9` `CLDCHN` pass. */
+void rom_oracle_step_idle_wpsw(rom_oracle_t* const oracle, const unsigned int drive) {
+    vet(oracle != NULL && oracle->image != NULL && drive < 2u, "invalid oracle/drive in step_idle_wpsw");
+    if (oracle->model == DOS_MODEL_4040) {
+        return;
+    }
+    oracle->pending_wpsw[drive] = false;
+    rom_oracle_write(oracle, (uint16_t)(oracle->image->addrs.wpsw + drive), 1u);
+    const rom_oracle_result_t res =
+        rom_oracle_run(oracle, oracle->image->addrs.idle_loop, ORACLE_RETURN_TRAP, ROM_ORACLE_MAX_CYCLES);
+    vet(res == ROM_ORACLE_IDLE, "IDL1..IDL9 WPSW step failed to return to idle");
+}
+
 /** Load and RM10-verify one ROM family (`0` = 4040, `1` = 8250) from `directory`. */
 static const rom_oracle_image_t* load_family_image(const char* const directory, const bool is_4040) {
     static const char* const chips_4040[3] = {"901468-14.bin", "901468-15.bin", "901468-16.bin"};
@@ -217,6 +264,10 @@ static const rom_oracle_image_t* load_family_image(const char* const directory, 
         .boot_entry = image_symbol(image, is_4040 ? "DIAGOK" : "BEGIN"),
         .idle_entry = image_symbol(image, is_4040 ? "IDLE" : "VIDLE"),
         .idle_loop = image_symbol(image, is_4040 ? "IDLE2" : "IDL1"),
+        .error_entry = image_symbol(image, is_4040 ? "ERROR" : "JERROR"),
+        .cmder3 = image_symbol(image, "CMDER3"),
+        .tstjob_start = image_symbol(image, is_4040 ? "TSTJOB" : "JTSTJB"),
+        .tstjob_end = image_symbol(image, is_4040 ? "WATJOB" : "SETHDR"),
         .put = image_symbol(image, "PUT"),
         .get = image_symbol(image, "GET"),
         .fndrch = image_symbol(image, "FNDRCH"),
@@ -232,10 +283,43 @@ static const rom_oracle_image_t* load_family_image(const char* const directory, 
         .chndat = image_symbol(image, "CHNDAT"),
         .data = image_symbol(image, "DATA"),
         .eoiflg = image_symbol(image, "EOIFLG"),
-        .cmdnum = is_4040 ? 0 : image_symbol(image, "CMDNUM"),
+        .cmdnum = image_symbol(image, "CMDNUM"),
         .dskid = image_symbol(image, "DSKID"),
         .dos = is_4040 ? 0 : image_symbol(image, "DOS"),
         .nsides = is_4040 ? 0 : image_symbol(image, "NSIDES"),
+        .linuse = image_symbol(image, "LINUSE"),
+        .bufuse = image_symbol(image, "BUFUSE"),
+        .lintab = image_symbol(image, "LINTAB"),
+        .buftab = image_symbol(image, "BUFTAB"),
+        .buf0 = image_symbol(image, "BUF0"),
+        .buf1 = image_symbol(image, "BUF1"),
+        .ss = image_symbol(image, "SS"),
+        .filtyp = image_symbol(image, "FILTYP"),
+        .lstchr = image_symbol(image, "LSTCHR"),
+        .recl = image_symbol(image, "RECL"),
+        .rech = image_symbol(image, "RECH"),
+        .nr = image_symbol(image, "NR"),
+        .rs = image_symbol(image, "RS"),
+        .lstdrv = image_symbol(image, "LSTDRV"),
+        .drvnum = image_symbol(image, "DRVNUM"),
+        .cmdbuf = image_symbol(image, "CMDBUF"),
+        .strsiz = image_symbol(image, "STRSIZ"),
+        .tempsa = image_symbol(image, "TEMPSA"),
+        .errbuf = image_symbol(image, "ERRBUF"),
+        .nambuf = image_symbol(image, "NAMBUF"),
+        .lsnadr = image_symbol(image, "LSNADR"),
+        .tlkadr = image_symbol(image, "TLKADR"),
+        .dirent = is_4040 ? image_symbol(image, "DIRENT") : 0,
+        .mdirty = is_4040 ? 0 : image_symbol(image, "MDIRTY"),
+        .wpsw = is_4040 ? 0 : image_symbol(image, "WPSW"),
+        .nodrv = is_4040 ? 0 : image_symbol(image, "NODRV"),
+        .ndbl = is_4040 ? 0 : image_symbol(image, "NDBL"),
+        .ndbh = is_4040 ? 0 : image_symbol(image, "NDBH"),
+        .dsec = is_4040 ? 0 : image_symbol(image, "DSEC"),
+        .dind = is_4040 ? 0 : image_symbol(image, "DIND"),
+        .sssgrp = is_4040 ? 0 : image_symbol(image, "SSSGRP"),
+        .ssstrk = is_4040 ? 0 : image_symbol(image, "SSSTRK"),
+        .ssssec = is_4040 ? 0 : image_symbol(image, "SSSSEC"),
     };
     vet(strlen(directory) < sizeof(image->directory), "oracle directory path overflow");
     strcpy(image->directory, directory);
@@ -364,21 +448,71 @@ static void controller_job(rom_oracle_t* const oracle, const unsigned int job, c
         // Mechanical head restore (`901466-04:LFEE7`, `CONTROLLER_8250/main:184`)
         // steps against the physical track-1 stop without reading medium headers.
         result = ORACLE_OK;
-    } else if (disk->bytes == NULL) {
-        result = ORACLE_NO_SYNC;
     } else if (operation == ORACLE_EXEC) {
-        // `FORMAT` uploads formatter code and invokes `EXEC` on job `0`. Zero the
-        // backing image and adopt `DSKID[drive]` unless write-protected.
+        // `FORMAT` uploads formatter code and invokes `EXEC` on job `0`. Model both
+        // `901468-14.bin` (`4040-formatter` `SET_HEADER` `$0765..$077F`) and `901887-01.bin`
+        // (`8050-8250-formatter` `$06D3` `LDA #$05` + `FORMAT_ERROR` `$07F8..$0826`).
         vet(job == 0, "only FORMAT's controller EXEC is modeled");
-        if (disk->write_protected) {
+        if (oracle->model == DOS_MODEL_4040) {
+            oracle->dirty_4040_fmt_mask |= 0x07u;
+            header[2] = 1u;
+            header[3] = 0u;
+        }
+        if (disk->bytes == NULL) {
+            if (oracle->model != DOS_MODEL_4040) {
+                *sram_byte(oracle, 0x2070u) = 1u;
+                *sram_byte(oracle, 0x2071u) = 0u;
+                header[2] = 1u;
+                header[3] = 0u;
+            }
+            result = ORACLE_NO_SYNC;
+        } else if (disk->write_protected) {
             result = ORACLE_WRITE_PROTECT;
         } else {
-            memset(disk->bytes, 0, disk->size);
-            const uint16_t id = oracle->image->addrs.dskid + 2u * drive;
-            disk->id[0] = rom_oracle_read(oracle, id);
-            disk->id[1] = rom_oracle_read(oracle, id + 1u);
-            ++oracle->write_count;
+            const diskimage_type_t type = image_type(oracle);
+            const unsigned int max_trk =
+                oracle->model == DOS_MODEL_4040 ? 35u : oracle->model == DOS_MODEL_8050 ? 77u : 154u;
+            for (unsigned int trk = 1u; trk <= max_trk && result == ORACLE_OK; ++trk) {
+                if (oracle->model == DOS_MODEL_4040) {
+                    header[2] = (uint8_t)trk;
+                    header[3] = 0u;
+                }
+                unsigned int secs = 0u;
+                vet(diskimage_track_sectors(type, trk, &secs), "invalid track %u in ORACLE_EXEC", trk);
+                for (unsigned int sec = 0u; sec < secs; ++sec) {
+                    uint32_t sec_off = 0u;
+                    vet(diskimage_sector_offset(type, trk, sec, &sec_off), "invalid sector %u/%u", trk, sec);
+                    if (oracle->model != DOS_MODEL_4040) {
+                        *sram_byte(oracle, 0x2070u) = (uint8_t)trk;
+                        *sram_byte(oracle, 0x2071u) = (uint8_t)sec;
+                    }
+                    if (disk->fail_write_count > 0u) {
+                        if (disk->fail_write_after > 0u) {
+                            --disk->fail_write_after;
+                        } else {
+                            --disk->fail_write_count;
+                            if (oracle->model != DOS_MODEL_4040) {
+                                header[2] = (uint8_t)trk;
+                                header[3] = (uint8_t)sec;
+                            }
+                            result = ORACLE_CHECKSUM;
+                            break;
+                        }
+                    }
+                    memset(disk->bytes + sec_off, 0, DISKIMAGE_SECTOR_SIZE);
+                    if (trk == 1u && sec == 0u) {
+                        const uint16_t id = oracle->image->addrs.dskid + 2u * drive;
+                        disk->id[0] = rom_oracle_read(oracle, id);
+                        disk->id[1] = rom_oracle_read(oracle, id + 1u);
+                    }
+                }
+            }
+            if (result == ORACLE_OK) {
+                ++oracle->write_count;
+            }
         }
+    } else if (disk->bytes == NULL) {
+        result = ORACLE_NO_SYNC;
     } else if (!diskimage_sector_offset(image_type(oracle), header[2], 0, &offset)) {
         result = ORACLE_NO_HEADER;
     } else if (operation == ORACLE_SEEK) {
@@ -398,21 +532,88 @@ static void controller_job(rom_oracle_t* const oracle, const unsigned int job, c
     } else {
         // `SRCH` (`901466-04:LFED3`, `CONTROLLER_8250/cmds:L412`) stores the
         // expected 4-byte header XOR checksum in `HDRS+4` before matching the sector.
+        // Distinguish fresh `SETJOB` invocations from internal `TSTJOB`/`JTSTJB`/`RECOV`
+        // retries using `PC` so per-job faults stay latched across double-buffered I/O.
+        const uint16_t pc = m6502_pc(&oracle->cpu);
+        const bool in_retry = pc >= oracle->image->addrs.tstjob_start && pc < oracle->image->addrs.tstjob_end;
         header[4] = header[0] ^ header[1] ^ header[2] ^ header[3];
         if (operation == ORACLE_SECTOR_SEEK) {
             result = ORACLE_OK;
         } else if (operation == ORACLE_READ) {
-            memcpy(buffer, disk->bytes + offset, DISKIMAGE_SECTOR_SIZE);
+            if (in_retry) {
+                if (oracle->latched_job_fault[job] != 0u) {
+                    result = oracle->latched_job_fault[job];
+                } else {
+                    memcpy(buffer, disk->bytes + offset, DISKIMAGE_SECTOR_SIZE);
+                }
+            } else {
+                oracle->latched_job_fault[job] = 0u;
+                if (disk->fail_read_count > 0u) {
+                    if (disk->fail_read_after > 0u) {
+                        --disk->fail_read_after;
+                        memcpy(buffer, disk->bytes + offset, DISKIMAGE_SECTOR_SIZE);
+                    } else {
+                        --disk->fail_read_count;
+                        result = ORACLE_CHECKSUM;
+                        oracle->latched_job_fault[job] = result;
+                    }
+                } else {
+                    memcpy(buffer, disk->bytes + offset, DISKIMAGE_SECTOR_SIZE);
+                }
+            }
+            if (result == ORACLE_OK && job < 3u) {
+                oracle->dirty_4040_fmt_mask &= (uint8_t)~(1u << job);
+            }
         } else if (operation == ORACLE_WRITE) {
             if (disk->write_protected) {
                 result = ORACLE_WRITE_PROTECT;
+            } else if (in_retry) {
+                if (oracle->latched_job_fault[job] != 0u) {
+                    result = oracle->latched_job_fault[job];
+                } else {
+                    memcpy(disk->bytes + offset, buffer, DISKIMAGE_SECTOR_SIZE);
+                    ++oracle->write_count;
+                }
             } else {
-                memcpy(disk->bytes + offset, buffer, DISKIMAGE_SECTOR_SIZE);
-                ++oracle->write_count;
+                oracle->latched_job_fault[job] = 0u;
+                if (disk->fail_write_count > 0u) {
+                    if (disk->fail_write_after > 0u) {
+                        --disk->fail_write_after;
+                        memcpy(disk->bytes + offset, buffer, DISKIMAGE_SECTOR_SIZE);
+                        ++oracle->write_count;
+                    } else {
+                        --disk->fail_write_count;
+                        result = ORACLE_VERIFY_ERROR;
+                        oracle->latched_job_fault[job] = result;
+                    }
+                } else {
+                    memcpy(disk->bytes + offset, buffer, DISKIMAGE_SECTOR_SIZE);
+                    ++oracle->write_count;
+                }
             }
         } else if (operation == ORACLE_VERIFY) {
-            if (memcmp(buffer, disk->bytes + offset, DISKIMAGE_SECTOR_SIZE) != 0) {
-                result = ORACLE_VERIFY_ERROR;
+            if (in_retry) {
+                if (oracle->latched_job_fault[job] != 0u) {
+                    result = oracle->latched_job_fault[job];
+                } else if (memcmp(buffer, disk->bytes + offset, DISKIMAGE_SECTOR_SIZE) != 0) {
+                    result = ORACLE_VERIFY_ERROR;
+                }
+            } else {
+                oracle->latched_job_fault[job] = 0u;
+                if (disk->fail_read_count > 0u) {
+                    if (disk->fail_read_after > 0u) {
+                        --disk->fail_read_after;
+                        if (memcmp(buffer, disk->bytes + offset, DISKIMAGE_SECTOR_SIZE) != 0) {
+                            result = ORACLE_VERIFY_ERROR;
+                        }
+                    } else {
+                        --disk->fail_read_count;
+                        result = ORACLE_CHECKSUM;
+                        oracle->latched_job_fault[job] = result;
+                    }
+                } else if (memcmp(buffer, disk->bytes + offset, DISKIMAGE_SECTOR_SIZE) != 0) {
+                    result = ORACLE_VERIFY_ERROR;
+                }
             }
         } else {
             vet(false, "unsupported controller job $%02x in buffer %u", command, job);
@@ -560,6 +761,9 @@ rom_oracle_result_t rom_oracle_boot(rom_oracle_t* const oracle) {
     memset(oracle->riot_ram, 0, sizeof(oracle->riot_ram));
     memset(oracle->sram, 0, sizeof(oracle->sram));
     memset(oracle->riot_io, 0, sizeof(oracle->riot_io));
+    memset(oracle->latched_job_fault, 0, sizeof(oracle->latched_job_fault));
+    memset(oracle->pending_wpsw, 0, sizeof(oracle->pending_wpsw));
+    oracle->dirty_4040_fmt_mask = 0u;
     oracle->ieeedi = 0xff;
     oracle->riot_io[0][3] = 0xff;
     oracle->riot_io[1][1] = 0x1f;
@@ -580,6 +784,12 @@ static void atn_begin(rom_oracle_t* const oracle) {
     // never leaks into `JERROR` or `BAMOU1` during later bus operations.
     if (oracle->model != DOS_MODEL_4040) {
         rom_oracle_write(oracle, oracle->image->addrs.cmdnum, 0xff);
+        for (unsigned int d = 0u; d < 2u; ++d) {
+            if (oracle->pending_wpsw[d]) {
+                oracle->pending_wpsw[d] = false;
+                rom_oracle_write(oracle, (uint16_t)(oracle->image->addrs.wpsw + d), 1u);
+            }
+        }
     }
 }
 
@@ -589,7 +799,7 @@ void rom_oracle_listen(rom_oracle_t* const oracle, const uint8_t command) {
     vet(group == ORACLE_SECOND || group == ORACLE_OPEN, "unsupported listen command $%02x", command);
     const rom_oracle_addrs_t* const addrs = &oracle->image->addrs;
     atn_begin(oracle);
-    rom_oracle_write(oracle, addrs->lsnact, 1);
+    rom_oracle_write(oracle, addrs->lsnact, (uint8_t)(0x28u | oracle->unit_id));
     rom_oracle_write(oracle, addrs->tlkact, 0);
     rom_oracle_write(oracle, addrs->adrsed, 0x20);
     rom_oracle_write(oracle, addrs->orgsa, command);
@@ -646,7 +856,7 @@ void rom_oracle_talk(rom_oracle_t* const oracle, const uint8_t secondary) {
     const rom_oracle_addrs_t* const addrs = &oracle->image->addrs;
     atn_begin(oracle);
     rom_oracle_write(oracle, addrs->lsnact, 0);
-    rom_oracle_write(oracle, addrs->tlkact, 1);
+    rom_oracle_write(oracle, addrs->tlkact, (uint8_t)(0x48u | oracle->unit_id));
     rom_oracle_write(oracle, addrs->adrsed, 0x20);
     rom_oracle_write(oracle, addrs->orgsa, ORACLE_SECOND | secondary);
     rom_oracle_write(oracle, addrs->sa, secondary);
@@ -713,14 +923,25 @@ bool rom_oracle_get(rom_oracle_t* const oracle, const uint8_t secondary, uint8_t
     return rom_oracle_talk_get(oracle, byte, eoi);
 }
 
-/** Run `close:CLOSE` for `secondary` (`0..15`) as invoked under ATN by `ieee:DCDE70`. */
+/** Run `close:CLOSE` for `secondary` (`0..15`) as invoked under ATN by `ieee:DCDE70`, followed by `IDLE`. */
 rom_oracle_result_t rom_oracle_close(rom_oracle_t* const oracle, const uint8_t secondary) {
     vet(secondary <= ORACLE_STATUS_SA, "invalid close secondary %u", secondary);
     const rom_oracle_addrs_t* const addrs = &oracle->image->addrs;
     atn_begin(oracle);
+    // `DOS_4040/ieee#L48-L77` and `DOS_8250/ieee#L50-L78`: `DCDE70` executes `JSR CLOSE`
+    // while `LSNACT == $28 | unit` (`DCDE40`) prior to the trailing `UNLISTEN`.
+    rom_oracle_write(oracle, addrs->lsnact, (uint8_t)(0x28u | oracle->unit_id));
+    rom_oracle_write(oracle, addrs->tlkact, 0);
+    rom_oracle_write(oracle, addrs->adrsed, 0x20);
     rom_oracle_write(oracle, addrs->orgsa, ORACLE_CLOSE | secondary);
     rom_oracle_write(oracle, addrs->sa, secondary);
-    rom_oracle_write(oracle, addrs->lsnact, 0);
-    rom_oracle_write(oracle, addrs->tlkact, 0);
-    return rom_oracle_call_addr(oracle, addrs->close);
+    const rom_oracle_result_t res = rom_oracle_call_addr(oracle, addrs->close);
+    if (res != ROM_ORACLE_RETURNED) {
+        if (res == ROM_ORACLE_IDLE) {
+            rom_oracle_write(oracle, addrs->lsnact, 0);
+            rom_oracle_write(oracle, addrs->adrsed, 0);
+        }
+        return res;
+    }
+    return rom_oracle_unlisten(oracle);
 }

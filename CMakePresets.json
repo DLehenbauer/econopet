@@ -14,6 +14,7 @@
             "binaryDir": "${sourceDir}/build",
             "cacheVariables": {
                 "CMAKE_BUILD_TYPE": "RelWithDebInfo",
+                "ECONOPET_DOS_COVERAGE": "OFF",
                 "ECONOPET_MEDIA_DIR": {
                     "type": "PATH",
                     "value": "$env{ECONOPET_MEDIA_DIR}"
@@ -148,7 +149,12 @@
             "name": "all",
             "displayName": "All Tests",
             "description": "Run all available tests",
-            "inherits": "test-base"
+            "inherits": "test-base",
+            "filter": {
+                "exclude": {
+                    "label": "soak"
+                }
+            }
         },
         {
             "name": "fw",
@@ -158,6 +164,17 @@
             "filter": {
                 "include": {
                     "label": "fw"
+                }
+            }
+        },
+        {
+            "name": "fw-soak",
+            "displayName": "Firmware DOS Fuzz/Soak Tests",
+            "description": "Run multi-unit stateful DOS differential fuzz/soak tests (manual)",
+            "inherits": "test-base",
+            "filter": {
+                "include": {
+                    "label": "soak"
                 }
             }
         },

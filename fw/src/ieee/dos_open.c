@@ -192,8 +192,9 @@ void dos_open_after_ffst(dos_ctx_t* const ctx) {
         }
         dos_curblk(unit);
         (void)dos_drtwrt(ctx);
-        unit->sa = sa;
-        unit->lindx = unit->wlindx;
+        // `DOS_4040/open#L186-L209` and `DOS_8250/open#L186-L209`: `@:` replacement
+        // jumps straight to `OPFIN` with `SA = IRSA` (`17 >= 2`), so `OPFIN` skips
+        // updating `PRGTRK`/`PRGDRV` even when the caller opened `SA 0` or `SA 1`.
         dos_opfin(ctx);
         return;
     }

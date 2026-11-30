@@ -1121,12 +1121,12 @@ START_TEST(test_format_and_initialize_compatibility_edges) {
     dos_unit_t unit;
     dos_reset(&unit, model);
 
-    // 1. Failed `NEW` (`21,READ ERROR` via 4040 `FMT105`, `25, WRITE ERROR` on DOS 2.7) never leaves scratch bytes as
-    // valid BAM.
+    // 1. Failed `NEW` (`21,READ ERROR` via 4040 `FMT105`, `23,READ ERROR` via DOS 2.7 `901887-01.bin` `$06D3`) never
+    // leaves scratch bytes as valid BAM.
     first.fail_write = 2u;
     send_command(&unit, &bank, "N0:FAIL,ID", false);
     finish_open(&unit, &bank);
-    ck_assert_uint_eq(status_code(&unit), model == DOS_MODEL_4040 ? 21u : DOS_STATUS_WRITE_ERROR);
+    ck_assert_uint_eq(status_code(&unit), model == DOS_MODEL_4040 ? 21u : DOS_STATUS_READ_ERROR);
     first.fail_write = 0u;
     free(first.bytes);
     mount_blank(&bank, &first, format);

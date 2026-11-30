@@ -244,6 +244,7 @@ typedef struct {
 
     dos_model_t model;
     dos_media_ref_t slot_ref[DOS_MEDIA_SLOTS_PER_UNIT];
+    uint64_t wpsw_gen[DOS_MEDIA_SLOTS_PER_UNIT];
     uint32_t media_id_gen[DOS_MEDIA_SLOTS_PER_UNIT];
     uint8_t media_id[DOS_MEDIA_SLOTS_PER_UNIT][2];
     uint32_t epoch;

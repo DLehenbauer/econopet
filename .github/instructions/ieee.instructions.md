@@ -170,11 +170,19 @@ before relying on its results.
 - At routine boundaries, compare the affected ROM-visible outputs and state
   against the corresponding ROM routine.
 - In stateful transaction tests, start from identical media and compare exact
-  output bytes, per-byte EOI, status, stall behavior, and changes to both disk
-  images. Document any excluded disk bytes and why the harness cannot model
-  them. Do not normalize away an unexplained difference.
+  output bytes, per-byte EOI, status, stall behavior, drive RAM/allocator
+  tables, buffer pages, and changes to all mounted disk images. Document any
+  excluded disk bytes and why the harness cannot model them. Do not normalize
+  away an unexplained difference.
 - Make failures reproducible. Report the profile, seed, and failing input or
-  operation sequence. Turn confirmed mismatches into focused regressions.
+  operation sequence. Turn confirmed mismatches into focused regressions in
+  `fw/test/dos_deterministic_test.c`.
+- Run fast deterministic regression tests via `ctest --preset fw --parallel`
+  (compiled with `ASan` + `UBSan`). Run the manual 4-unit state-aware soak
+  suite via `ctest --preset fw-soak --parallel` (adjustable with
+  `ECONOPET_SOAK_SESSIONS`, `ECONOPET_SOAK_STEPS`, and `ECONOPET_SOAK_SEED`),
+  and measure independent C line/branch coverage with
+  `python3 tools/drive-roms/dos_coverage.py --suite both`.
 
 The oracle executes DOS ROM code but models controller jobs. ROM parity does
 not establish IEEE-488 electrical behavior, handshake timing, or host mount

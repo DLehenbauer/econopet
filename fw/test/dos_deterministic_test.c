@@ -1,0 +1,1407 @@
+// SPDX-License-Identifier: CC0-1.0
+// https://github.com/dlehenbauer/econopet
+
+#include "pch.h"
+
+#include "dos_deterministic_test.h"
+
+#include <stdio.h>
+#include <string.h>
+
+#include "dos_harness.h"
+#include "ieee/dos_internal.h"
+#include "test_support.h"
+
+/** Shared cluster cleaned up automatically by Check's teardown fixture after every test. */
+static dos_cluster_t c;
+
+/** Free any mounted disk buffers in `c` at the end of each test case. */
+static void det_teardown(void) { dos_cluster_cleanup(&c); }
+
+/** Configure unit `0` for `model` and mount `corpus` read-write on both drives. */
+static void setup_single_unit(dos_cluster_t* const cluster, const dos_model_t model, const dos_corpus_kind_t corpus) {
+    dos_cluster_init(cluster);
+    const dos_step_t steps[] = {
+        {.op = DOS_STEP_CONFIG_UNIT, .unit = 0u, .model = model},
+        {.op = DOS_STEP_MOUNT_CORPUS, .unit = 0u, .drive = 0u, .corpus = corpus, .flag = false},
+        {.op = DOS_STEP_MOUNT_CORPUS, .unit = 0u, .drive = 1u, .corpus = corpus, .flag = false},
+    };
+    dos_cluster_run_steps(cluster, steps, count_of(steps), "setup_single_unit");
+}
+
+/** Verify standalone EconoPET host-policy exclusions (`'M'`, `'&'`, `B-E`, `U3..U8`/`UC..UH`) and `dos.h` helpers. */
+static void verify_host_policy_exclusions(const dos_model_t model) {
+    // EconoPET rejects 6502 RAM/code execution commands (`M-R`, `M-W`, `M-E`, `&`, `B-E`,
+    // `U3..U8`, `UC..UH`) with `30,SYNTAX ERROR`. Test directly on `dos_unit_t` without `oracle`.
+    static const char* const excluded_cmds[] = {
+        "M-R\x00\x10\x01", "M-W\x00\x10\x01\xaa", "M-E\x00\x10", "&0:UTIL",
+        "B-E:2,0,1,0",     "U3",                  "U8",          "UC",
+        "UH",              "UL",
+    };
+
+    dos_unit_t unit;
+    memset(&unit, 0, sizeof(unit));
+    dos_reset(&unit, model);
+
+    // Exercise `dos_status` and `dos_find_channel` boundary checks on `dos_unit_t`.
+    ck_assert_uint_eq(dos_find_channel(&unit, 15u), DOS_UNUSED);
+    dos_status(&unit, model, DOS_STATUS_SYNTAX, 1u, 2u);
+    uint8_t stat[64];
+    bool eoi = false;
+    const unsigned int slen = dos_status_stage(&unit, stat, sizeof(stat), &eoi);
+    ck_assert_uint_gt(slen, 3u);
+    ck_assert(eoi);
+    ck_assert_mem_eq(stat, "30,", 3u);
+    dos_status_get(&unit, model, slen);
+
+    for (size_t i = 0u; i < count_of(excluded_cmds); ++i) {
+        const size_t len = i == 0u ? 6u : i == 1u ? 7u : i == 2u ? 5u : strlen(excluded_cmds[i]);
+        dos_input_address(&unit, NULL, model, 0x6fu, true);
+        for (size_t b = 0u; b < len; ++b) {
+            dos_input_put(&unit, (uint8_t)excluded_cmds[i][b], b + 1u == len);
+        }
+        ck_assert(dos_input_ready(&unit));
+        dos_input_dispatch(&unit, NULL, 0u);
+        const unsigned int n = dos_status_stage(&unit, stat, sizeof(stat), &eoi);
+        ck_assert_uint_gt(n, 3u);
+        // `&` is not in 4040 `CMDTBL` (`31,SYNTAX ERROR`), whereas DOS 2.7 rejects `&` with `30`.
+        const char* const want_prefix = (i == 3u && model == DOS_MODEL_4040) ? "31," : "30,";
+        ck_assert_mem_eq(stat, want_prefix, 3u);
+        dos_status_get(&unit, model, n);
+    }
+}
+
+/** Deterministic parser, command framing, split frames, ATN reselection, and host-policy tests. */
+START_TEST(det_parser_and_policy) {
+    const dos_model_t model = (dos_model_t)(DOS_MODEL_4040 + _i);
+    verify_host_policy_exclusions(model);
+
+    setup_single_unit(&c, model, DOS_CORPUS_CLEAN);
+
+    // 1. Power-on `73` banner read + auto-clear to `00, OK`.
+    dos_cluster_expect_status_code(&c, 0u, 73u);
+    dos_cluster_expect_status_code(&c, 0u, 0u);
+
+    // 2. Single-byte commands (`"I"`, `"\r"`), `CR` and `CR + X` stripping (`CMDSET`), and invalid verb (`31`).
+    dos_cluster_cmd(&c, 0u, "I");
+    dos_cluster_expect_status_code(&c, 0u, 0u);
+    dos_cluster_cmd(&c, 0u, "\r");
+    dos_cluster_expect_status_code(&c, 0u, 31u);
+    dos_cluster_cmd(&c, 0u, "I0\r");
+    dos_cluster_expect_status_code(&c, 0u, 0u);
+    dos_cluster_cmd(&c, 0u, "I1\rQ");
+    dos_cluster_expect_status_code(&c, 0u, 0u);
+    dos_cluster_cmd(&c, 0u, "X0:INVALID");
+    dos_cluster_expect_status_code(&c, 0u, 31u);
+
+    // 3. Exact 58-byte command vs. 59-byte `32, SYNTAX ERROR` (`LONGLN`) and `$8D` shifted CR.
+    char cmd58[60];
+    memset(cmd58, 'A', sizeof(cmd58));
+    memcpy(cmd58, "S0:", 3u);
+    dos_cluster_cmd_bytes(&c, 0u, (const uint8_t*)cmd58, 58u);
+    dos_cluster_expect_status_code(&c, 0u, 1u);
+    dos_cluster_cmd_bytes(&c, 0u, (const uint8_t*)cmd58, 59u);
+    dos_cluster_expect_status_code(&c, 0u, 32u);
+
+    const uint8_t shifted_cr_cmd[] = {'I', '0', 0x8du, 'I', 'G', 'N', 'O', 'R', 'E'};
+    dos_cluster_cmd_bytes(&c, 0u, shifted_cr_cmd, sizeof(shifted_cr_cmd));
+    dos_cluster_expect_status_code(&c, 0u, 0u);
+
+    // 4. Structure-mask rejections (`30..34`), `::` / `:::` prefixes, and `> 5` filenames (`FILTBL+6 == FILTRK[0]`).
+    dos_cluster_cmd(&c, 0u, "R0:NEW*=0:OLD");
+    dos_cluster_expect_status_code(&c, 0u, 30u);
+    dos_cluster_cmd(&c, 0u, "R0:A,0:B=0:C");
+    dos_cluster_expect_status_code(&c, 0u, 30u);
+    dos_cluster_cmd(&c, 0u, "R0:ONLYONE");
+    dos_cluster_expect_status_code(&c, 0u, 30u);
+    dos_cluster_cmd(&c, 0u, "R0,A=B");
+    dos_cluster_expect_status_code(&c, 0u, 34u);
+    dos_cluster_cmd(&c, 0u, "RNO_COLON");
+    dos_cluster_expect_status_code(&c, 0u, 34u);
+    dos_cluster_cmd(&c, 0u, "S0:A=0:B");
+    dos_cluster_expect_status_code(&c, 0u, 1u);
+    dos_cluster_cmd(&c, 0u, "N0:A=0:B");
+    dos_cluster_expect_status_code(&c, 0u, 30u);
+    dos_cluster_cmd(&c, 0u, "N0:WILD*");
+    dos_cluster_expect_status_code(&c, 0u, 30u);
+    dos_cluster_cmd(&c, 0u, "C0:WILD*=0:SRC");
+    dos_cluster_expect_status_code(&c, 0u, 30u);
+    dos_cluster_cmd(&c, 0u, "C0:DST=0:WILD*");
+    dos_cluster_expect_status_code(&c, 0u, 30u);
+    dos_cluster_cmd(&c, 0u, "C0:A,0:B,0:C,0:D=0:E,0:F");
+    dos_cluster_expect_status_code(&c, 0u, 30u);
+    dos_cluster_cmd(&c, 0u, "S::FOO");
+    dos_cluster_cmd(&c, 0u, "S:::FOO");
+
+    // 5. 16/17-char truncation, raw `$A0` and `$00` bytes in `OPEN`, and comma before colon (`30`).
+    dos_cluster_open(&c, 0u, 2u, "0,BAD:NAME,S,W");
+    dos_cluster_expect_status_code(&c, 0u, 30u);
+
+    dos_cluster_open(&c, 0u, 2u, "0:ABCDEFGHIJKLMNOPQ,S,W");
+    dos_cluster_write(&c, 0u, 2u, (const uint8_t*)"17CHAR", 6u, true);
+    dos_cluster_close(&c, 0u, 2u);
+    dos_cluster_open(&c, 0u, 2u, "0:ABCDEFGHIJKLMNOP,S,R");
+    uint8_t rbuf[16];
+    ck_assert_uint_eq(dos_cluster_read(&c, 0u, 2u, rbuf, sizeof(rbuf), 64u, true), 6u);
+    ck_assert_mem_eq(rbuf, "17CHAR", 6u);
+    dos_cluster_close(&c, 0u, 2u);
+
+    const uint8_t nul_open[] = {'0', ':', 'N', 0x00u, 'X', ',', 'S', ',', 'W'};
+    dos_cluster_open_bytes(&c, 0u, 2u, nul_open, sizeof(nul_open));
+    dos_cluster_write(&c, 0u, 2u, (const uint8_t*)"OK", 2u, true);
+    dos_cluster_close(&c, 0u, 2u);
+
+    // 6. Split multi-frame command (non-EOI + `UNLISTEN` + EOI) and mid-`OPEN` ATN reselection without `UNLISTEN`.
+    const dos_step_t split_and_reselect[] = {
+        {.op = DOS_STEP_LISTEN_BEGIN, .unit_mask = 1u, .sa = 15u, .is_open = false},
+        {.op = DOS_STEP_LISTEN_BYTES, .end_eoi = false, .len = 1u, .bytes = {'I'}},
+        {.op = DOS_STEP_UNLISTEN, .drain_immediately = true},
+        {.op = DOS_STEP_LISTEN_BEGIN, .unit_mask = 1u, .sa = 15u, .is_open = false},
+        {.op = DOS_STEP_LISTEN_BYTES, .end_eoi = true, .len = 1u, .bytes = {'0'}},
+        {.op = DOS_STEP_UNLISTEN, .drain_immediately = true},
+        // Begin `OPEN 3` without EOI, then immediately reselect `TALK 15` without `UNLISTEN`.
+        {.op = DOS_STEP_LISTEN_BEGIN, .unit_mask = 1u, .sa = 3u, .is_open = true},
+        {.op = DOS_STEP_LISTEN_BYTES, .end_eoi = false, .len = 3u, .bytes = {'0', ':', 'Z'}},
+        {.op = DOS_STEP_TALK_BURST, .unit = 0u, .sa = 15u, .max_bytes = 64u, .stage_cap = 64u, .stop_on_eoi = true},
+        // Reset partial `CBPTR` cleanly via `CLOSE 3`.
+        {.op = DOS_STEP_CLOSE, .unit = 0u, .unit_mask = 1u, .sa = 3u, .drain_immediately = true},
+    };
+    dos_cluster_run_steps(&c, split_and_reselect, count_of(split_and_reselect), "split_and_reselect");
+
+    dos_cluster_cleanup(&c);
+}
+END_TEST
+
+/** Deterministic `SA 0..14` channel exhaustion, `LOAD "*"`, `#` direct buffers, `B-*`, and `U*` tests. */
+START_TEST(det_channels_and_blocks) {
+    const dos_model_t model = (dos_model_t)(DOS_MODEL_4040 + _i);
+    setup_single_unit(&c, model, DOS_CORPUS_RICH_DIR);
+
+    // 1. Unopened `SA 0` `LOAD` (empty), unopened `SA 1` `SAVE` byte-sink (`LSN25`), and `LOAD "*"` before/after `PRG`.
+    ck_assert_uint_eq(dos_cluster_read(&c, 0u, 0u, NULL, 16u, 8u, true), 0u);
+    dos_cluster_write(&c, 0u, 1u, (const uint8_t*)"DISCARDED", 9u, true);
+
+    // `LOAD "*"` before any `PRG` was accessed (`PRGTRK == 0` -> `OP0415` loads first `PRG` on drive 0).
+    dos_cluster_open(&c, 0u, 0u, "*");
+    uint8_t buf[512];
+    ck_assert_uint_gt(dos_cluster_read(&c, 0u, 0u, buf, sizeof(buf), 16u, true), 0u);
+    dos_cluster_close(&c, 0u, 0u);
+
+    // Open a specific `PRG` (`0:LOCKED,P,R`) to latch `PRGTRK`/`PRGSEC`(/`PRGDRV`), close, then `LOAD "*"`!
+    dos_cluster_open(&c, 0u, 0u, "0:LOCKED,P,R");
+    const size_t locked_len = dos_cluster_read(&c, 0u, 0u, buf, sizeof(buf), 64u, true);
+    ck_assert_uint_eq(locked_len, 32u);
+    dos_cluster_close(&c, 0u, 0u);
+
+    dos_cluster_open(&c, 0u, 0u, "*");
+    uint8_t reload_buf[64];
+    ck_assert_uint_eq(dos_cluster_read(&c, 0u, 0u, reload_buf, sizeof(reload_buf), 7u, true), 32u);
+    ck_assert_mem_eq(buf, reload_buf, 32u);
+    dos_cluster_close(&c, 0u, 0u);
+
+    // 2. Open across high `SA 8..14`: 5 double-buffered readers use 10 buffers, so a 6th 2-buffer reader
+    // exhausts `BUFUSE` during `OPNRCH` (`70,NO CHANNEL`); opening `#` on `SA 13` takes the 6th `LINUSE` slot (`00`),
+    // and `#` on `SA 14` then exhausts `LINUSE == 0` (`70,NO CHANNEL`)!
+    static const uint8_t high_sas[7] = {8u, 9u, 10u, 11u, 12u, 13u, 14u};
+    for (unsigned int i = 0u; i < 5u; ++i) {
+        char spec[24];
+        snprintf(spec, sizeof(spec), "0:F%02u,S,R", i * 3u);
+        dos_cluster_open(&c, 0u, high_sas[i], spec);
+        dos_cluster_expect_status_code(&c, 0u, 0u);
+    }
+    dos_cluster_open(&c, 0u, high_sas[5], "0:MULTI,S,R");
+    dos_cluster_expect_status_code(&c, 0u, 70u);
+    dos_cluster_open(&c, 0u, high_sas[5], "#");
+    dos_cluster_expect_status_code(&c, 0u, 0u);
+    dos_cluster_open(&c, 0u, high_sas[6], "#");
+    dos_cluster_expect_status_code(&c, 0u, 70u);
+    dos_cluster_close(&c, 0u, 15u);
+
+    // Open `#0` (`00`), `#4` (`00`), duplicate `#04` (`70` already busy!), `#11` (`00`), and `#12` (`70`).
+    dos_cluster_open(&c, 0u, 2u, "#0");
+    dos_cluster_expect_status_code(&c, 0u, 0u);
+    dos_cluster_open(&c, 0u, 3u, "#4");
+    dos_cluster_expect_status_code(&c, 0u, 0u);
+    dos_cluster_open(&c, 0u, 5u, "#04");
+    dos_cluster_expect_status_code(&c, 0u, 70u);
+    dos_cluster_open(&c, 0u, 4u, "#11");
+    dos_cluster_expect_status_code(&c, 0u, 0u);
+    dos_cluster_open(&c, 0u, 6u, "#12");
+    dos_cluster_expect_status_code(&c, 0u, 70u);
+    dos_cluster_close(&c, 0u, 15u);
+
+    // 3. Direct `#`, `B-A`, `B-F`, `B-P`, `B-W`/`B-R` (including 1-byte `0` wrap & `66`), `U1`/`U2`/`UA`/`UB`.
+    dos_cluster_cmd(&c, 0u, "B-P:5,10");
+    dos_cluster_expect_status_code(&c, 0u, 70u);
+
+    dos_cluster_open(&c, 0u, 5u, "#");
+    dos_cluster_cmd(&c, 0u, "B-A:0,1,0");
+    dos_cluster_expect_status_code(&c, 0u, 0u);
+    dos_cluster_cmd(&c, 0u, "B-A:0,1,0");
+    // Second `B-A:0,1,0` sees `(1, 0)` already allocated -> `65,NO BLOCK` reporting next free `(trk, sec)`!
+    dos_cluster_expect_status_code(&c, 0u, 65u);
+    dos_cluster_cmd(&c, 0u, "B-A:0,2,15");
+    dos_cluster_cmd(&c, 0u, "B-F:0,2,15");
+    dos_cluster_expect_status_code(&c, 0u, 0u);
+    dos_cluster_cmd(&c, 0u, "B-A:0,2,15");
+    dos_cluster_expect_status_code(&c, 0u, 0u);
+
+    // Illegal track/sector (`66`) on `B-A`, `B-R`, and `U1` (note `B-P:5,250` leaves `t2 = 2` in `ASCHEX`
+    // because `250` is the final token, so 1-digit `U1:5,...` reads `SA = 205 -> 70`, while `U1:005,...` shifts `t2` out -> `66`!).
+    dos_cluster_cmd(&c, 0u, "B-A:0,0,0");
+    dos_cluster_expect_status_code(&c, 0u, 66u);
+    dos_cluster_cmd(&c, 0u, "B-R:5,0,250,0");
+    dos_cluster_expect_status_code(&c, 0u, 66u);
+    dos_cluster_cmd(&c, 0u, "B-P:5,250");
+    dos_cluster_expect_status_code(&c, 0u, 0u);
+    dos_cluster_cmd(&c, 0u, "U1:,0,1,0");
+    dos_cluster_expect_status_code(&c, 0u, 70u);
+    dos_cluster_cmd(&c, 0u, "U1:5,0,1,99");
+    dos_cluster_expect_status_code(&c, 0u, 66u);
+
+    // `B-P` + 1-byte `B-W` (`LSTCHR = 1`) + `B-R` + `UA`/`UB` aliases.
+    dos_cluster_cmd(&c, 0u, "B-P:5,1");
+    dos_cluster_write(&c, 0u, 5u, (const uint8_t*)"Z", 1u, true);
+    dos_cluster_cmd(&c, 0u, "B-W:5,0,2,15");
+    dos_cluster_expect_status_code(&c, 0u, 0u);
+    dos_cluster_cmd(&c, 0u, "B-R:5,0,2,15");
+    ck_assert_uint_eq(dos_cluster_read(&c, 0u, 5u, buf, 16u, 1u, true), 1u);
+    ck_assert_uint_eq(buf[0], 'Z');
+
+    // `B-R` when byte 0 on disk is `0` (`LSTCHR = 0` wrap quirk!).
+    uint8_t zero_hdr_sec[256];
+    for (unsigned int i = 0u; i < 256u; ++i) {
+        zero_hdr_sec[i] = (uint8_t)i;
+    }
+    dos_cluster_cmd(&c, 0u, "B-P:5,0");
+    dos_cluster_write(&c, 0u, 5u, zero_hdr_sec, 256u, true);
+    dos_cluster_cmd(&c, 0u, "UB:5,0,2,15");
+    dos_cluster_expect_status_code(&c, 0u, 0u);
+    dos_cluster_cmd(&c, 0u, "UA:5,0,2,15");
+    ck_assert_uint_eq(dos_cluster_read(&c, 0u, 5u, buf, 300u, 64u, true), 256u);
+    ck_assert_mem_eq(buf, zero_hdr_sec, 256u);
+    dos_cluster_cmd(&c, 0u, "B-R:5,0,2,15");
+    ck_assert_uint_gt(dos_cluster_read(&c, 0u, 5u, buf, 300u, 32u, true), 0u);
+    dos_cluster_close(&c, 0u, 5u);
+
+    // 4. `U0`, `U9`/`UI` warm reset, `U:`/`UJ` cold reset, `U;`/`UK`, and `stage_cap = 0` probe.
+    dos_cluster_cmd(&c, 0u, "U0");
+    dos_cluster_expect_status_code(&c, 0u, 0u);
+    dos_cluster_cmd(&c, 0u, "UI");
+    dos_cluster_expect_status_code(&c, 0u, 73u);
+    dos_cluster_cmd(&c, 0u, "U9");
+    dos_cluster_expect_status_code(&c, 0u, 73u);
+    dos_cluster_cmd(&c, 0u, "UJ");
+    dos_cluster_expect_status_code(&c, 0u, 73u);
+    dos_cluster_cmd(&c, 0u, "U:");
+    dos_cluster_expect_status_code(&c, 0u, 73u);
+    dos_cluster_cmd(&c, 0u, "U;");
+    dos_cluster_cmd(&c, 0u, "UK");
+
+    const dos_step_t zero_stage = {.op = DOS_STEP_TALK_BURST, .unit = 0u, .sa = 15u, .max_bytes = 8u, .stage_cap = 0u};
+    dos_cluster_step(&c, &zero_stage, "zero_stage_cap");
+
+    dos_cluster_cleanup(&c);
+}
+END_TEST
+
+/** Deterministic ordinary file modes (`R/W/A/M`), `@:` replace, `$` directories, `ADDFIL`, and `72,DISK FULL`. */
+START_TEST(det_files_and_dirs) {
+    const dos_model_t model = (dos_model_t)(DOS_MODEL_4040 + _i);
+    setup_single_unit(&c, model, DOS_CORPUS_RICH_DIR);
+
+    // 1. Read `$`, `$0`, `$1`, `$0:F*=S`, `$1:*=P`, and raw `SA != 0` `"$0"` across 5 directory sectors.
+    uint8_t dir_out[4096];
+    dos_cluster_open(&c, 0u, 0u, "$0");
+    ck_assert_uint_gt(dos_cluster_read(&c, 0u, 0u, dir_out, sizeof(dir_out), 64u, true), 512u);
+    dos_cluster_close(&c, 0u, 0u);
+
+    dos_cluster_open(&c, 0u, 0u, "$0:F2*=P");
+    ck_assert_uint_gt(dos_cluster_read(&c, 0u, 0u, dir_out, sizeof(dir_out), 19u, true), 32u);
+    dos_cluster_close(&c, 0u, 0u);
+
+    dos_cluster_open(&c, 0u, 0u, "$");
+    ck_assert_uint_gt(dos_cluster_read(&c, 0u, 0u, dir_out, sizeof(dir_out), 64u, true), 512u);
+    dos_cluster_close(&c, 0u, 0u);
+
+    dos_cluster_open(&c, 0u, 4u, "$1");
+    ck_assert_uint_gt(dos_cluster_read(&c, 0u, 4u, dir_out, sizeof(dir_out), 64u, true), 200u);
+    dos_cluster_close(&c, 0u, 4u);
+
+    // 2. Unclosed `SPLAT` (`*SEQ`): `OPEN ,R` -> `60,WRITE FILE OPEN`, `OPEN ,M` succeeds,
+    // and `@0:SPLAT,S,W` cleans the splat entry via `DELDIR` and opens a fresh writer (`00, OK`)!
+    dos_cluster_open(&c, 0u, 2u, "0:SPLAT,S,R");
+    dos_cluster_expect_status_code(&c, 0u, 60u);
+
+    dos_cluster_open(&c, 0u, 2u, "0:SPLAT,S,M");
+    dos_cluster_expect_status_code(&c, 0u, 0u);
+    ck_assert_uint_eq(dos_cluster_read(&c, 0u, 2u, dir_out, 64u, 8u, true), 32u);
+    dos_cluster_close(&c, 0u, 2u);
+
+    // Re-create an unclosed writer via `OPEN` + `U9` warm reset, then replace it via `@:` (`DELDIR` path)!
+    dos_cluster_open(&c, 0u, 2u, "0:NEWSPLAT,S,W");
+    dos_cluster_write(&c, 0u, 2u, (const uint8_t*)"PART", 4u, true);
+    dos_cluster_cmd(&c, 0u, "U9");
+    dos_cluster_open(&c, 0u, 2u, "@0:NEWSPLAT,S,W");
+    dos_cluster_expect_status_code(&c, 0u, 0u);
+    dos_cluster_write(&c, 0u, 2u, (const uint8_t*)"CLEAN", 5u, true);
+    dos_cluster_close(&c, 0u, 2u);
+
+    // 3. `APPEND` (`A`): 1-sector (`F00`), exact 254-byte full-sector (`LSTCHR = $FF` -> `dos_wrt0`), and `>4`-sector `MULTI`!
+    dos_cluster_open(&c, 0u, 2u, "0:F00,S,A");
+    dos_cluster_write(&c, 0u, 2u, (const uint8_t*)"TAIL", 4u, true);
+    dos_cluster_close(&c, 0u, 2u);
+
+    // Write exact 254 bytes (`BUFTAB` wraps to `2`, exercising `CLSWRT` `pnt == 2` backup + `APPEND` `next_off == 0`!).
+    uint8_t exact254[254];
+    memset(exact254, 'E', sizeof(exact254));
+    dos_cluster_open(&c, 0u, 2u, "0:EX254,S,W");
+    dos_cluster_write(&c, 0u, 2u, exact254, sizeof(exact254), true);
+    dos_cluster_close(&c, 0u, 2u);
+    dos_cluster_open(&c, 0u, 2u, "0:EX254,S,A");
+    dos_cluster_write(&c, 0u, 2u, (const uint8_t*)"+MORE", 5u, true);
+    dos_cluster_close(&c, 0u, 2u);
+
+    // Sliced `APPEND` across > 4 sectors (`MULTI` is 1,400 bytes = 6 sectors).
+    dos_cluster_open(&c, 0u, 2u, "0:MULTI,S,A");
+    dos_cluster_write(&c, 0u, 2u, (const uint8_t*)"APPENDED!", 9u, true);
+    dos_cluster_close(&c, 0u, 2u);
+
+    // 4. `@:` replace: type mismatch (`64`), non-existent (`@0:BRANDNEW`), `>4`-sector single-SA `CLOSE 3` (`phase == 3`),
+    // and `>4`-sector `CLSALL` `CLOSE 15` (`phase == 4` with lower `SA 2` also open!).
+    dos_cluster_open(&c, 0u, 2u, "@0:LOCKED,S,W");
+    dos_cluster_expect_status_code(&c, 0u, 64u);
+
+    dos_cluster_open(&c, 0u, 2u, "@0:BRANDNEW,U,W");
+    dos_cluster_write(&c, 0u, 2u, (const uint8_t*)"USRDATA", 7u, true);
+    dos_cluster_close(&c, 0u, 2u);
+
+    uint8_t big_rep[1500];
+    memset(big_rep, 'R', sizeof(big_rep));
+    dos_cluster_open(&c, 0u, 3u, "@0:MULTI,S,W");
+    dos_cluster_write(&c, 0u, 3u, big_rep, sizeof(big_rep), true);
+    dos_cluster_close(&c, 0u, 3u);
+    dos_cluster_expect_status_code(&c, 0u, 0u);
+
+    dos_cluster_open(&c, 0u, 2u, "0:F00,S,R");
+    dos_cluster_open(&c, 0u, 6u, "@0:MULTI,S,W");
+    dos_cluster_write(&c, 0u, 6u, (const uint8_t*)"REPLACED_BY_CLSALL", 18u, true);
+    dos_cluster_close(&c, 0u, 15u);
+    dos_cluster_expect_status_code(&c, 0u, 0u);
+
+    // `@:` on corrupt zero-track `ZERO` (`old_trk == 0`).
+    dos_cluster_open(&c, 0u, 2u, "@0:ZERO,S,W");
+    dos_cluster_write(&c, 0u, 2u, (const uint8_t*)"FIXED", 5u, true);
+    dos_cluster_close(&c, 0u, 2u);
+
+    // 5. `ADDFIL` filling remaining deleted slot in sector 4 (`F28`) and then extending a 6th directory sector (`NXDRBK`)!
+    dos_cluster_open(&c, 0u, 2u, "0:FILLHOLE,S,W");
+    dos_cluster_write(&c, 0u, 2u, (const uint8_t*)"H", 1u, true);
+    dos_cluster_close(&c, 0u, 2u);
+
+    for (unsigned int k = 0u; k < 4u; ++k) {
+        char extra[24];
+        snprintf(extra, sizeof(extra), "0:EXTDIR%u,S,W", k);
+        dos_cluster_open(&c, 0u, 2u, extra);
+        dos_cluster_write(&c, 0u, 2u, (const uint8_t*)"X", 1u, true);
+        dos_cluster_close(&c, 0u, 2u);
+        dos_cluster_expect_status_code(&c, 0u, 0u);
+    }
+
+    dos_cluster_cleanup(&c);
+
+    // 6. `DOS_CORPUS_NEAR_FULL`: fill remaining ~18 blocks to hit `72,DISK FULL` + `B-A` full-disk `(0, 0)`.
+    setup_single_unit(&c, model, DOS_CORPUS_NEAR_FULL);
+    dos_cluster_open(&c, 0u, 2u, "0:EXHAUST,S,W");
+    uint8_t chunk[640];
+    memset(chunk, 0x5au, sizeof(chunk));
+    for (unsigned int round = 0u; round < 12u; ++round) {
+        dos_cluster_write(&c, 0u, 2u, chunk, sizeof(chunk), false);
+    }
+    dos_cluster_expect_status_code(&c, 0u, 72u);
+    dos_cluster_cmd(&c, 0u, "B-A:0,1,0");
+    dos_cluster_expect_status_code(&c, 0u, 65u);
+    dos_cluster_cleanup(&c);
+}
+END_TEST
+
+/** Deterministic `RENAME`, `SCRATCH`, `COPY`/`COPYALL`, `VALIDATE`, `NEW`, and `DUPLICATE` tests. */
+START_TEST(det_bulk_commands) {
+    const dos_model_t model = (dos_model_t)(DOS_MODEL_4040 + _i);
+    setup_single_unit(&c, model, DOS_CORPUS_RICH_DIR);
+
+    // 1. `RENAME`: 5-sector sliced `LOOKUP`, cross-drive `RN10` collision check, missing `62`, existing `63`,
+    // and `COPY` from unclosed `SPLAT` -> `60,WRITE FILE OPEN`.
+    dos_cluster_cmd(&c, 0u, "R0:F31_REN=0:F31");
+    dos_cluster_expect_status_code(&c, 0u, 0u);
+    dos_cluster_cmd(&c, 0u, "R1:CROSS_DRV=0:F30");
+    dos_cluster_expect_status_code(&c, 0u, 0u);
+    dos_cluster_cmd(&c, 0u, "R0:NOPE=0:MISSING");
+    dos_cluster_expect_status_code(&c, 0u, 62u);
+    dos_cluster_cmd(&c, 0u, "R0:F00=0:F01");
+    dos_cluster_expect_status_code(&c, 0u, 63u);
+
+    dos_cluster_open(&c, 0u, 2u, "0:OPENWR,S,W");
+    dos_cluster_open(&c, 0u, 3u, "0:OPENWR,S,R");
+    dos_cluster_expect_status_code(&c, 0u, 60u);
+    dos_cluster_close(&c, 0u, 2u);
+
+    // 2. `COPY`: 4-source concat, self-concat (`DOS_SCAN_APPEND_CONCAT` on `MULTI`), `PRG` self-concat `64`,
+    // `C1:*=0:F2*` sliced `CPYDTD`, and `C1=1` target-collision stall recovery!
+    dos_cluster_cmd(&c, 0u, "C1:CAT4=0:F00,0:F03,0:F06,0:F09");
+    dos_cluster_expect_status_code(&c, 0u, 0u);
+
+    dos_cluster_cmd(&c, 0u, "C0:LOCKED=0:LOCKED,0:F00");
+    dos_cluster_expect_status_code(&c, 0u, 64u);
+
+    dos_cluster_cmd(&c, 0u, "C0:MULTI=0:MULTI,0:F00");
+    dos_cluster_expect_status_code(&c, 0u, 0u);
+
+    dos_cluster_cmd(&c, 0u, "C1:*=0:F2*");
+    dos_cluster_expect_status_code(&c, 0u, 0u);
+
+    // `C1=1` rejects same-drive `CPYDTD` with `30`.
+    dos_cluster_cmd(&c, 0u, "C1=1");
+    dos_cluster_expect_status_code(&c, 0u, 30u);
+
+    // 3. `SCRATCH` across 5 directory sectors (`LOCKED` preserved) and `VALIDATE` (`SPLAT` cleaned).
+    dos_cluster_cmd(&c, 0u, "S0:LOCKED,0:F1*,1:PEER1");
+    dos_cluster_expect_status_code(&c, 0u, 1u);
+
+    // Zero out `ZERO` deleted before `VALIDATE` so `V0` walks valid 5-sector chains cleanly.
+    dos_cluster_cmd(&c, 0u, "S0:ZERO");
+    dos_cluster_cmd(&c, 0u, "V0");
+    dos_cluster_expect_status_code(&c, 0u, 0u);
+
+    // 4. `NEW` (quick `N1:QUICK`, full `N1:FRESH,NW`), `DUPLICATE`, and `C1:*=0:*` target-collision stall!
+    dos_cluster_cmd(&c, 0u, "N1:QUICK");
+    dos_cluster_expect_status_code(&c, 0u, 0u);
+    dos_cluster_cmd(&c, 0u, "N1:FRESH,NW");
+    dos_cluster_expect_status_code(&c, 0u, 0u);
+
+    dos_cluster_cmd(&c, 0u, "D0=0");
+    dos_cluster_expect_status_code(&c, 0u, 30u);
+    if (model != DOS_MODEL_8250) {
+        // Run full `D1=0` disk-to-disk `DUPLICATE` on 4040 (D64) and 8050 (D80, exercising DOS 2.7 `DUPLCT`).
+        dos_cluster_cmd(&c, 0u, "D1=0");
+        dos_cluster_expect_status_code(&c, 0u, 0u);
+    }
+
+    // Now that `SPLAT` and `ZERO` are gone, `C1:F00=0:F00` (if 8250) + `C1:*=0:*` hits `63` on 4040 and stalls on DOS 2.7!
+    if (model == DOS_MODEL_8250) {
+        dos_cluster_cmd(&c, 0u, "C1:F00=0:F00");
+        dos_cluster_expect_status_code(&c, 0u, 0u);
+    }
+    dos_cluster_cmd(&c, 0u, "C1:*=0:*");
+    if (model == DOS_MODEL_4040) {
+        dos_cluster_expect_status_code(&c, 0u, 63u);
+    } else {
+        ck_assert(dos_stalled(&c.units[0]));
+        const dos_step_t recover = {.op = DOS_STEP_RESET_STALLED, .unit = 0u, .unit_mask = 1u};
+        dos_cluster_step(&c, &recover, "recover_cpydtd_stall");
+    }
+
+    dos_cluster_cleanup(&c);
+}
+END_TEST
+
+/** Deterministic `REL` matrix (`RS = 0/1/17/254/255`, `RECORD`, `WRTREL`/`RDREL`, `NEWSS`, 8250 `SSS`, `CYEXT`, `VALIDATE`). */
+START_TEST(det_rel_matrix) {
+    const dos_model_t model = (dos_model_t)(DOS_MODEL_4040 + _i);
+    setup_single_unit(&c, model, DOS_CORPUS_REL_COMPLEX);
+
+    // 1. `RS = 0` `NULBUF` stall parity + pre-stall disk parity + cold recovery.
+    const uint8_t rs0_open[] = {'0', ':', 'Z', 'R', 'S', ',', 'L', ',', 0u};
+    dos_cluster_open_bytes(&c, 0u, 2u, rs0_open, sizeof(rs0_open));
+    ck_assert(dos_stalled(&c.units[0]));
+    const dos_step_t reset_st = {.op = DOS_STEP_RESET_STALLED, .unit = 0u, .unit_mask = 1u};
+    dos_cluster_step(&c, &reset_st, "recover_rs0_stall");
+
+    // 2. Reopen existing `REL17` with omitted `RS`, matching `RS = 17`, wrong `RS = 9` (`50`), and non-REL as `,L` (`64`).
+    dos_cluster_open(&c, 0u, 2u, "1:PEERSEQ,L");
+    dos_cluster_expect_status_code(&c, 0u, 64u);
+
+    const uint8_t wrong_rs[] = {'0', ':', 'R', 'E', 'L', '1', '7', ',', 'L', ',', 9u};
+    dos_cluster_open_bytes(&c, 0u, 2u, wrong_rs, sizeof(wrong_rs));
+    dos_cluster_expect_status_code(&c, 0u, 50u);
+    dos_cluster_close(&c, 0u, 2u);
+
+    dos_cluster_open(&c, 0u, 2u, "0:REL17,L");
+    dos_cluster_expect_status_code(&c, 0u, 0u);
+
+    // 3. `RECORD` (`P`) arity & boundary cases: unopened SA (`70`), 2-byte, 3-byte, 4-byte, 5-byte, 6-byte+CR,
+    // `pos > RS` (`51`), past-EOF (`50` on read, sliced `ADDREL` > 4 blocks on write!).
+    const uint8_t p_unopen[] = {'P', 9u, 1u, 0u, 1u};
+    dos_cluster_cmd_bytes(&c, 0u, p_unopen, sizeof(p_unopen));
+    dos_cluster_expect_status_code(&c, 0u, 70u);
+
+    const uint8_t p_short2[] = {'P', 2u};
+    dos_cluster_cmd_bytes(&c, 0u, p_short2, sizeof(p_short2));
+    const uint8_t p_short3[] = {'P', 2u, 2u};
+    dos_cluster_cmd_bytes(&c, 0u, p_short3, sizeof(p_short3));
+    const uint8_t p_with_cr[] = {'P', 2u, 2u, 0u, 1u, 0x0du};
+    dos_cluster_cmd_bytes(&c, 0u, p_with_cr, sizeof(p_with_cr));
+    dos_cluster_expect_status_code(&c, 0u, 0u);
+
+    // Read record 2 (contains interior `$00` byte from corpus setup!).
+    uint8_t rec_buf[300];
+    ck_assert_uint_gt(dos_cluster_read(&c, 0u, 2u, rec_buf, 32u, 8u, true), 0u);
+
+    const uint8_t p_ovf[] = {'P', 2u, 1u, 0u, 18u};
+    dos_cluster_cmd_bytes(&c, 0u, p_ovf, sizeof(p_ovf));
+    dos_cluster_expect_status_code(&c, 0u, 51u);
+
+    // Position far past EOF (`record 95` -> `> 6` data blocks) -> `50,RECORD NOT PRESENT`, then write to trigger sliced `ADDREL`!
+    const uint8_t p_far[] = {'P', 2u, 95u, 0u, 1u};
+    dos_cluster_cmd_bytes(&c, 0u, p_far, sizeof(p_far));
+    dos_cluster_expect_status_code(&c, 0u, 50u);
+    dos_cluster_write(&c, 0u, 2u, (const uint8_t*)"GROWN95", 7u, true);
+    dos_cluster_expect_status_code(&c, 0u, 0u);
+
+    // Overflow write (`18` bytes into `RS = 17` -> `51,OVERFLOW IN RECORD`) and multi-record stream without intermediate `P`!
+    dos_cluster_write(&c, 0u, 2u, (const uint8_t*)"0123456789ABCDEFGH", 18u, true);
+    dos_cluster_expect_status_code(&c, 0u, 51u);
+    const uint8_t p_r3[] = {'P', 2u, 3u, 0u, 1u};
+    dos_cluster_cmd_bytes(&c, 0u, p_r3, sizeof(p_r3));
+    const uint8_t two_recs[] = {'A', 'B', 0x00u, 'C', 'D'};
+    const dos_step_t multi_rec_steps[] = {
+        {.op = DOS_STEP_LISTEN_BEGIN, .unit_mask = 1u, .sa = 2u, .is_open = false},
+        {.op = DOS_STEP_LISTEN_BYTES, .end_eoi = true, .len = 2u, .bytes = {'R', '3'}},
+        {.op = DOS_STEP_LISTEN_BYTES, .end_eoi = true, .len = sizeof(two_recs), .bytes = {'A', 'B', 0x00u, 'C', 'D'}},
+        {.op = DOS_STEP_UNLISTEN, .drain_immediately = true},
+    };
+    dos_cluster_run_steps(&c, multi_rec_steps, count_of(multi_rec_steps), "rel_multi_rec");
+    dos_cluster_close(&c, 0u, 2u);
+
+    // 4. `REL1`: read unwritten interior record `2` (`$FF` + EOI), then step off final record `254` into `RD05` (`50`).
+    dos_cluster_open(&c, 0u, 3u, "0:REL1,L");
+    const uint8_t p_rel1_r2[] = {'P', 3u, 2u, 0u, 1u};
+    dos_cluster_cmd_bytes(&c, 0u, p_rel1_r2, sizeof(p_rel1_r2));
+    ck_assert_uint_eq(dos_cluster_read(&c, 0u, 3u, rec_buf, 8u, 1u, true), 1u);
+    ck_assert_uint_eq(rec_buf[0], 0xffu);
+    const uint8_t p_rel1_end[] = {'P', 3u, 254u, 0u, 1u};
+    dos_cluster_cmd_bytes(&c, 0u, p_rel1_end, sizeof(p_rel1_end));
+    (void)dos_cluster_read(&c, 0u, 3u, rec_buf, 3u, 1u, false);
+    dos_cluster_expect_status_code(&c, 0u, 50u);
+    dos_cluster_close(&c, 0u, 3u);
+
+    // 5. `REL254` (`RS = 254`, multi-side-sector, plus group 1 on 8250):
+    // Write records `1`, `2`, `3` sequentially (`NR == 0` wrap in `NXTREC`), then step `P` `1 -> 2`
+    // (`POSBUF` `BHERE` alternate-buffer hit with non-terminal prefetch!), switch to record `125`
+    // (and `730` on 8250), then `P` back to record `1` and `CLOSE` (`last_ss != ssnum` in `dos_ssend`!).
+    dos_cluster_open(&c, 0u, 4u, "0:REL254,L");
+    uint8_t full254[254];
+    memset(full254, 'M', sizeof(full254));
+    for (uint8_t r = 1u; r <= 3u; ++r) {
+        const uint8_t pr[] = {'P', 4u, r, 0u, 1u};
+        dos_cluster_cmd_bytes(&c, 0u, pr, sizeof(pr));
+        dos_cluster_write(&c, 0u, 4u, full254, sizeof(full254), true);
+    }
+    const uint8_t pr1[] = {'P', 4u, 1u, 0u, 1u};
+    const uint8_t pr2[] = {'P', 4u, 2u, 0u, 1u};
+    dos_cluster_cmd_bytes(&c, 0u, pr1, sizeof(pr1));
+    dos_cluster_cmd_bytes(&c, 0u, pr2, sizeof(pr2));
+    ck_assert_uint_eq(dos_cluster_read(&c, 0u, 4u, rec_buf, sizeof(rec_buf), 64u, true), 254u);
+
+    if (model == DOS_MODEL_8250) {
+        const uint8_t pr730[] = {'P', 4u, (uint8_t)(730u & 0xffu), (uint8_t)(730u >> 8u), 1u};
+        dos_cluster_cmd_bytes(&c, 0u, pr730, sizeof(pr730));
+        ck_assert_uint_gt(dos_cluster_read(&c, 0u, 4u, rec_buf, sizeof(rec_buf), 64u, true), 0u);
+    }
+    // Position back to record 1 (`ssnum == 0`) while `last_ss >= 1` (`REL254` has >= 125 records) and close!
+    dos_cluster_cmd_bytes(&c, 0u, pr1, sizeof(pr1));
+    dos_cluster_write(&c, 0u, 4u, (const uint8_t*)"DIRTY_REC1", 10u, true);
+    dos_cluster_close(&c, 0u, 4u);
+
+    // 6. `RS = 255` wrap creation, `COPY` of `REL17` (`CYEXT` on DOS 2.7), and `VALIDATE` of `DOS_CORPUS_REL_COMPLEX`!
+    const uint8_t rs255_open[] = {'1', ':', 'R', '2', '5', '5', ',', 'L', ',', 255u};
+    dos_cluster_open_bytes(&c, 0u, 2u, rs255_open, sizeof(rs255_open));
+    dos_cluster_write(&c, 0u, 2u, (const uint8_t*)"WRAP255", 7u, true);
+    dos_cluster_close(&c, 0u, 2u);
+
+    dos_cluster_cmd(&c, 0u, "C1:REL17CPY=0:REL17");
+    dos_cluster_expect_status_code(&c, 0u, 0u);
+    dos_cluster_cmd(&c, 0u, "V0");
+    dos_cluster_expect_status_code(&c, 0u, 0u);
+
+    dos_cluster_cleanup(&c);
+
+    // 7. `52,FILE TOO LARGE` on `DOS_CORPUS_CLEAN` (`ADDREL` preflight exceeds 720 side-sector limit on 4040
+    // or exceeds total free disk blocks on 8050/8250).
+    setup_single_unit(&c, model, DOS_CORPUS_CLEAN);
+    const uint8_t nf_rel[] = {'0', ':', 'T', 'O', 'O', 'B', 'I', 'G', ',', 'L', ',', 254u};
+    dos_cluster_open_bytes(&c, 0u, 2u, nf_rel, sizeof(nf_rel));
+    const uint16_t huge_rec = model == DOS_MODEL_4040 ? 800u : 5000u;
+    const uint8_t p_huge[] = {'P', 2u, (uint8_t)(huge_rec & 0xffu), (uint8_t)(huge_rec >> 8u), 1u};
+    dos_cluster_cmd_bytes(&c, 0u, p_huge, sizeof(p_huge));
+    dos_cluster_write(&c, 0u, 2u, (const uint8_t*)"FAIL52", 6u, true);
+    dos_cluster_expect_status_code(&c, 0u, 52u);
+    dos_cluster_close(&c, 0u, 2u);
+    dos_cluster_cleanup(&c);
+}
+END_TEST
+
+/** Deterministic media states (`74`/`21`/`26`/`29`/`WPSW`), I/O faults (`23`/`25`), 4-unit concurrency, and `dos_finalize`. */
+START_TEST(det_media_faults_and_4unit) {
+    dos_cluster_init(&c);
+
+    // Configure heterogeneous 4-unit cluster: unit 0 = 4040, unit 1 = 8050, unit 2 = 8250, unit 3 = 8250.
+    const dos_step_t init_steps[] = {
+        {.op = DOS_STEP_CONFIG_UNIT, .unit = 0u, .model = DOS_MODEL_4040},
+        {.op = DOS_STEP_CONFIG_UNIT, .unit = 1u, .model = DOS_MODEL_8050},
+        {.op = DOS_STEP_CONFIG_UNIT, .unit = 2u, .model = DOS_MODEL_8250},
+        {.op = DOS_STEP_CONFIG_UNIT, .unit = 3u, .model = DOS_MODEL_8250},
+        {.op = DOS_STEP_MOUNT_CORPUS, .unit = 0u, .drive = 0u, .corpus = DOS_CORPUS_RICH_DIR, .flag = false},
+        {.op = DOS_STEP_MOUNT_CORPUS, .unit = 0u, .drive = 1u, .corpus = DOS_CORPUS_RICH_DIR, .flag = false},
+        {.op = DOS_STEP_MOUNT_CORPUS, .unit = 1u, .drive = 0u, .corpus = DOS_CORPUS_RICH_DIR, .flag = false},
+        {.op = DOS_STEP_MOUNT_CORPUS, .unit = 1u, .drive = 1u, .corpus = DOS_CORPUS_RICH_DIR, .flag = false},
+        {.op = DOS_STEP_MOUNT_CORPUS, .unit = 2u, .drive = 0u, .corpus = DOS_CORPUS_REL_COMPLEX, .flag = false},
+        {.op = DOS_STEP_MOUNT_CORPUS, .unit = 2u, .drive = 1u, .corpus = DOS_CORPUS_CLEAN, .flag = false},
+        {.op = DOS_STEP_MOUNT_CORPUS, .unit = 3u, .drive = 0u, .corpus = DOS_CORPUS_RICH_DIR, .flag = false},
+        {.op = DOS_STEP_MOUNT_CORPUS, .unit = 3u, .drive = 1u, .corpus = DOS_CORPUS_CLEAN, .flag = false},
+    };
+    dos_cluster_run_steps(&c, init_steps, count_of(init_steps), "4unit_init");
+
+    // 1. Unmounted drive (`21` on 4040 + `TOGDRV` default-drive fallback, `74` on DOS 2.7!).
+    const dos_step_t unmount_steps[] = {
+        {.op = DOS_STEP_UNMOUNT, .unit = 0u, .drive = 0u},
+        {.op = DOS_STEP_UNMOUNT, .unit = 1u, .drive = 0u},
+    };
+    dos_cluster_run_steps(&c, unmount_steps, count_of(unmount_steps), "unmount_d0");
+
+    // On 4040, `I0` hits `21,READ ERROR`, while default-drive `OPEN 2,"PEER1,S,R"` falls back to drive 1 (`TOGDRV`)!
+    dos_cluster_cmd(&c, 0u, "I0");
+    dos_cluster_expect_status_code(&c, 0u, 21u);
+    dos_cluster_open(&c, 0u, 2u, "PEER1,S,R");
+    dos_cluster_expect_status_code(&c, 0u, 0u);
+    dos_cluster_close(&c, 0u, 2u);
+
+    // On DOS 2.7 (`8050`), `I0` hits `21,READ ERROR`, explicit `0:` open hits `74,DRIVE NOT READY` (`OPTSCH`),
+    // while default-drive `OPEN 2,"PEER1,S,R"` finds drive 1!
+    dos_cluster_cmd(&c, 1u, "I0");
+    dos_cluster_expect_status_code(&c, 1u, 21u);
+    dos_cluster_open(&c, 1u, 2u, "0:F00,S,R");
+    dos_cluster_expect_status_code(&c, 1u, 74u);
+    dos_cluster_open(&c, 1u, 2u, "PEER1,S,R");
+    dos_cluster_expect_status_code(&c, 1u, 0u);
+    dos_cluster_close(&c, 1u, 2u);
+
+    // Remount drive 0 on units 0 and 1.
+    const dos_step_t remount_steps[] = {
+        {.op = DOS_STEP_MOUNT_CORPUS, .unit = 0u, .drive = 0u, .corpus = DOS_CORPUS_RICH_DIR, .flag = false},
+        {.op = DOS_STEP_MOUNT_CORPUS, .unit = 1u, .drive = 0u, .corpus = DOS_CORPUS_RICH_DIR, .flag = false},
+    };
+    dos_cluster_run_steps(&c, remount_steps, count_of(remount_steps), "remount_d0");
+
+    // 2. Write-protect (`26,WRITE PROTECT ON`) on `OPEN ,W`, `SCRATCH`, `NEW`, and `VALIDATE`.
+    const dos_step_t wp_on[] = {
+        {.op = DOS_STEP_SET_WP, .unit = 0u, .drive = 0u, .flag = true},
+        {.op = DOS_STEP_SET_WP, .unit = 1u, .drive = 0u, .flag = true},
+    };
+    dos_cluster_run_steps(&c, wp_on, count_of(wp_on), "wp_on");
+    dos_cluster_open(&c, 0u, 2u, "0:WPFAIL,S,W");
+    dos_cluster_expect_status_code(&c, 0u, 26u);
+    dos_cluster_cmd(&c, 1u, "S0:F00");
+    dos_cluster_expect_status_code(&c, 1u, 26u);
+    dos_cluster_cmd(&c, 1u, "N0:WPNEW,WW");
+    dos_cluster_expect_status_code(&c, 1u, 26u);
+    dos_cluster_cmd(&c, 1u, "V0");
+    dos_cluster_expect_status_code(&c, 1u, 26u);
+
+    const dos_step_t wp_off[] = {
+        {.op = DOS_STEP_SET_WP, .unit = 0u, .drive = 0u, .flag = false},
+        {.op = DOS_STEP_SET_WP, .unit = 1u, .drive = 0u, .flag = false},
+    };
+    dos_cluster_run_steps(&c, wp_off, count_of(wp_off), "wp_off");
+
+    // 3. `SWAP_DISK_ID`: open readers on drive 0 and drive 1, swap drive 0's disk ID:
+    // - On 4040 (unit 0): reading further sectors on open `MULTI` hits `29,DISK ID MISMATCH`!
+    // - On 8050 (unit 1): next `IDLE` (`I1`) sees `WPSW[0] == 1` and closes drive 0's `SA 2` while keeping drive 1's `SA 3` open!
+    dos_cluster_open(&c, 0u, 2u, "0:MULTI,S,R");
+    dos_cluster_open(&c, 1u, 2u, "0:MULTI,S,R");
+    dos_cluster_open(&c, 1u, 3u, "1:PEER2,P,R");
+
+    const dos_step_t swap_steps[] = {
+        {.op = DOS_STEP_SWAP_DISK_ID, .unit = 0u, .drive = 0u, .disk_id = {'S', 'W'}},
+        {.op = DOS_STEP_SWAP_DISK_ID, .unit = 1u, .drive = 0u, .disk_id = {'S', '2'}},
+    };
+    dos_cluster_run_steps(&c, swap_steps, count_of(swap_steps), "swap_id");
+
+    uint8_t tmp[1600];
+    (void)dos_cluster_read(&c, 0u, 2u, tmp, sizeof(tmp), 64u, true);
+    dos_cluster_expect_status_code(&c, 0u, 29u);
+    dos_cluster_close(&c, 0u, 2u);
+
+    // DOS 2.7 idle `VIDLE` (`IDL1..IDL9`) already closed drive 0's `SA 2` immediately on swap without needing `"U0"`!
+    ck_assert_uint_eq(dos_find_channel(&c.units[1], 2u), DOS_UNUSED);
+    ck_assert_uint_ne(dos_find_channel(&c.units[1], 3u), DOS_UNUSED);
+    // Toggling `SET_WP` on drive 1 also triggers `LWPT -> WPSW[1] = 1` + idle `CLDCHN` on `SA 3`!
+    const dos_step_t wp_d1_cldchn = {.op = DOS_STEP_SET_WP, .unit = 1u, .drive = 1u, .flag = true};
+    dos_cluster_step(&c, &wp_d1_cldchn, "wp_toggle_idle_cldchn");
+    ck_assert_uint_eq(dos_find_channel(&c.units[1], 3u), DOS_UNUSED);
+    const dos_step_t unwp_d1_cldchn = {.op = DOS_STEP_SET_WP, .unit = 1u, .drive = 1u, .flag = false};
+    dos_cluster_step(&c, &unwp_d1_cldchn, "unwp_after_cldchn");
+
+    // Verify `tx_cache` invalidation (`++epoch`) across a mid-stage media swap on both 4040 (unit 0) and 8050 (unit 1)!
+    for (uint8_t u_idx = 0u; u_idx < 2u; ++u_idx) {
+        dos_cluster_open(&c, u_idx, 2u, "0:MULTI,S,R");
+        uint8_t stg[64];
+        bool seoi = false;
+        dos_source_t ssrc = {0};
+        ck_assert_uint_eq(dos_output_stage(&c.units[u_idx], &c.bank, 2u, stg, sizeof(stg), &seoi, &ssrc), 64u);
+        const uint32_t pre_ep = c.units[u_idx].epoch;
+        const dos_step_t sw_mid = {.op = DOS_STEP_SWAP_DISK_ID, .unit = u_idx, .drive = 0u, .disk_id = {'E', 'P'}};
+        dos_cluster_step(&c, &sw_mid, "swap_mid_stage_epoch");
+        dos_output_get(&c.units[u_idx], &c.bank, c.models[u_idx], ssrc, 64u);
+        ck_assert_uint_gt(c.units[u_idx].epoch, pre_ep);
+        dos_cluster_close(&c, u_idx, 2u);
+        // Sync oracle after direct `dos_output_stage`/`dos_output_get` check.
+        const dos_step_t re_u = {.op = DOS_STEP_CONFIG_UNIT, .unit = u_idx, .model = c.models[u_idx]};
+        dos_cluster_step(&c, &re_u, "resync_after_mid_stage");
+    }
+
+    // 4. Transient read (`23,READ ERROR`) and write (`25,WRITE ERROR`) faults across `OPEN`, `TALK` prefetch, `PUT`, and `VALIDATE`!
+    dos_cluster_cmd(&c, 0u, "I0");
+    dos_cluster_cmd(&c, 1u, "I0");
+    const dos_step_t rd_fault = {.op = DOS_STEP_ARM_FAULT, .unit = 1u, .drive = 0u, .fail_read_after = 1u, .fail_read_count = 1u};
+    dos_cluster_step(&c, &rd_fault, "arm_read_fault_open");
+    dos_cluster_open(&c, 1u, 2u, "0:MULTI,S,R");
+    dos_cluster_expect_status_code(&c, 1u, 23u);
+
+    // Deferred read fault during `TALK` double-buffer sector advance (`NXTBUF` / `STRDBL`)!
+    dos_cluster_open(&c, 1u, 2u, "0:MULTI,S,R");
+    const dos_step_t rd_mid = {.op = DOS_STEP_ARM_FAULT, .unit = 1u, .drive = 0u, .fail_read_after = 0u, .fail_read_count = 1u};
+    dos_cluster_step(&c, &rd_mid, "arm_read_fault_talk");
+    (void)dos_cluster_read(&c, 1u, 2u, tmp, sizeof(tmp), 64u, true);
+    dos_cluster_expect_status_code(&c, 1u, 23u);
+    dos_cluster_close(&c, 1u, 2u);
+
+    // Read fault during `VALIDATE` (`erproc` `val_cmd` `INITDR` BAM recovery!).
+    const dos_step_t rd_val = {.op = DOS_STEP_ARM_FAULT, .unit = 1u, .drive = 0u, .fail_read_after = 2u, .fail_read_count = 1u};
+    dos_cluster_step(&c, &rd_val, "arm_read_fault_validate");
+    dos_cluster_cmd(&c, 1u, "V0");
+    dos_cluster_expect_status_code(&c, 1u, 23u);
+
+    // Write fault (`25,WRITE ERROR`) during `CLOSE` (`CLSWRT`) on BOTH 4040 (`LSNACT -> LSNERR -> FRECHN`) and 8050!
+    for (uint8_t u_idx = 0u; u_idx < 2u; ++u_idx) {
+        dos_cluster_open(&c, u_idx, 2u, "0:WRERR,S,W");
+        dos_cluster_write(&c, u_idx, 2u, (const uint8_t*)"DATA", 4u, true);
+        const dos_step_t wr_fault = {
+            .op = DOS_STEP_ARM_FAULT, .unit = u_idx, .drive = 0u, .fail_write_after = 0u, .fail_write_count = 1u};
+        dos_cluster_step(&c, &wr_fault, "arm_write_fault_close");
+        dos_cluster_close(&c, u_idx, 2u);
+        dos_cluster_expect_status_code(&c, u_idx, 25u);
+        ck_assert_uint_eq(c.units[u_idx].linuse, DOS_LINUSE_INIT);
+        ck_assert_uint_eq(c.units[u_idx].bufuse, DOS_BUFUSE_INIT);
+    }
+
+    // 5. Four-unit (`8..11`) concurrent interleave + multi-listener fan-out + `tx_cache` hit & thrash + stalled peer!
+    // Multi-listener broadcast `I1` to all 4 units (`unit_mask = 0x0F`) at once!
+    const dos_step_t fanout[] = {
+        {.op = DOS_STEP_LISTEN_BEGIN, .unit_mask = 0x0fu, .sa = 15u, .is_open = false},
+        {.op = DOS_STEP_LISTEN_BYTES, .end_eoi = true, .len = 2u, .bytes = {'I', '1'}},
+        {.op = DOS_STEP_UNLISTEN, .drain_immediately = true},
+    };
+    dos_cluster_run_steps(&c, fanout, count_of(fanout), "multi_listener_fanout");
+
+    // Open `MULTI` on unit 3 (`SA 2`) for interleaved partial + full `TALK` bursts while units 0, 1, 2 run bulk slices!
+    dos_cluster_open(&c, 3u, 2u, "0:MULTI,S,R");
+
+    const dos_step_t concurrent_launch[] = {
+        // Launch `NEW` on unit 0 (`4040`) without draining!
+        {.op = DOS_STEP_LISTEN_BEGIN, .unit_mask = 1u << 0u, .sa = 15u, .is_open = false},
+        {.op = DOS_STEP_LISTEN_BYTES, .end_eoi = true, .len = 11u, .bytes = "N1:CONC0,C0"},
+        {.op = DOS_STEP_UNLISTEN, .drain_immediately = false},
+        // Launch `VALIDATE` on unit 1 (`8050`) without draining!
+        {.op = DOS_STEP_LISTEN_BEGIN, .unit_mask = 1u << 1u, .sa = 15u, .is_open = false},
+        {.op = DOS_STEP_LISTEN_BYTES, .end_eoi = true, .len = 2u, .bytes = "V1"},
+        {.op = DOS_STEP_UNLISTEN, .drain_immediately = false},
+        // Launch `COPY` of `REL254` on unit 2 (`8250`, `CYEXT` multi-slice!) without draining!
+        {.op = DOS_STEP_LISTEN_BEGIN, .unit_mask = 1u << 2u, .sa = 15u, .is_open = false},
+        {.op = DOS_STEP_LISTEN_BYTES, .end_eoi = true, .len = 19u, .bytes = "C1:BIGCPY=0:REL254"},
+        {.op = DOS_STEP_UNLISTEN, .drain_immediately = false},
+        // Pull partial bursts (`stage_cap = 64, consume_limit = 7`, thrashing `unit_scratch`/`tx_cache` with peer unit 2!)
+        {.op = DOS_STEP_TALK_BURST,
+         .unit = 3u,
+         .sa = 2u,
+         .max_bytes = 70u,
+         .stage_cap = 64u,
+         .consume_limit = 7u,
+         .thrash_peer_unit = 2u,
+         .stop_on_eoi = true},
+        // Advance 6 round-robin `dos_work` slices across units 0..2!
+        {.op = DOS_STEP_WORK_SLICES, .max_bytes = 6u},
+        // Pull full O(1) `tx_cache` bursts (`stage_cap = 64, consume_limit = 0`, no peer thrash) on unit 3!
+        {.op = DOS_STEP_TALK_BURST,
+         .unit = 3u,
+         .sa = 2u,
+         .max_bytes = 2000u,
+         .stage_cap = 64u,
+         .consume_limit = 0u,
+         .thrash_peer_unit = DOS_UNUSED,
+         .stop_on_eoi = true},
+        // Drain all remaining bulk slices across units 0..2 and verify 8-disk + 4-unit RAM parity!
+        {.op = DOS_STEP_WORK_SLICES, .max_bytes = 0u},
+    };
+    dos_cluster_run_steps(&c, concurrent_launch, count_of(concurrent_launch), "concurrent_4unit");
+    dos_cluster_close(&c, 3u, 2u);
+
+    // Stall unit 0 (`RS = 0`) and prove runnable peer units 1..3 execute bulk slices without starvation!
+    const uint8_t stall_u0[] = {'1', ':', 'H', 'A', 'N', 'G', ',', 'L', ',', 0u};
+    dos_cluster_open_bytes(&c, 0u, 2u, stall_u0, sizeof(stall_u0));
+    ck_assert(dos_stalled(&c.units[0]));
+    dos_cluster_cmd(&c, 2u, "V1");
+    dos_cluster_expect_status_code(&c, 2u, 0u);
+
+    // 6. `dos_finalize`: test stalled unpublished cleanup on unit 0, `flush_fail` rollback + clean commit on unit 3!
+    const dos_step_t fin_u0 = {.op = DOS_STEP_HOST_FINALIZE, .unit = 0u, .flag = false};
+    dos_cluster_step(&c, &fin_u0, "finalize_stalled_u0");
+
+    dos_cluster_open(&c, 3u, 2u, "1:FINSEQ,S,W");
+    dos_cluster_write(&c, 3u, 2u, (const uint8_t*)"PERSISTED", 9u, true);
+    dos_cluster_open(&c, 3u, 3u, "#");
+    c.c_disks[3][1].flush_fail = true;
+    const dos_step_t fin_fail = {.op = DOS_STEP_HOST_FINALIZE, .unit = 3u, .flag = true};
+    dos_cluster_step(&c, &fin_fail, "finalize_rollback_u3");
+    c.c_disks[3][1].flush_fail = false;
+    const dos_step_t fin_ok = {.op = DOS_STEP_HOST_FINALIZE, .unit = 3u, .flag = false};
+    dos_cluster_step(&c, &fin_ok, "finalize_commit_u3");
+
+    dos_cluster_open(&c, 3u, 2u, "1:FINSEQ,S,R");
+    ck_assert_uint_eq(dos_cluster_read(&c, 3u, 2u, tmp, 32u, 64u, true), 9u);
+    ck_assert_mem_eq(tmp, "PERSISTED", 9u);
+    dos_cluster_close(&c, 3u, 2u);
+
+    dos_cluster_cleanup(&c);
+}
+END_TEST
+
+/**
+ * Deterministic edge and recovery battery closing remaining ROM-module and host-adapter branches:
+ * - `SCRATCH` of multi-SS `REL` file (`CHAIN_SCRATCH_SIDE`) & `TSTCHN` open-channel skip across drives
+ * - 4040 `COPY` of multi-block `REL` (`PIBYTE` -> `WRTREL` -> sliced `ADDREL` -> `dos_copy_resume_after_rel`)
+ * - 1-sector synchronous self-concat `COPY` (`dos_rename.c:54-59`)
+ * - Full-directory cross-drive `COPY` + `C0=1` sliced `CPYDTD` + full-directory `REL` `NXDRBK` (`rel_dir_bam_dirty`)
+ * - `dos_host.c` lifecycle edges (`tx_cache` reset, `MODEL_NONE` lazy init, `dos_open`, `@:` `dos_finalize` loop & rollback)
+ * - Cross-linked sector `VALIDATE` (`65,NO BLOCK` on DOS 2.7 `VUSED`)
+ */
+START_TEST(det_edge_and_recovery_paths) {
+    const dos_model_t model = (dos_model_t)(DOS_MODEL_4040 + _i);
+
+    // 1. `REL` `SCRATCH` (`CHAIN_SCRATCH_SIDE`), `P` on non-REL (`64`), `P` straddling terminal block (`POSITN` `LRF` -> `50`),
+    // `APPEND` on `REL` (`64`), `forbid_writes` dirty `NRBUF` staging, and `WRTREL` > 4-block `dos_park_addrel`!
+    setup_single_unit(&c, model, DOS_CORPUS_REL_COMPLEX);
+    dos_cluster_open(&c, 0u, 3u, "1:PEERSEQ,S,R");
+    const uint8_t p_nonrel[] = {'P', 3u, 1u, 0u, 1u};
+    dos_cluster_cmd_bytes(&c, 0u, p_nonrel, sizeof(p_nonrel));
+    dos_cluster_expect_status_code(&c, 0u, 64u);
+    dos_cluster_close(&c, 0u, 3u);
+
+    dos_cluster_open(&c, 0u, 2u, "0:REL17,A");
+    dos_cluster_expect_status_code(&c, 0u, 64u);
+
+    // Dirty `NRBUF` preview during `dos_output_stage` (`forbid_writes` `longjmp` in `dos_jobs.c` + `clean_post_state = false`)!
+    dos_cluster_open(&c, 0u, 2u, "0:REL17,L");
+    const uint8_t p_r1[] = {'P', 2u, 1u, 0u, 1u};
+    dos_cluster_cmd_bytes(&c, 0u, p_r1, sizeof(p_r1));
+    dos_cluster_write(&c, 0u, 2u, (const uint8_t*)"DIRTYREC1", 9u, true);
+    const uint8_t p_r15[] = {'P', 2u, 15u, 0u, 1u};
+    dos_cluster_cmd_bytes(&c, 0u, p_r15, sizeof(p_r15));
+    uint8_t stage_tmp[64];
+    (void)dos_cluster_read(&c, 0u, 2u, stage_tmp, 40u, 64u, false);
+    dos_cluster_close(&c, 0u, 2u);
+
+    // Create a fresh `RS = 254` REL file, position to record `15` (`50`), and write (`WRTREL` -> `dos_park_addrel` > 4 blocks!).
+    const uint8_t fresh_rel254[] = {'1', ':', 'G', 'R', 'O', 'W', ',', 'L', ',', 254u};
+    dos_cluster_open_bytes(&c, 0u, 2u, fresh_rel254, sizeof(fresh_rel254));
+    const uint8_t p_grow15[] = {'P', 2u, 15u, 0u, 1u};
+    dos_cluster_cmd_bytes(&c, 0u, p_grow15, sizeof(p_grow15));
+    dos_cluster_expect_status_code(&c, 0u, 50u);
+    dos_cluster_write(&c, 0u, 2u, (const uint8_t*)"JUMPED15", 8u, true);
+    dos_cluster_expect_status_code(&c, 0u, 0u);
+    dos_cluster_close(&c, 0u, 2u);
+
+    // Create a 1-block `RS = 20` REL file and position to record `13` (starts at offset `242` in block 0, straddles unallocated block 1 -> `POSITN` `LRF` `50`!).
+    const uint8_t straddle_rel[] = {'1', ':', 'S', 'T', 'R', 'D', ',', 'L', ',', 20u};
+    dos_cluster_open_bytes(&c, 0u, 2u, straddle_rel, sizeof(straddle_rel));
+    const uint8_t p_strd13[] = {'P', 2u, 13u, 0u, 1u};
+    dos_cluster_cmd_bytes(&c, 0u, p_strd13, sizeof(p_strd13));
+    dos_cluster_expect_status_code(&c, 0u, 50u);
+    dos_cluster_close(&c, 0u, 2u);
+
+    dos_cluster_cmd(&c, 0u, "C1:REL254C=0:REL254");
+    dos_cluster_expect_status_code(&c, 0u, 0u);
+    dos_cluster_cmd(&c, 0u, "S0:REL254");
+    dos_cluster_expect_status_code(&c, 0u, 1u);
+    dos_cluster_cleanup(&c);
+
+    // 2. `TSTCHN` open-channel skip during `SCRATCH`, 1-sector self-concat `COPY`, cross-drive full-dir `ADDFIL`,
+    // full-dir `REL` `NXDRBK` (`rel_dir_bam_dirty`) + `dos_finalize` `finalize_mo10_guarded`, and 5-sector `C1=0` `CPYDTD`!
+    setup_single_unit(&c, model, DOS_CORPUS_RICH_DIR);
+
+    // Open `0:F00`, `1:PEER1` (different drive!), and `0:F03` while scratching `S0:F01` (`TSTCHN`),
+    // plus default-type `SA 1` `SAVE`, omitted-type `SA 2` `OPEN`, wildcard write `33`, and `OPEN` type mismatch `64`!
+    dos_cluster_open(&c, 0u, 1u, "1:SAVDEF");
+    dos_cluster_write(&c, 0u, 1u, (const uint8_t*)"PRG", 3u, true);
+    dos_cluster_close(&c, 0u, 1u);
+    dos_cluster_open(&c, 0u, 2u, "0:F00");
+    dos_cluster_close(&c, 0u, 2u);
+    dos_cluster_open(&c, 0u, 2u, "1:OMITTYPE,W");
+    dos_cluster_close(&c, 0u, 2u);
+    dos_cluster_open(&c, 0u, 2u, "0:WILD*,S,W");
+    dos_cluster_expect_status_code(&c, 0u, 33u);
+    dos_cluster_open(&c, 0u, 2u, "0:F00,P,R");
+    dos_cluster_expect_status_code(&c, 0u, 64u);
+
+    dos_cluster_open(&c, 0u, 2u, "0:F00,S,R");
+    dos_cluster_open(&c, 0u, 3u, "1:PEER1,S,R");
+    dos_cluster_open(&c, 0u, 4u, "0:F03,S,R");
+    dos_cluster_cmd(&c, 0u, "S0:F01");
+    dos_cluster_expect_status_code(&c, 0u, 1u);
+    dos_cluster_close(&c, 0u, 15u);
+
+    // 1-sector synchronous self-concat `COPY` (`F00` + `F03` fits in 1 sector -> `dos_append_start` returns `false`!).
+    dos_cluster_cmd(&c, 0u, "C0:F00=0:F00,0:F03");
+    dos_cluster_expect_status_code(&c, 0u, 0u);
+
+    // Clean `SPLAT` and `ZERO`, format `1:` clean, and run full 5-sector `C1=0` `CPYDTD`!
+    dos_cluster_cmd(&c, 0u, "S0:ZERO");
+    dos_cluster_cmd(&c, 0u, "V0");
+    dos_cluster_cmd(&c, 0u, "N1:EMPTY1,E1");
+    dos_cluster_cmd(&c, 0u, "C1=0");
+    dos_cluster_expect_status_code(&c, 0u, 0u);
+
+    // Fill all deleted holes in `0:`'s 5 directory sectors (`F01`, `F02`, `F28`, `SPLAT`, `ZERO` = 5 holes + 2 slots = 7 files),
+    // then run cross-drive `C0:CROSSNEW=1:F00` (`((lstjob ^ target_drv) & 1) != 0` sliced `ADDFIL` + `NXDRBK`!)
+    // and create a `REL` file when the 6th directory sector fills (`allocated_dir_block && RELTYP` -> `rel_dir_bam_dirty`)!
+    for (unsigned int k = 0u; k < 7u; ++k) {
+        char fill_spec[24];
+        snprintf(fill_spec, sizeof(fill_spec), "0:HOLE%u,S,W", k);
+        dos_cluster_open(&c, 0u, 2u, fill_spec);
+        dos_cluster_write(&c, 0u, 2u, (const uint8_t*)"Q", 1u, true);
+        dos_cluster_close(&c, 0u, 2u);
+    }
+    dos_cluster_cmd(&c, 0u, "C0:CROSSNEW=1:F00");
+    dos_cluster_expect_status_code(&c, 0u, 0u);
+
+    // Fill the remaining 7 entries of the 6th directory sector, then open `0:DIRREL,L,12` so `ADDFIL` allocates a 7th
+    // directory sector for a `REL` file (`unit->rel_dir_bam_dirty |= 1`)!
+    for (unsigned int k = 0u; k < 7u; ++k) {
+        char fill6[24];
+        snprintf(fill6, sizeof(fill6), "0:SIX%u,S,W", k);
+        dos_cluster_open(&c, 0u, 2u, fill6);
+        dos_cluster_write(&c, 0u, 2u, (const uint8_t*)"S", 1u, true);
+        dos_cluster_close(&c, 0u, 2u);
+    }
+    const uint8_t dir_rel[] = {'0', ':', 'D', 'I', 'R', 'R', 'E', 'L', ',', 'L', ',', 12u};
+    dos_cluster_open_bytes(&c, 0u, 2u, dir_rel, sizeof(dir_rel));
+    dos_cluster_close(&c, 0u, 2u);
+    ck_assert_uint_ne(c.units[0].rel_dir_bam_dirty, 0u);
+
+    // Test `dos_finalize` rollback when `finalize_mo10_guarded` hits a write fault, then clean `dos_finalize` commit!
+    const dos_step_t arm_mo10_fail = {
+        .op = DOS_STEP_ARM_FAULT, .unit = 0u, .drive = 0u, .fail_write_after = 0u, .fail_write_count = 1u};
+    dos_cluster_step(&c, &arm_mo10_fail, "arm_mo10_fail");
+    const dos_step_t fin_rel_fail = {.op = DOS_STEP_HOST_FINALIZE, .unit = 0u, .flag = true};
+    dos_cluster_step(&c, &fin_rel_fail, "finalize_mo10_fail");
+    c.c_disks[0][0].fail_write_count = 0u;
+    c.oracles[0].disk[0].fail_write_count = 0u;
+    const dos_step_t fin_rel_ok = {.op = DOS_STEP_HOST_FINALIZE, .unit = 0u, .flag = false};
+    dos_cluster_step(&c, &fin_rel_ok, "finalize_mo10_ok");
+
+    // 3. `dos_host.c` lifecycle edges:
+    // - `tx_cache` active when `dos_reset` is called
+    // - `dos_open` public helper
+    // - `dos_input_address` when `cmdwat == true` (EOI sent, then ATN reselection without `UNLISTEN`) and when `dos_busy`
+    // - `dos_finalize` while `dos_work_pending` (`returns false`) and on multi-slice `@:` `DELFIL` (`finalize_close_sa_guarded`)!
+    dos_open(&c.units[0], &c.bank, 0u, 2u, (const uint8_t*)"0:MULTI,S,R", 11u);
+    while (dos_work_pending(&c.units[0])) {
+        dos_work(&c.units[0], &c.bank);
+    }
+    uint8_t preview[16];
+    bool peoi = false;
+    dos_source_t psrc = {0};
+    ck_assert_uint_eq(dos_output_stage(&c.units[0], &c.bank, 2u, preview, 16u, &peoi, &psrc), 16u);
+    dos_reset(&c.units[0], model);
+    c.units[0].unit_index = 0u;
+    c.units[0].lsnadr = 0x28u;
+    c.units[0].tlkadr = 0x48u;
+    ck_assert_int_eq(rom_oracle_boot(&c.oracles[0]), ROM_ORACLE_IDLE);
+    dos_cluster_assert_parity(&c, "after_tx_cache_reset");
+
+    // Send EOI on `OPEN 2`, then reselect `SECOND 15` without `UNLISTEN` on C `dos_unit_t` (`cmdwat == true` clear path).
+    dos_input_address(&c.units[0], &c.bank, model, 0xf2u, true);
+    dos_input_put(&c.units[0], 'X', true);
+    ck_assert(c.units[0].cmdwat);
+    dos_input_address(&c.units[0], &c.bank, model, 0x6fu, true);
+    ck_assert(!c.units[0].cmdwat);
+    dos_input_dispatch(&c.units[0], &c.bank, 0u);
+
+    // Launch full `N1:BUSYFULL,BF` (`FORMAT`) without draining (`dos_work_pending == true`), verify `dos_finalize`
+    // returns `false` while busy, and `dos_input_address`/`dos_input_put`/`dos_listen_put`/`dos_input_dispatch`/`dos_close` ignore busy unit!
+    const dos_step_t launch_fmt1[] = {
+        {.op = DOS_STEP_LISTEN_BEGIN, .unit_mask = 1u, .sa = 15u, .is_open = false},
+        {.op = DOS_STEP_LISTEN_BYTES, .end_eoi = true, .len = 14u, .bytes = "N1:BUSYFULL,BF"},
+        {.op = DOS_STEP_UNLISTEN, .drain_immediately = false},
+    };
+    dos_cluster_run_steps(&c, launch_fmt1, count_of(launch_fmt1), "launch_busy_fmt1");
+    ck_assert(dos_work_pending(&c.units[0]));
+    ck_assert(!dos_finalize(&c.units[0], &c.bank));
+    dos_input_address(&c.units[0], &c.bank, model, 0x6fu, true);
+    dos_input_put(&c.units[0], 'I', true);
+    ck_assert(!dos_listen_put(&c.units[0], &c.bank, 'I', true));
+    dos_input_dispatch(&c.units[0], &c.bank, 0u);
+    ck_assert(!dos_close(&c.units[0], &c.bank, model, 2u));
+    const dos_step_t drain_fmt1 = {.op = DOS_STEP_WORK_SLICES, .max_bytes = 0u};
+    dos_cluster_step(&c, &drain_fmt1, "drain_busy_fmt1");
+
+    // Open `@0:MULTI,S,W` (replaces 6-sector `MULTI`!), write 10 bytes, and finalize via `DOS_STEP_HOST_FINALIZE`
+    // so `finalize_close_sa_guarded` runs its internal multi-slice `dos_resume_close_delfil` loop!
+    dos_cluster_open(&c, 0u, 2u, "@0:MULTI,S,W");
+    dos_cluster_write(&c, 0u, 2u, (const uint8_t*)"FINAL_REPL", 10u, true);
+    const dos_step_t fin_delfil = {.op = DOS_STEP_HOST_FINALIZE, .unit = 0u, .flag = false};
+    dos_cluster_step(&c, &fin_delfil, "finalize_multi_slice_delfil");
+
+    // Cross-linked sector chain on DOS 2.7 `VALIDATE` (`65,NO BLOCK` in `vused_dos27`!):
+    // Create a 2-sector file `0:XLINK,S,W` on clean `1:`, then point `1:F00`'s data link to `XLINK`'s 2nd sector via `U1`/`U2`?
+    // Even simpler: read `1:` directory `(dir_trk, 1)` via `U1`, copy `F00`'s `(trk, sec)` into `F03`'s `(trk, sec)` via `B-P`+`U2`, and run `V1`!
+    if (model != DOS_MODEL_4040) {
+        dos_cluster_open(&c, 0u, 2u, "1:XL1,S,W");
+        dos_cluster_write(&c, 0u, 2u, (const uint8_t*)"ONE", 3u, true);
+        dos_cluster_close(&c, 0u, 2u);
+        dos_cluster_open(&c, 0u, 2u, "1:XL2,S,W");
+        dos_cluster_write(&c, 0u, 2u, (const uint8_t*)"TWO", 3u, true);
+        dos_cluster_close(&c, 0u, 2u);
+        dos_cluster_cmd(&c, 0u, "I1");
+        dos_cluster_open(&c, 0u, 5u, "#");
+        dos_cluster_cmd(&c, 0u, "U1:5,1,39,1");
+        uint8_t dir_sec[256];
+        ck_assert_uint_eq(dos_cluster_read(&c, 0u, 5u, dir_sec, 256u, 64u, true), 256u);
+        // Copy entry 0's `(trk, sec)` (`offset 3..4`) into entry 1's `(trk, sec)` (`offset 35..36`).
+        dir_sec[35] = dir_sec[3];
+        dir_sec[36] = dir_sec[4];
+        dos_cluster_cmd(&c, 0u, "B-P:5,0");
+        dos_cluster_write(&c, 0u, 5u, dir_sec, 256u, true);
+        dos_cluster_cmd(&c, 0u, "U2:5,1,39,1");
+        dos_cluster_close(&c, 0u, 5u);
+        dos_cluster_cmd(&c, 0u, "V1");
+        dos_cluster_expect_status_code(&c, 0u, 65u);
+    }
+
+    // Corrupt `BAM[2]` (`VERNUM` byte on `(18, 0)` for 4040, `(38, 3)` for 8050, `(38, 9)` for 8250,
+    // which `NF05` leaves resident in `BAM1`!) via `U1`+`U2` -> `73` version mismatch on quick `NEW` and `WRITE`!
+    const unsigned int bam_trk = model == DOS_MODEL_4040 ? 18u : 38u;
+    const unsigned int bam_sec = model == DOS_MODEL_4040 ? 0u : model == DOS_MODEL_8050 ? 3u : 9u;
+    char u1_hdr[32], u2_hdr[32];
+    snprintf(u1_hdr, sizeof(u1_hdr), "U1:5,1,%u,%u", bam_trk, bam_sec);
+    snprintf(u2_hdr, sizeof(u2_hdr), "U2:5,1,%u,%u", bam_trk, bam_sec);
+    dos_cluster_cmd(&c, 0u, "I1");
+    dos_cluster_open(&c, 0u, 5u, "#");
+    dos_cluster_cmd(&c, 0u, u1_hdr);
+    uint8_t hdr_sec[256];
+    ck_assert_uint_eq(dos_cluster_read(&c, 0u, 5u, hdr_sec, 256u, 64u, true), 256u);
+    hdr_sec[2] = 'Z';
+    dos_cluster_cmd(&c, 0u, "B-P:5,0");
+    dos_cluster_write(&c, 0u, 5u, hdr_sec, 256u, true);
+    dos_cluster_cmd(&c, 0u, u2_hdr);
+    dos_cluster_cmd(&c, 0u, "N1:BADVER");
+    dos_cluster_expect_status_code(&c, 0u, 73u);
+    if (model == DOS_MODEL_4040) {
+        dos_cluster_open(&c, 0u, 2u, "1:VERWRT,S,W");
+        dos_cluster_expect_status_code(&c, 0u, 73u);
+    }
+    dos_cluster_close(&c, 0u, 5u);
+    dos_cluster_cleanup(&c);
+
+    // 4. Regressions uncovered by 4-unit soak differential testing:
+    // (a) Cold-boot `OPEN "#"` + `CLOSE` before `INITDR`: 4040 `MO10` omits `SETH` so `HDRS[12]` stays `(0, 0)` -> `66`!
+    // (b) DOS 2.7 quick `NEW` on write-protected media leaves `MDIRTY[0] = 1` (`NM60 -> FRETS2`) when `BAMOUT` unwinds (`26`).
+    // (c) DOS 2.7 full `NEW` (`FORMAT`) preserves `WPSW[0] = 1` until `AUTOI`/`INITDR` runs.
+    setup_single_unit(&c, model, DOS_CORPUS_CLEAN);
+    dos_cluster_open(&c, 0u, 9u, "#");
+    dos_cluster_close(&c, 0u, 15u);
+    dos_cluster_expect_status_code(&c, 0u, model == DOS_MODEL_4040 ? 66u : 0u);
+
+    const dos_step_t wp_d0 = {.op = DOS_STEP_SET_WP, .unit = 0u, .drive = 0u, .flag = true};
+    dos_cluster_step(&c, &wp_d0, "wp_for_newmpv_mdirty");
+    const uint16_t pre_ndb0 = c.units[0].ndb[0];
+    dos_cluster_cmd(&c, 0u, "N0:WPQUICK");
+    dos_cluster_expect_status_code(&c, 0u, 26u);
+    if (model != DOS_MODEL_4040) {
+        ck_assert_uint_eq(c.units[0].mdirty[0], 1u);
+        ck_assert_uint_gt(c.units[0].ndb[0], pre_ndb0);
+    }
+
+    const dos_step_t unwp_d0 = {.op = DOS_STEP_SET_WP, .unit = 0u, .drive = 0u, .flag = false};
+    dos_cluster_step(&c, &unwp_d0, "unwp_for_full_new_wpsw");
+    const dos_step_t swap_d0 = {.op = DOS_STEP_SWAP_DISK_ID, .unit = 0u, .drive = 0u, .disk_id = {'W', 'P'}};
+    dos_cluster_step(&c, &swap_d0, "swap_for_full_new_wpsw");
+    dos_cluster_cmd(&c, 0u, "N0:FULLWPSW,FW");
+    dos_cluster_expect_status_code(&c, 0u, 0u);
+    if (model != DOS_MODEL_4040) {
+        ck_assert_uint_eq(c.units[0].wpsw[0], 1u);
+    }
+
+    // (d) `@:` replacement on `SA 1` (`SAVE "@0:..."`) leaves `SA == IRSA` at `OPFIN`, preserving `PRGTRK == 0`
+    // so a subsequent `OPEN 0, "*"` takes the `PRGTRK == 0 -> OP0415` first-file directory path!
+    dos_cluster_open(&c, 0u, 1u, "0:SEEDPRG");
+    dos_cluster_write(&c, 0u, 1u, (const uint8_t*)"FIRST", 5u, true);
+    dos_cluster_close(&c, 0u, 1u);
+    // Reboot unit 0 so `PRGTRK` starts at `0`, then `@0:SEEDPRG` on `SA 1`, then `OPEN 0, "*"`!
+    const dos_step_t reboot_u0 = {.op = DOS_STEP_CONFIG_UNIT, .unit = 0u, .model = model};
+    dos_cluster_step(&c, &reboot_u0, "reboot_for_at_save_prgtrk");
+    dos_cluster_open(&c, 0u, 1u, "@0:SEEDPRG");
+    dos_cluster_write(&c, 0u, 1u, (const uint8_t*)"REPLACED", 8u, true);
+    dos_cluster_close(&c, 0u, 1u);
+    ck_assert_uint_eq(c.units[0].prgtrk, 0u);
+    dos_cluster_open(&c, 0u, 0u, "*");
+    uint8_t star_buf[16];
+    ck_assert_uint_eq(dos_cluster_read(&c, 0u, 0u, star_buf, sizeof(star_buf), 16u, true), 8u);
+    ck_assert_mem_eq(star_buf, "REPLACED", 8u);
+    dos_cluster_close(&c, 0u, 0u);
+
+    // (e) Cross-drive `C1:DST=0:SEEDPRG` write error on drive 1: DOS 2.7 `JTSTJB -> RECOV:REC01` sets `DRVNUM = 1`
+    // before `QUIT2 -> ERROR` (`ERRBUF` ends with `,1`), whereas 4040 `TSTJOB` preserves `DRVNUM` from `GIBYTE` (`,0`)!
+    dos_cluster_open(&c, 0u, 2u, "0:BIGSRC,S,W");
+    uint8_t big_payload[300];
+    memset(big_payload, 'Q', sizeof(big_payload));
+    dos_cluster_write(&c, 0u, 2u, big_payload, sizeof(big_payload), true);
+    dos_cluster_close(&c, 0u, 2u);
+    const dos_step_t arm_d1_wr = {
+        .op = DOS_STEP_ARM_FAULT, .unit = 0u, .drive = 1u, .fail_write_after = 0u, .fail_write_count = 1u};
+    dos_cluster_step(&c, &arm_d1_wr, "arm_d1_copy_write_fault");
+    dos_cluster_cmd(&c, 0u, "C1:CPYERR=0:BIGSRC");
+    dos_cluster_expect_status_code(&c, 0u, 25u);
+
+    // (f) Transient read fault during DOS 2.7 `JAUTOI` (`INITDR`) clears `WPSW` once without re-latching on unmoved media
+    // (on 4040, `OPEN "$1"` skips `AUTOIT` and hits `29, DISK ID MISMATCH` before `READ`).
+    const dos_step_t swap_d1 = {.op = DOS_STEP_SWAP_DISK_ID, .unit = 0u, .drive = 1u, .disk_id = {'R', 'F'}};
+    dos_cluster_step(&c, &swap_d1, "swap_d1_for_jautoi_read_fault");
+    const dos_step_t arm_d1_rd = {
+        .op = DOS_STEP_ARM_FAULT, .unit = 0u, .drive = 1u, .fail_read_after = 0u, .fail_read_count = 1u};
+    dos_cluster_step(&c, &arm_d1_rd, "arm_d1_jautoi_read_fault");
+    dos_cluster_open(&c, 0u, 3u, "$1");
+    dos_cluster_expect_status_code(&c, 0u, model == DOS_MODEL_4040 ? 29u : 23u);
+    const dos_step_t disarm_d1_rd = {.op = DOS_STEP_ARM_FAULT, .unit = 0u, .drive = 1u};
+    dos_cluster_step(&c, &disarm_d1_rd, "disarm_d1_jautoi_read_fault");
+    dos_cluster_open(&c, 0u, 3u, "$0");
+    dos_cluster_close(&c, 0u, 3u);
+
+    // (g) Double-buffered REL `NRBUF` asynchronous `WRTOUT` fault (`JOBS[BUF0] == 7`) deferred until `POSBUF` `DBLBUF`!
+    const uint8_t rel_open[] = {'0', ':', 'D', 'B', 'L', 'F', 'L', 'T', ',', 'L', ',', 200u};
+    dos_cluster_open_bytes(&c, 0u, 4u, rel_open, sizeof(rel_open));
+    const uint8_t pos_rec2[] = {'P', 4u, 2u, 0u, 1u};
+    dos_cluster_cmd_bytes(&c, 0u, pos_rec2, sizeof(pos_rec2));
+    dos_cluster_write(&c, 0u, 4u, big_payload, 200u, true);
+    const uint8_t pos_rec1[] = {'P', 4u, 1u, 0u, 1u};
+    dos_cluster_cmd_bytes(&c, 0u, pos_rec1, sizeof(pos_rec1));
+    const dos_step_t arm_d0_wr = {
+        .op = DOS_STEP_ARM_FAULT, .unit = 0u, .drive = 0u, .fail_write_after = 0u, .fail_write_count = 1u};
+    dos_cluster_step(&c, &arm_d0_wr, "arm_d0_nrbuf_async_write_fault");
+    // Record 2 spans `BUF0` and `BUF1`; `NRBUF` queues `WRTOUT` on `BUF0` without `WATJOB`, then `P 4, 1` `POSBUF` hits it!
+    dos_cluster_cmd_bytes(&c, 0u, pos_rec2, sizeof(pos_rec2));
+    dos_cluster_write(&c, 0u, 4u, big_payload, 200u, true);
+    dos_cluster_cmd_bytes(&c, 0u, pos_rec1, sizeof(pos_rec1));
+    dos_cluster_expect_status_code(&c, 0u, 25u);
+    dos_cluster_close(&c, 0u, 4u);
+
+    // (h) 4040 `MAPOUT`/`MO10` (`CLOSE` of `#` or write channel on drive 1 while `DRVNUM == 0`) leaves `DRVNUM == 0`
+    // (`LSTDRV == 0` after `ENDCMD`), whereas DOS 2.7 `MO10` sets `DRVNUM = 1` (`LSTDRV == 1`)!
+    dos_cluster_cmd(&c, 0u, "I1");
+    dos_cluster_open(&c, 0u, 8u, "#");
+    dos_cluster_cmd(&c, 0u, "B-A:1,2,0");
+    dos_cluster_cmd(&c, 0u, "I0");
+    dos_cluster_close(&c, 0u, 8u);
+    ck_assert_uint_eq(c.units[0].lstdrv, model == DOS_MODEL_4040 ? 0u : 1u);
+
+    // (i) Self-concat `COPY` (`C0:BIGSRC=0:BIGSRC,0:BIGSRC`) while an `@:` replacement channel is open on `BIGSRC`
+    // (`dirent[0] & $20 != 0`) triggers sliced `CLSDIR -> DELFIL` on `IWSA` at `CY30`!
+    dos_cluster_open(&c, 0u, 6u, "@0:BIGSRC,S,W");
+    dos_cluster_write(&c, 0u, 6u, (const uint8_t*)"REPL", 4u, true);
+    dos_cluster_cmd(&c, 0u, "C0:BIGSRC=0:BIGSRC,0:BIGSRC");
+    dos_cluster_expect_status_code(&c, 0u, 0u);
+    dos_cluster_close(&c, 0u, 6u);
+
+    // (j) `FORMAT` (`N1:UNMNT,UM` and `D1=0`) on an unmounted target drive reports `21, READ ERROR` (`NO_SYNC`), not `20`.
+    const dos_step_t unm_d1 = {.op = DOS_STEP_UNMOUNT, .unit = 0u, .drive = 1u};
+    dos_cluster_step(&c, &unm_d1, "unmount_d1_for_format_nosync");
+    dos_cluster_cmd(&c, 0u, "N1:UNMNT,UM");
+    dos_cluster_expect_status_code(&c, 0u, 21u);
+    dos_cluster_cmd(&c, 0u, "D1=0");
+    dos_cluster_expect_status_code(&c, 0u, 21u);
+    // Subsequent `LOAD "$1"` (`SA 0`, `LOADIR -> OPTSCH -> JAUTOI`) on still-unmounted drive 1 verifies `WPSW` stays `0`
+    // after `JAUTOI` sets `NODRV = $FF` (`74` on DOS 2.7, `21` on 4040)!
+    dos_cluster_open(&c, 0u, 0u, "$1");
+    dos_cluster_expect_status_code(&c, 0u, model == DOS_MODEL_4040 ? 21u : 74u);
+    dos_cluster_open(&c, 0u, 0u, "$1");
+    dos_cluster_expect_status_code(&c, 0u, model == DOS_MODEL_4040 ? 21u : 74u);
+
+    // (k) 4040 `INITDR`: transient `(18, 0)` read failure after `INITSU` `SEEK` succeeds must NOT update `DSKID`,
+    // so the next command re-runs `INITDR` and loads `BAM1` instead of skipping `INITDR` with a zeroed `BAM1`!
+    const dos_step_t remnt_d1 = {.op = DOS_STEP_MOUNT_CORPUS, .unit = 0u, .drive = 1u, .corpus = DOS_CORPUS_CLEAN};
+    dos_cluster_step(&c, &remnt_d1, "remount_d1_for_4040_initdr_dskid");
+    const dos_step_t reboot_k = {.op = DOS_STEP_CONFIG_UNIT, .unit = 0u, .model = model};
+    dos_cluster_step(&c, &reboot_k, "reboot_for_4040_initdr_dskid");
+    const dos_step_t arm_initdr_rd = {
+        .op = DOS_STEP_ARM_FAULT, .unit = 0u, .drive = 1u, .fail_read_after = 0u, .fail_read_count = 1u};
+    dos_cluster_step(&c, &arm_initdr_rd, "arm_4040_initdr_read_fault");
+    dos_cluster_cmd(&c, 0u, "R1:NEWNM=1:NOEXIST");
+    dos_cluster_expect_status_code(&c, 0u, 23u);
+    dos_cluster_cmd(&c, 0u, "R1:NEWNM=1:NOEXIST");
+    dos_cluster_expect_status_code(&c, 0u, 62u);
+
+    // (l) `FORMAT` write fault on track 2 (`fail_write_after` past track 1's 21/29 sectors, `fail_write_count = 1`):
+    // 4040 `901468-14.bin` + `FMT105` reports `21,READ ERROR,02,00`, whereas DOS 2.7 `901887-01.bin` `$06D3/$07F8`
+    // reports `23,READ ERROR,02,02,1`, with exact `HDRS[0]` and partial-erase parity!
+    const unsigned int trk1_secs = model == DOS_MODEL_4040 ? 21u : 29u;
+    const dos_step_t arm_fmt_wr = {
+        .op = DOS_STEP_ARM_FAULT, .unit = 0u, .drive = 1u, .fail_write_after = trk1_secs + 2u, .fail_write_count = 1u};
+    dos_cluster_step(&c, &arm_fmt_wr, "arm_format_track2_write_fault");
+    dos_cluster_cmd(&c, 0u, "N1:FMTFLT,FF");
+    {
+        uint8_t st_buf[64] = {0};
+        bool st_eoi = false;
+        const size_t st_n = dos_status_stage(&c.units[0], st_buf, sizeof(st_buf) - 1u, &st_eoi);
+        ck_assert_uint_gt(st_n, 16u);
+        if (model == DOS_MODEL_4040) {
+            ck_assert_ptr_nonnull(strstr((const char*)st_buf, "21,READ ERROR,02,00\r"));
+        } else {
+            ck_assert_ptr_nonnull(strstr((const char*)st_buf, "23,READ ERROR,02,02,1\r"));
+        }
+    }
+    dos_cluster_expect_status_code(&c, 0u, model == DOS_MODEL_4040 ? 21u : 23u);
+
+    // (o) 4040 `MO10` (`DOS_4040/close#L133-L143`): `STY SECTOR` (`0`) precedes `JSR AVCK`, so `71,DIR ERROR`
+    // during `MAPOUT` reports `01,00` (not `01,05`) when `SECTOR` was previously nonzero (`B-A:9,0,2,5`)!
+    if (model == DOS_MODEL_4040) {
+        uint32_t bam18_off = 0u;
+        ck_assert(diskimage_sector_offset(c.bank.units[0].slots[0].io.image.type, 18u, 0u, &bam18_off));
+        const uint8_t saved_t1_free = c.c_disks[0][0].bytes[bam18_off + 4u];
+        c.c_disks[0][0].bytes[bam18_off + 4u] = 99u;
+        c.r_disks[0][0][bam18_off + 4u] = 99u;
+        dos_cluster_cmd(&c, 0u, "I0");
+        dos_cluster_open(&c, 0u, 9u, "#");
+        dos_cluster_cmd(&c, 0u, "B-A:9,0,2,5");
+        dos_cluster_close(&c, 0u, 9u);
+        uint8_t st71[64] = {0};
+        bool eoi71 = false;
+        (void)dos_status_stage(&c.units[0], st71, sizeof(st71) - 1u, &eoi71);
+        ck_assert_ptr_nonnull(strstr((const char*)st71, "71,DIR ERROR,01,00\r"));
+        dos_cluster_expect_status_code(&c, 0u, 71u);
+        c.c_disks[0][0].bytes[bam18_off + 4u] = saved_t1_free;
+        c.r_disks[0][0][bam18_off + 4u] = saved_t1_free;
+        dos_cluster_cmd(&c, 0u, "I0");
+    }
+
+    dos_cluster_cleanup(&c);
+
+    // (m) Host safety regression (`invalid WATJOB index 63`): issuing a channel-15 command (`FREICH`) while a
+    // multi-page `LOAD "$"` stream is open on `SA 0` (or reading `> 256` bytes from `OPEN 0, "#"`) must unwind
+    // cleanly with `61, FILE NOT OPEN` in `dos_dblbuf` without crashing or corrupting memory under ASan/UBSan!
+    setup_single_unit(&c, model, DOS_CORPUS_RICH_DIR);
+    dos_open(&c.units[0], &c.bank, 0u, 0u, (const uint8_t*)"$0", 2u);
+    // `CLOSE 1` calls `FREICH` (`LINTAB[IRSA] = $FF`) without touching `SA 0`, `DRVNUM`, or `CMDBUF[1] = '*'`,
+    // so refilling `SA 0` at `GETDIR -> DIR1 -> FNDFIL -> NXTBUF -> RDBYT` hits `dos_dblbuf` with `BUF1 == $FF`!
+    (void)dos_close(&c.units[0], &c.bank, model, 1u);
+    unsigned int total_dn = 0u;
+    for (unsigned int burst = 0u; burst < 128u; ++burst) {
+        uint8_t dbuf[7];
+        bool deoi = false;
+        dos_source_t dsrc = {0};
+        const unsigned int dn = dos_output_stage(&c.units[0], &c.bank, 0u, dbuf, sizeof(dbuf), &deoi, &dsrc);
+        if (dn == 0u) {
+            break;
+        }
+        total_dn += dn;
+        dos_output_get(&c.units[0], &c.bank, model, dsrc, dn);
+    }
+    uint8_t sbuf[64];
+    bool seoi = false;
+    const unsigned int sn = dos_status_stage(&c.units[0], sbuf, sizeof(sbuf), &seoi);
+    ck_assert_msg(sn > 3u && memcmp(sbuf, "61,", 3u) == 0, "total_dn=%u sn=%u sbuf='%.*s'", total_dn, sn, (int)sn,
+                  (const char*)sbuf);
+    ck_assert_uint_eq(c.units[0].linuse, DOS_LINUSE_INIT);
+    ck_assert_uint_eq(c.units[0].bufuse, DOS_BUFUSE_INIT);
+    dos_status_get(&c.units[0], model, sn);
+
+    dos_open(&c.units[0], &c.bank, 0u, 0u, (const uint8_t*)"#", 1u);
+    for (unsigned int burst = 0u; burst < 8u; ++burst) {
+        uint8_t dbuf[64];
+        bool deoi = false;
+        dos_source_t dsrc = {0};
+        const unsigned int dn = dos_output_stage(&c.units[0], &c.bank, 0u, dbuf, sizeof(dbuf), &deoi, &dsrc);
+        if (dn == 0u) {
+            break;
+        }
+        dos_output_get(&c.units[0], &c.bank, model, dsrc, dn);
+    }
+    const unsigned int sn2 = dos_status_stage(&c.units[0], sbuf, sizeof(sbuf), &seoi);
+    ck_assert_uint_gt(sn2, 3u);
+    ck_assert_mem_eq(sbuf, "00,", 3u);
+    ck_assert(dos_close(&c.units[0], &c.bank, model, 0u));
+    ck_assert_uint_eq(c.units[0].linuse, DOS_LINUSE_INIT);
+    ck_assert_uint_eq(c.units[0].bufuse, DOS_BUFUSE_INIT);
+    dos_cluster_cleanup(&c);
+
+    // (n) Additional reachable branches surfaced by independent `fw` vs. `fw-soak` comparison:
+    // - `SCRATCH` skipping an open file via `TSTCHN` (`dos_tstflg.c:90-93`)
+    // - `CPYDTD` (`C0=1`) appending into a `> 4`-sector destination directory (`dos_copyall.c:80`)
+    // - Synchronous 1-block `WR60` `ADDREL` (`dos_rel2.c:95-98`)
+    // - DOS 2.7 `INTTS` exhausted-disk `67,ILLEGAL TRACK OR SECTOR` (`dos_tstfnd.c:148`)
+    setup_single_unit(&c, model, DOS_CORPUS_RICH_DIR);
+    dos_cluster_open(&c, 0u, 2u, "0:F00,S,R");
+    dos_cluster_cmd(&c, 0u, "S0:F00");
+    dos_cluster_expect_status_code(&c, 0u, 1u);
+    dos_cluster_close(&c, 0u, 2u);
+    dos_cluster_cmd(&c, 0u, "C0=1");
+    dos_cluster_expect_status_code(&c, 0u, 0u);
+    const uint8_t sync_rel[] = {'1', ':', 'S', 'Y', 'N', 'R', 'E', 'L', ',', 'L', ',', 200u};
+    dos_cluster_open_bytes(&c, 0u, 4u, sync_rel, sizeof(sync_rel));
+    const uint8_t p_rec2[] = {'P', 4u, 2u, 0u, 1u};
+    dos_cluster_cmd_bytes(&c, 0u, p_rec2, sizeof(p_rec2));
+    dos_cluster_write(&c, 0u, 4u, (const uint8_t*)"Z", 1u, true);
+    dos_cluster_close(&c, 0u, 4u);
+    dos_cluster_cleanup(&c);
+
+    setup_single_unit(&c, model, DOS_CORPUS_NEAR_FULL);
+    uint8_t fill_buf[254 * 19];
+    memset(fill_buf, 'E', sizeof(fill_buf));
+    dos_cluster_open(&c, 0u, 2u, "0:EXHAUST,S,W");
+    dos_cluster_write(&c, 0u, 2u, fill_buf, sizeof(fill_buf), true);
+    dos_cluster_expect_status_code(&c, 0u, 72u);
+    dos_cluster_open(&c, 0u, 3u, "0:AFTERFULL,S,W");
+    dos_cluster_expect_status_code(&c, 0u, model == DOS_MODEL_4040 ? 72u : 67u);
+    dos_cluster_cleanup(&c);
+}
+END_TEST
+
+/** Register a loop `TCase` (`_i = 0..3` for `4040`, `8050`, `8250`) on `suite`. */
+static void add_det_loop_tcase(Suite* const suite, const char* const name, const TTest* const fn) {
+    TCase* const tc = tcase_create(name);
+    tcase_set_timeout(tc, 180);
+    tcase_add_checked_fixture(tc, NULL, det_teardown);
+    tcase_add_loop_test(tc, fn, 0, 3);
+    suite_add_tcase(suite, tc);
+}
+
+/** Register a single multi-unit `TCase` on `suite`. */
+static void add_det_single_tcase(Suite* const suite, const char* const name, const TTest* const fn) {
+    TCase* const tc = tcase_create(name);
+    tcase_set_timeout(tc, 180);
+    tcase_add_checked_fixture(tc, NULL, det_teardown);
+    tcase_add_test(tc, fn);
+    suite_add_tcase(suite, tc);
+}
+
+/** Construct the deterministic zero-randomness DOS differential regression suite (`dos_deterministic`). */
+Suite* dos_deterministic_suite(void) {
+    Suite* const suite = suite_create("dos_deterministic");
+    add_det_loop_tcase(suite, "det_parser_and_policy", det_parser_and_policy);
+    add_det_loop_tcase(suite, "det_channels_and_blocks", det_channels_and_blocks);
+    add_det_loop_tcase(suite, "det_files_and_dirs", det_files_and_dirs);
+    add_det_loop_tcase(suite, "det_bulk_commands", det_bulk_commands);
+    add_det_loop_tcase(suite, "det_rel_matrix", det_rel_matrix);
+    add_det_loop_tcase(suite, "det_edge_and_recovery_paths", det_edge_and_recovery_paths);
+    add_det_single_tcase(suite, "det_media_faults_and_4unit", det_media_faults_and_4unit);
+    return suite;
+}
