@@ -564,7 +564,9 @@ static void case_port_dio_sweep_and_ddr(const void* const context) {
         const physical_bus_sample_t sample = sample_physical_bus();
         check_dio_byte("DIO 8-bit sweep", sample.dio, (uint8_t)value);
         diag_check(sample.dav && sample.nrfd && sample.ndac && sample.eoi && !sample.atn_irq && !sample.srq_irq,
-                   "control/SRQ disturbed during DIO=$%02X", value);
+                   "control/SRQ disturbed during DIO=$%02X (dav=%u nrfd=%u ndac=%u eoi=%u atn_irq=%u srq_irq=%u)",
+                   value, (unsigned)sample.dav, (unsigned)sample.nrfd, (unsigned)sample.ndac, (unsigned)sample.eoi,
+                   (unsigned)sample.atn_irq, (unsigned)sample.srq_irq);
     }
 
     // Latch ORB=$00 and walk DDRB bits (0, 1<<b, $FF) so open-collector release is proven per DIO line.
