@@ -653,9 +653,17 @@ static void case_port_cross_short_matrix(const void* const context) {
         diag_check(sample.dav == (line != IEEE_LINE_DAV),
                    line == IEEE_LINE_DAV ? "DAV failed to pull low" : "driving %s low pulled DAV low", sig->name);
         diag_check(sample.nrfd == (line != IEEE_LINE_NRFD),
-                   line == IEEE_LINE_NRFD ? "NRFD failed to pull low" : "driving %s low pulled NRFD low", sig->name);
+                   line == IEEE_LINE_NRFD ? "NRFD failed to pull low"
+                                          : (line == IEEE_LINE_ATN
+                                                 ? "driving %s low pulled NRFD low (short or external IEEE device - disconnect IEEE cable)"
+                                                 : "driving %s low pulled NRFD low"),
+                   sig->name);
         diag_check(sample.ndac == (line != IEEE_LINE_NDAC),
-                   line == IEEE_LINE_NDAC ? "NDAC failed to pull low" : "driving %s low pulled NDAC low", sig->name);
+                   line == IEEE_LINE_NDAC ? "NDAC failed to pull low"
+                                          : (line == IEEE_LINE_ATN
+                                                 ? "driving %s low pulled NDAC low (short or external IEEE device - disconnect IEEE cable)"
+                                                 : "driving %s low pulled NDAC low"),
+                   sig->name);
         diag_check(sample.eoi == (line != IEEE_LINE_EOI),
                    line == IEEE_LINE_EOI ? "EOI failed to pull low" : "driving %s low pulled EOI low", sig->name);
         diag_check(sample.atn_irq == (line == IEEE_LINE_ATN), "driving %s low %s ATN edge", sig->name,
@@ -1188,7 +1196,7 @@ static const diag_suite_t ieee_suites[] = {
 
 const diag_plan_t diag_plan_ieee = {
     .name = "ieee",
-    .description = "IEEE-488 port loopback and virtual-drive isolation test",
+    .description = "IEEE-488 loopback and isolation test (disconnect IEEE cable)",
     .confirm = NULL,
     .prepare = ieee_prepare,
     .begin_cycle = NULL,

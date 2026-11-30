@@ -801,6 +801,7 @@ START_TEST(test_cli_usage_preserves_ownership) {
     ck_assert_ptr_nonnull(strstr(output, "bup"));
     ck_assert_ptr_nonnull(strstr(output, "drive"));
     ck_assert_ptr_nonnull(strstr(output, "ieee"));
+    ck_assert_ptr_nonnull(strstr(output, "disconnect IEEE cable"));
     ck_assert_ptr_nonnull(strstr(output, "econopet>"));
     system_restore(false);
 }
