@@ -79,15 +79,36 @@ static bool sim_disk_write(void* const context, const uint32_t offset, const voi
         }
     }
     memcpy(disk->bytes + offset, input, length);
-    if (disk->owner_cluster != NULL) {
-        if (disk->owner_unit != NULL && disk->owner_unit->bulk.kind == DOS_BULK_FORMAT) {
-            if (offset == 0u) {
+    if (disk->owner_cluster != NULL && disk->owner_unit != NULL) {
+        const dos_bulk_kind_t bkind = disk->owner_unit->bulk.kind;
+        if (bkind == DOS_BULK_FORMAT) {
+            // Clear stale tail provenance once full `FORMAT` finishes zeroing the final sector of the disk.
+            if (offset + length == disk->size) {
                 disk->tail_prov = (rom_oracle_tail_prov_t){0};
             }
+        } else if (bkind == DOS_BULK_DUPLICATE) {
+            // `DUPLICATE` copies raw sectors from `drive_index ^ 1`, replacing destination provenance with source's.
+            disk->tail_prov = disk->owner_cluster->c_disks[disk->unit_index][disk->drive_index ^ 1u].tail_prov;
         } else {
-            const rom_oracle_t* const oracle = &disk->owner_cluster->oracles[disk->unit_index];
-            if (oracle->dirty_fmt_mask != 0u || oracle->dirty_cntlri_buf0) {
-                rom_oracle_record_tail_prov(oracle, &disk->tail_prov);
+            const dos_model_t model = disk->owner_cluster->models[disk->unit_index];
+            const diskimage_type_t type = model == DOS_MODEL_4040   ? diskimage_type_d64
+                                          : model == DOS_MODEL_8050 ? diskimage_type_d80
+                                                                    : diskimage_type_d82;
+            uint32_t dir_off = 0u, dir_end = 0u, t38_off = 0u;
+            const unsigned int d_trk = model == DOS_MODEL_4040 ? 18u : 39u;
+            (void)diskimage_sector_offset(type, d_trk, 0u, &dir_off);
+            (void)diskimage_sector_offset(type, d_trk + 1u, 0u, &dir_end);
+            if (model != DOS_MODEL_4040) {
+                (void)diskimage_sector_offset(type, 38u, 0u, &t38_off);
+            }
+            const uint32_t sec38 = offset >= t38_off ? (offset - t38_off) / DISKIMAGE_SECTOR_SIZE : 0u;
+            const bool is_bam_38 = model != DOS_MODEL_4040 && offset >= t38_off && offset < dir_off &&
+                                   (sec38 % 3u) == 0u && sec38 <= (model == DOS_MODEL_8050 ? 3u : 9u);
+            if (!(offset >= dir_off && offset < dir_end) && !is_bam_38) {
+                const rom_oracle_t* const oracle = &disk->owner_cluster->oracles[disk->unit_index];
+                if (oracle->dirty_fmt_mask != 0u || oracle->dirty_cntlri_buf0) {
+                    rom_oracle_record_tail_prov(oracle, &disk->tail_prov);
+                }
             }
         }
     }
