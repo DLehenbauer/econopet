@@ -30,6 +30,9 @@ constexpr econopet::Cycles LoopbackSamplePeriod{32};
 constexpr uint32_t LoopbackStepsPerCase = 131072;
 
 constexpr uint8_t Pia1EoiInMask = 0x40u;
+constexpr uint8_t ViaCass2MotorMask = 0x10u;
+constexpr size_t SuiteIsolationIndex = 1u;
+constexpr size_t CaseReadCsTurnaroundIndex = 9u;
 constexpr uint16_t NetDioMask = 0x00ffu;
 constexpr uint16_t NetDio2 = 1u << 1;
 constexpr uint16_t NetAtn = 1u << 8;
@@ -108,11 +111,18 @@ struct BoardIeeeLoopback {
     uint16_t stuck_low_mask = 0;
     uint16_t bridge_a_mask = 0;
     uint16_t bridge_b_mask = 0;
+    bool arm_pia1_ca1_once = false;
+    mutable uint8_t pia1_ca1_pulse_stage = 0;
+    mutable uint32_t cass2_motor_energized_samples = 0;
 
     void apply(System& board) const {
         const auto& pia1 = board.io().pia1();
         const auto& pia2 = board.io().pia2();
         const auto& via = board.io().via();
+
+        if ((via.state().pb.ddr & ViaCass2MotorMask) != 0u && (via.state().pb.outr & ViaCass2MotorMask) == 0u) {
+            ++cass2_motor_energized_samples;
+        }
 
         const uint8_t via_pb_out = static_cast<uint8_t>(via.state().pb.outr | ~via.state().pb.ddr);
         const uint8_t dio_out = static_cast<uint8_t>(pia2.state().pb.outr | ~pia2.state().pb.ddr);
@@ -132,8 +142,26 @@ struct BoardIeeeLoopback {
         const auto p1_cur = pia1.peek_inputs();
         const uint8_t p1_pa = static_cast<uint8_t>(
             (p1_cur.port_a & ~Pia1EoiInMask) | ((nets & NetEoi) != 0u ? Pia1EoiInMask : 0x00u));
-        if (p1_pa != p1_cur.port_a) {
-            board.io().pia1().inputs([p1_pa](econopet::io::Inputs& in) { in.port_a = p1_pa; });
+        bool p1_ca1 = true;
+        if (arm_pia1_ca1_once) {
+            if (pia1_ca1_pulse_stage == 0u &&
+                (pia1.state().pa.cr & ECONOPET_PIA_CONTROL_DATA_SELECT_MASK) != 0u &&
+                !board.snapshot().cpu_reset_active_o) {
+                // Hold CA1 low for 4 samples (2 PHI2 cycles) after CRA selects Port A, then release high.
+                pia1_ca1_pulse_stage = 1u;
+                p1_ca1 = false;
+            } else if (pia1_ca1_pulse_stage >= 1u && pia1_ca1_pulse_stage < 4u) {
+                ++pia1_ca1_pulse_stage;
+                p1_ca1 = false;
+            } else if (pia1_ca1_pulse_stage == 4u) {
+                pia1_ca1_pulse_stage = 5u;
+            }
+        }
+        if (p1_pa != p1_cur.port_a || p1_ca1 != p1_cur.ca1) {
+            board.io().pia1().inputs([p1_pa, p1_ca1](econopet::io::Inputs& in) {
+                in.port_a = p1_pa;
+                in.ca1 = p1_ca1;
+            });
         }
 
         const auto p2_cur = pia2.peek_inputs();
@@ -161,7 +189,7 @@ struct BoardIeeeLoopback {
 };
 
 /** Execute a single case of diag_plan_ieee on the Verilated board with half-PHI2 PCB loopback. */
-bool run_single_board_case(System& system, const BoardIeeeLoopback& loopback, size_t suite_index, size_t case_index,
+bool run_single_board_case(System& system, BoardIeeeLoopback& loopback, size_t suite_index, size_t case_index,
                            diag_session_t* session_out) {
     diag_suite_t suite = diag_plan_ieee.suites[suite_index];
     diag_case_t one_case = suite.cases[case_index];
@@ -188,8 +216,42 @@ bool run_single_board_case(System& system, const BoardIeeeLoopback& loopback, si
         .suite_count = 1u,
     };
 
+    const bool check_read_cs_pins = (suite_index == SuiteIsolationIndex && case_index == CaseReadCsTurnaroundIndex);
+    loopback.arm_pia1_ca1_once = check_read_cs_pins;
+    loopback.pia1_ca1_pulse_stage = 0u;
     diag_session_init(session_out, &plan, 1u);
     loopback.apply(system);
+
+    uint32_t claimed_pia1_reads = 0u;
+    uint32_t passthrough_pia1_reads = 0u;
+    uint32_t claimed_pia2_via_reads = 0u;
+    auto previous = system.snapshot();
+    auto read_cs_observer = system.observe([&](const System& board) {
+        const auto current = board.snapshot();
+        if (check_read_cs_pins && previous.cpu_clock_o && !current.cpu_clock_o &&
+            previous.cpu_ready_o && previous.cpu_we_n_o) {
+            const uint16_t addr = previous.cpu_addr_o.value();
+            if (addr == ECONOPET_PIA1_PORTA_ADDR) {
+                if (previous.cpu_data_oe != 0u) {
+                    EXPECT_TRUE(previous.pia1_cs_n_o) << "physical PIA1 CS asserted during claimed $E810 read";
+                    EXPECT_TRUE(previous.io_oe_n_o) << "physical IO_OE asserted during claimed $E810 read";
+                    ++claimed_pia1_reads;
+                } else {
+                    EXPECT_FALSE(previous.pia1_cs_n_o) << "physical PIA1 CS missing during idle $E810 read";
+                    EXPECT_FALSE(previous.io_oe_n_o) << "physical IO_OE missing during idle $E810 read";
+                    ++passthrough_pia1_reads;
+                }
+            } else if ((addr >= ECONOPET_PIA2_PORTA_ADDR && addr <= ECONOPET_PIA2_CRB_ADDR) ||
+                       addr == ECONOPET_VIA_PORTB_ADDR || addr == ECONOPET_VIA_DDRB_ADDR) {
+                EXPECT_TRUE(previous.pia2_cs_n_o) << "physical PIA2 CS asserted during claimed IEEE read";
+                EXPECT_TRUE(previous.via_cs_n_o) << "physical VIA CS asserted during claimed IEEE read";
+                EXPECT_TRUE(previous.io_oe_n_o) << "physical IO_OE asserted during claimed IEEE read";
+                ++claimed_pia2_via_reads;
+            }
+        }
+        previous = current;
+    });
+
     const auto case_start = system.time();
     const econopet::Cycles horizon = LoopbackSamplePeriod * LoopbackStepsPerCase;
     Scheduler scheduler(system);
@@ -197,7 +259,14 @@ bool run_single_board_case(System& system, const BoardIeeeLoopback& loopback, si
         scheduler.at(case_start + LoopbackSamplePeriod * step, [&](System& board) { loopback.apply(board); });
     }
     const bool passed = diag_run_iteration(session_out);
+    loopback.arm_pia1_ca1_once = false;
     EXPECT_LT(system.time() - case_start, horizon) << "loopback schedule exhausted during case execution";
+    if (check_read_cs_pins) {
+        EXPECT_EQ(loopback.pia1_ca1_pulse_stage, 5u);
+        EXPECT_GE(claimed_pia1_reads, 1u);
+        EXPECT_GE(passthrough_pia1_reads, 1u);
+        EXPECT_GE(claimed_pia2_via_reads, 7u);
+    }
     return passed;
 }
 } // namespace
@@ -222,6 +291,8 @@ TEST_F(FirmwareTest, DiagPlanIeeePassesAgainstProductionGatewareAndFittedChips) 
             EXPECT_TRUE(run_single_board_case(system, loopback, s, c, &session)) << session.failure_summary;
         }
     }
+    EXPECT_EQ(loopback.cass2_motor_energized_samples, 0u)
+        << "diagnostic transiently asserted active-low ~CASS2_MOTOR on physical VIA PB4";
 
     // Verify a clamped external IEEE line on the Verilated board fails Suite 1 with the affected signal name.
     loopback.stuck_low_mask = NetDav;

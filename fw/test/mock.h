@@ -61,8 +61,24 @@ void mock_ieee_loopback_enable(bool enabled);
 /** Inject stuck-low, stuck-high, or two-net open-collector bridge faults onto the mocked physical IEEE bus. */
 void mock_ieee_set_bus_faults(uint16_t stuck_low_mask, uint16_t stuck_high_mask, uint16_t bridge_a_mask,
                               uint16_t bridge_b_mask);
+/** Per-chip read-select leakage bitmask flags for mock_ieee_set_read_leak_mask(). */
+enum {
+    MOCK_IEEE_READ_LEAK_PIA1 = 1u << 0,
+    MOCK_IEEE_READ_LEAK_PIA2 = 1u << 1,
+    MOCK_IEEE_READ_LEAK_VIA = 1u << 2,
+    MOCK_IEEE_READ_LEAK_ALL = MOCK_IEEE_READ_LEAK_PIA1 | MOCK_IEEE_READ_LEAK_PIA2 | MOCK_IEEE_READ_LEAK_VIA,
+};
+
 /** Inject write or read chip-select leakage faults while virtual IEEE isolation is active. */
 void mock_ieee_set_isolation_faults(bool leak_writes, bool leak_reads);
+/** Inject selective per-chip read chip-select leakage while virtual IEEE isolation is active. */
+void mock_ieee_set_read_leak_mask(uint8_t chip_mask);
+/** Auto-arm physical PIA1 IRQA1 (CRA[7]=1) when PIA1 CRA enables port access so claimed $E810 reads can be trapped. */
+void mock_ieee_set_pia1_ca1_trap(bool enabled);
+/** Drop physical VIA DDRB writes while virtual drives are unmounted to simulate broken VIA DDRB shadow restoration. */
+void mock_ieee_set_drop_unmounted_via_ddrb_writes(bool drop);
+/** Return how many physical VIA register transitions energized active-low ~CASS2_MOTOR (DDRB[4]=1 and ORB[4]=0). */
+unsigned mock_via_cass2_motor_energized_count(void);
 /** Inject a PIA2 CA1 polarity fault that latches falling edges even when rising-edge mode (CRA[1]=1) is selected. */
 void mock_ieee_set_pia2_ca1_both_edges(bool both_edges);
 /** Copy non-ATN controller-sent payload bytes and per-byte EOI flags observed on the virtual IEEE bus. */

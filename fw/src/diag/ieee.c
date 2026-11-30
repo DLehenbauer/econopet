@@ -331,6 +331,46 @@ static void verify_physical_isolated(const char* const stage, const uint8_t expe
     diag_check(ddrb == 0x00u, "%s: physical PIA2 DDRB leaked ($%02X)", stage, (unsigned)ddrb);
 }
 
+/** Verify physical PIA2 and VIA registers match the snooped guest shadows ($70008-$7000F) after unmount. */
+static void verify_physical_restored_from_shadows(const char* const stage) {
+    const uint8_t s_ddra = spi_read_at(ECONOPET_WB_IEEE_PIA2_DDRA_ADDR);
+    const uint8_t s_cra = (uint8_t)(spi_read_at(ECONOPET_WB_IEEE_PIA2_CRA_ADDR) & ECONOPET_PIA_CONTROL_WRITABLE_MASK);
+    const uint8_t s_orb = spi_read_at(ECONOPET_WB_IEEE_PIA2_ORB_ADDR);
+    const uint8_t s_ddrb = spi_read_at(ECONOPET_WB_IEEE_PIA2_DDRB_ADDR);
+    const uint8_t s_crb = (uint8_t)(spi_read_at(ECONOPET_WB_IEEE_PIA2_CRB_ADDR) & ECONOPET_PIA_CONTROL_WRITABLE_MASK);
+    const uint8_t s_vorb = spi_read_at(ECONOPET_WB_IEEE_VIA_ORB_ADDR);
+    const uint8_t s_vddrb = spi_read_at(ECONOPET_WB_IEEE_VIA_DDRB_ADDR);
+
+    const uint8_t phys_vddrb = pet_io_read(ECONOPET_VIA_DDRB_ADDR);
+    diag_check(phys_vddrb == s_vddrb, "%s: physical VIA DDRB expected $%02X, got $%02X", stage, (unsigned)s_vddrb,
+               (unsigned)phys_vddrb);
+    const uint8_t phys_vorb_mask = (uint8_t)(s_vddrb & (ECONOPET_VIA_PORTB_CASS_OUT_MASK | ECONOPET_VIA_PORTB_IEEE_OUT_MASK));
+    const uint8_t phys_vpb = pet_io_read(ECONOPET_VIA_PORTB_ADDR);
+    diag_check((phys_vpb & phys_vorb_mask) == (s_vorb & phys_vorb_mask),
+               "%s: physical VIA PORTB outputs expected $%02X, got $%02X", stage, (unsigned)(s_vorb & phys_vorb_mask),
+               (unsigned)(phys_vpb & phys_vorb_mask));
+
+    const uint8_t phys_cra = (uint8_t)(pet_io_read(ECONOPET_PIA2_CRA_ADDR) & ECONOPET_PIA_CONTROL_WRITABLE_MASK);
+    const uint8_t phys_crb = (uint8_t)(pet_io_read(ECONOPET_PIA2_CRB_ADDR) & ECONOPET_PIA_CONTROL_WRITABLE_MASK);
+    diag_check(phys_cra == s_cra && phys_crb == s_crb,
+               "%s: physical PIA2 CRA/CRB expected $%02X/$%02X, got $%02X/$%02X", stage, (unsigned)s_cra,
+               (unsigned)s_crb, (unsigned)phys_cra, (unsigned)phys_crb);
+
+    pet_io_write(ECONOPET_PIA2_CRA_ADDR, (uint8_t)(s_cra | ECONOPET_PIA_CONTROL_DATA_SELECT_MASK));
+    const uint8_t phys_dio = pet_io_read(ECONOPET_PIA2_PORTA_ADDR);
+    check_dio_byte(stage, phys_dio, (uint8_t)(s_orb | (uint8_t)~s_ddrb));
+
+    pet_io_write(ECONOPET_PIA2_CRA_ADDR, (uint8_t)(s_cra & ~ECONOPET_PIA_CONTROL_DATA_SELECT_MASK));
+    const uint8_t phys_ddra = pet_io_read(ECONOPET_PIA2_PORTA_ADDR);
+    pet_io_write(ECONOPET_PIA2_CRA_ADDR, s_cra);
+    pet_io_write(ECONOPET_PIA2_CRB_ADDR, (uint8_t)(s_crb & ~ECONOPET_PIA_CONTROL_DATA_SELECT_MASK));
+    const uint8_t phys_ddrb = pet_io_read(ECONOPET_PIA2_PORTB_ADDR);
+    pet_io_write(ECONOPET_PIA2_CRB_ADDR, s_crb);
+    diag_check(phys_ddra == s_ddra && phys_ddrb == s_ddrb,
+               "%s: physical PIA2 DDRA/DDRB expected $%02X/$%02X, got $%02X/$%02X", stage, (unsigned)s_ddra,
+               (unsigned)s_ddrb, (unsigned)phys_ddra, (unsigned)phys_ddrb);
+}
+
 /** Drive a 5-bit {DAV, NRFD, EOI, ATN, NDAC} control state over io_controller and verify all loopbacks. */
 static void verify_mcu_control_state(const uint8_t state) {
     const bool want_ndac = (state & CTRL_STATE_NDAC_MASK) != 0u;
@@ -851,6 +891,7 @@ static void case_isolation_slot_cycle(const void* const context) {
     diag_check((spi_read_at(ECONOPET_WB_IEEE_CTRL_ADDR) & ECONOPET_IEEE_CTRL_RD_ENABLE_MASK) != 0u,
                "mounting slot %u did not set IEEE fabric enable", (unsigned)slot);
 
+    pet_io_write(ECONOPET_VIA_DDRB_ADDR, 0x00u);
     system_park_ieee_io();
     arm_parked_pia2_edge_traps(false);
 
@@ -880,6 +921,7 @@ static void case_isolation_slot_cycle(const void* const context) {
     diag_check((spi_read_at(ECONOPET_WB_IEEE_CTRL_ADDR) & ECONOPET_IEEE_CTRL_RD_ENABLE_MASK) == 0u,
                "unmounting slot %u left IEEE fabric enable set", (unsigned)slot);
     system_restore_unmounted_ieee_io();
+    verify_physical_restored_from_shadows("post-eject shadow restore");
     verify_cpu_physical_loopback("post-eject physical loopback", (uint8_t)~pattern);
 }
 
@@ -982,6 +1024,7 @@ static void case_isolation_read_cs_and_turnaround(const void* const context) {
     // Stage one EOI byte directly into TX_LAST while physical PIA1 PA6 (EOI_IN) remains high.
     spi_write_at(ECONOPET_WB_IEEE_SA_ADDR, 0x00u);
     spi_write_at(ECONOPET_WB_IEEE_TX_LAST_ADDR, 'Z');
+    const bool pia1_irqa1_armed = (pet_io_read(ECONOPET_PIA1_CRA_ADDR) & PIA_CONTROL_IRQ1_MASK) != 0u;
 
     // Run back-to-back 6502 reads across PIA2, VIA, and claimed PIA1 ($E810).
     const cpu_bus_op_t active_reads[] = {
@@ -1004,9 +1047,13 @@ static void case_isolation_read_cs_and_turnaround(const void* const context) {
     diag_check((reads[6] & PIA1_PORTA_EOI_IN_MASK) == 0u && (reads[6] & ECONOPET_PIA1_PORTA_KEY_MASK) == 0x05u,
                "claimed PIA1 $E810 read expected EOI=0 and row=5, got $%02X", (unsigned)reads[6]);
 
-    // Pre-armed physical PIA2 IRQA1 MUST still be 1 (any leaked $E820 read CS would have cleared it!).
+    // Pre-armed physical PIA2 IRQA1 (and PIA1 IRQA1 when armed) MUST still be 1 across claimed reads.
     diag_check((pet_io_read(ECONOPET_PIA2_CRA_ADDR) & PIA_CONTROL_IRQ1_MASK) != 0u,
                "leaked physical PIA2 $E820 read chip-select cleared pre-armed IRQA1");
+    if (pia1_irqa1_armed) {
+        diag_check((pet_io_read(ECONOPET_PIA1_CRA_ADDR) & PIA_CONTROL_IRQ1_MASK) != 0u,
+                   "leaked physical PIA1 $E810 read chip-select cleared pre-armed IRQA1");
+    }
     // Confirm the trap itself clears when read directly over io_controller.
     (void)pet_io_read(ECONOPET_PIA2_PORTA_ADDR);
     diag_check((pet_io_read(ECONOPET_PIA2_CRA_ADDR) & PIA_CONTROL_IRQ1_MASK) == 0u,
@@ -1022,6 +1069,10 @@ static void case_isolation_read_cs_and_turnaround(const void* const context) {
     cpu_run_bus_ops(idle_pia1_read, count_of(idle_pia1_read), &idle_pa);
     diag_check((idle_pa & PIA1_PORTA_EOI_IN_MASK) == 0u,
                "idle $E810 read failed to pass through to physical PIA1 ($%02X)", (unsigned)idle_pa);
+    if (pia1_irqa1_armed) {
+        diag_check((pet_io_read(ECONOPET_PIA1_CRA_ADDR) & PIA_CONTROL_IRQ1_MASK) == 0u,
+                   "idle $E810 passthrough read did not clear physical PIA1 IRQA1");
+    }
     pet_io_write(ECONOPET_PIA1_CRA_ADDR, ECONOPET_PIA_CONTROL_C2_HIGH);
 
     diag_check(ieee_drive_unmount_all(), "unmount failed after read CS check");
@@ -1036,6 +1087,7 @@ static void case_isolation_shared_cassette_and_pia1(const void* const context) {
     configure_mcu_controller_released();
     diag_check(ieee_drive_mount_scratch(0u, IEEE_DIAG_SCRATCH_PATH) == DOS_MEDIA_OK,
                "mount failed for shared I/O check");
+    pet_io_write(ECONOPET_VIA_DDRB_ADDR, 0x00u);
     system_park_ieee_io();
     arm_parked_pia2_edge_traps(false);
 
@@ -1131,6 +1183,7 @@ static void case_isolation_hot_park_and_restore(const void* const context) {
     ieee_drive_reset();
     diag_check(ieee_drive_unmount_all(), "unmount failed during shadow restore check");
     system_restore_unmounted_ieee_io();
+    verify_physical_restored_from_shadows("hot-unmount shadow restore");
 
     const physical_bus_sample_t restored = sample_physical_bus();
     check_dio_byte("hot-unmount restored DIO", restored.dio, 0xc3u);

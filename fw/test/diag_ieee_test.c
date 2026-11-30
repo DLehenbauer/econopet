@@ -197,6 +197,7 @@ START_TEST(test_ieee_plan_registered_and_passes_multiple_cycles_soft_and_phys) {
     ck_assert_msg(diag_run_iteration(&session), "%s", session.failure_summary);
     ck_assert_int_eq(mock_cpu_type(), _i != 0 ? CPU_PHYS_6502 : CPU_SOFT_6502);
     ck_assert_uint_gt(rmw_dummy_writes_observed, 0u);
+    ck_assert_uint_eq(mock_via_cass2_motor_energized_count(), 0u);
     ck_assert(!ieee_drive_enabled());
     cleanup_ieee_diag_fixture();
 }
@@ -347,6 +348,26 @@ START_TEST(test_ieee_isolation_detects_write_and_read_cs_leaks_per_case) {
     mock_ieee_loopback_enable(true);
     mock_ieee_set_isolation_faults(false, true);
     expect_case_failure(1u, 9u, "leaked physical PIA2 $E820 read chip-select cleared pre-armed IRQA1");
+
+    // Selective PIA1-only read leakage (with PIA2 and VIA still suppressed) must also fail Case (1, 9).
+    mock_ieee_loopback_enable(true);
+    mock_ieee_set_pia1_ca1_trap(true);
+    mock_ieee_set_read_leak_mask(MOCK_IEEE_READ_LEAK_PIA1);
+    expect_case_failure(1u, 9u, "leaked physical PIA1 $E810 read chip-select cleared pre-armed IRQA1");
+    cleanup_ieee_diag_fixture();
+}
+END_TEST
+
+START_TEST(test_ieee_isolation_detects_missing_via_ddrb_restoration_on_unmount) {
+    init_ieee_diag_fixture(false);
+    // Dropping halted MCU VIA DDRB restoration on eject must fail both slot eject (1, 0) and hot-unmount (1, 11)
+    // before verify_cpu_physical_loopback() overwrites VIA DDRB from the 6502.
+    mock_ieee_set_drop_unmounted_via_ddrb_writes(true);
+    expect_case_failure(1u, 0u, "physical VIA DDRB");
+
+    mock_ieee_loopback_enable(true);
+    mock_ieee_set_drop_unmounted_via_ddrb_writes(true);
+    expect_case_failure(1u, 11u, "physical VIA DDRB");
     cleanup_ieee_diag_fixture();
 }
 END_TEST
@@ -361,6 +382,7 @@ Suite* diag_ieee_suite(void) {
     tcase_add_test(tc, test_ieee_worker_asserts_eoi_only_on_final_command_byte);
     tcase_add_test(tc, test_ieee_port_short_matrix_detects_self_and_cross_signal_faults);
     tcase_add_test(tc, test_ieee_isolation_detects_write_and_read_cs_leaks_per_case);
+    tcase_add_test(tc, test_ieee_isolation_detects_missing_via_ddrb_restoration_on_unmount);
     suite_add_tcase(suite, tc);
     return suite;
 }

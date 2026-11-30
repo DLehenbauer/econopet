@@ -82,7 +82,12 @@ static bool ieee_loopback_enabled;
 static bool prev_phys_atn = true;
 static bool prev_phys_srq = true;
 static uint16_t bus_stuck_low_mask, bus_stuck_high_mask, bus_bridge_a_mask, bus_bridge_b_mask;
-static bool isolation_leak_writes, isolation_leak_reads;
+static bool isolation_leak_writes;
+static uint8_t isolation_leak_read_mask;
+static bool pia1_ca1_trap_enabled;
+static bool drop_mcu_via_ddrb_restore;
+static bool cpu_forwarding_io_write;
+static unsigned via_cass2_motor_energized_count;
 static bool pia2_ca1_both_edges;
 #define MOCK_IEEE_PAYLOAD_LOG_MAX 64u
 static uint8_t rx_payload_bytes[MOCK_IEEE_PAYLOAD_LOG_MAX];
@@ -808,11 +813,21 @@ void pet_io_write(const uint16_t address, const uint8_t data) {
     }
     if (address == 0xe840) {
         via_orb = data;
+        if ((via_ddrb & 0x10u) != 0u && (via_orb & 0x10u) == 0u) {
+            ++via_cass2_motor_energized_count;
+        }
         if (ieee_loopback_enabled) (void)compute_physical_ieee_nets();
         return;
     }
     if (address == 0xe842) {
+        if (drop_mcu_via_ddrb_restore && !cpu_forwarding_io_write &&
+            (mock_ieee.ctrl & ECONOPET_IEEE_CTRL_UNIT_MASK) == 0u && data != 0x00u) {
+            return;
+        }
         via_ddrb = data;
+        if ((via_ddrb & 0x10u) != 0u && (via_orb & 0x10u) == 0u) {
+            ++via_cass2_motor_energized_count;
+        }
         if (ieee_loopback_enabled) (void)compute_physical_ieee_nets();
         return;
     }
@@ -827,6 +842,9 @@ void pet_io_write(const uint16_t address, const uint8_t data) {
     const unsigned port = (is_pia1 ? (address - 0xe810) : (address - 0xe820 + 4)) / 2;
     if (address & 1) {
         pia_control[port] = data & 0x3f;
+        if (port == 0 && pia1_ca1_trap_enabled && (data & 0x04u) != 0u) {
+            pia_irq1[0] = true;
+        }
     } else if (pia_control[port] & 4) {
         pia_output[port] = data;
         if (port == 0 && (data & 0x0f) < ECONOPET_KBD_COL_COUNT)
@@ -1050,7 +1068,9 @@ void mock_cpu_io_write(const uint16_t address, const uint8_t data) {
     // Forward unsuppressed writes to the physical PIA/VIA model without tripping pet_io_write's halt check.
     const cpu_state_t saved_state = mock_cpu_state;
     mock_cpu_state &= (cpu_state_t)~CPU_READY;
+    cpu_forwarding_io_write = true;
     pet_io_write(address, data);
+    cpu_forwarding_io_write = false;
     mock_cpu_state = saved_state;
 }
 
@@ -1058,7 +1078,12 @@ void mock_cpu_io_write(const uint16_t address, const uint8_t data) {
 uint8_t mock_cpu_io_read(const uint16_t address) {
     const bool enabled = (mock_ieee.ctrl & ECONOPET_IEEE_CTRL_UNIT_MASK) != 0u;
     if (enabled) {
-        if (isolation_leak_reads && ((address >= 0xe820u && address <= 0xe823u) || address == 0xe840u)) {
+        const bool leak_pia1 =
+            (isolation_leak_read_mask & MOCK_IEEE_READ_LEAK_PIA1) != 0u && address >= 0xe810u && address <= 0xe813u;
+        const bool leak_pia2 =
+            (isolation_leak_read_mask & MOCK_IEEE_READ_LEAK_PIA2) != 0u && address >= 0xe820u && address <= 0xe823u;
+        const bool leak_via = (isolation_leak_read_mask & MOCK_IEEE_READ_LEAK_VIA) != 0u && address == 0xe840u;
+        if (leak_pia1 || leak_pia2 || leak_via) {
             const cpu_state_t saved = mock_cpu_state;
             mock_cpu_state &= (cpu_state_t)~CPU_READY;
             (void)pet_io_read(address);
@@ -1130,7 +1155,11 @@ void mock_ieee_loopback_enable(const bool enabled) {
     prev_phys_srq = true;
     memset(pia_irq1, 0, sizeof(pia_irq1));
     bus_stuck_low_mask = bus_stuck_high_mask = bus_bridge_a_mask = bus_bridge_b_mask = 0u;
-    isolation_leak_writes = isolation_leak_reads = false;
+    isolation_leak_writes = false;
+    isolation_leak_read_mask = 0u;
+    pia1_ca1_trap_enabled = false;
+    drop_mcu_via_ddrb_restore = false;
+    via_cass2_motor_energized_count = 0u;
     pia2_ca1_both_edges = false;
     rx_payload_count = 0u;
 }
@@ -1145,7 +1174,23 @@ void mock_ieee_set_bus_faults(const uint16_t stuck_low_mask, const uint16_t stuc
 
 void mock_ieee_set_isolation_faults(const bool leak_writes, const bool leak_reads) {
     isolation_leak_writes = leak_writes;
-    isolation_leak_reads = leak_reads;
+    isolation_leak_read_mask = leak_reads ? MOCK_IEEE_READ_LEAK_ALL : 0u;
+}
+
+void mock_ieee_set_read_leak_mask(const uint8_t chip_mask) {
+    isolation_leak_read_mask = chip_mask;
+}
+
+void mock_ieee_set_pia1_ca1_trap(const bool enabled) {
+    pia1_ca1_trap_enabled = enabled;
+}
+
+void mock_ieee_set_drop_unmounted_via_ddrb_writes(const bool drop) {
+    drop_mcu_via_ddrb_restore = drop;
+}
+
+unsigned mock_via_cass2_motor_energized_count(void) {
+    return via_cass2_motor_energized_count;
 }
 
 void mock_ieee_set_pia2_ca1_both_edges(const bool both_edges) {

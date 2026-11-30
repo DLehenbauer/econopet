@@ -211,8 +211,9 @@ static void retire_physical_ieee_bus(const uint8_t parked_ddrb) {
  * guest writes VIA DDRB.
  */
 void system_park_ieee_io(void) {
-    // Drive VIA PB2:1 high before clearing DDRB to 0x00 so the W65C22N output
-    // latches hold released ('1') states without energizing Cassette #2 motor (PB4).
+    // Clear VIA DDRB to 0x00 before pre-charging PB2:1 so a caller entering with
+    // PB4 enabled never asserts active-low ~CASS2_MOTOR while updating ORB.
+    pet_io_write(ECONOPET_VIA_DDRB_ADDR, 0x00u);
     pet_io_write(ECONOPET_VIA_PORTB_ADDR, ECONOPET_VIA_PORTB_IEEE_OUT_MASK);
     pet_io_write(ECONOPET_VIA_DDRB_ADDR, ECONOPET_VIA_PORTB_IEEE_OUT_MASK);
     pet_io_write(ECONOPET_VIA_DDRB_ADDR, 0x00u);
