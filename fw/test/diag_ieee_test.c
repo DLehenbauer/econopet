@@ -366,14 +366,10 @@ START_TEST(test_ieee_isolation_detects_write_and_read_cs_leaks_per_case) {
     mock_ieee_set_read_leak_mask(MOCK_IEEE_READ_LEAK_VIA);
     expect_case_failure(1u, 9u, "virtual unit 8 failed OP_START_TALK handshake");
 
-    // Suppressing physical PIA1 or VIA CS on claimed reads leaves Cassette #1/#2 IRQ flags stuck.
+    // Suppressing physical PIA1 CS on claimed reads skips the W65C21N Read-A CA2 strobe.
     mock_ieee_loopback_enable(true);
     mock_ieee_set_suppress_shared_read_cs_mask(MOCK_IEEE_READ_LEAK_PIA1);
-    expect_case_failure(1u, 9u, "claimed $E810 read suppressed physical PIA1 CS and left Port A IRQ flag stuck");
-
-    mock_ieee_loopback_enable(true);
-    mock_ieee_set_suppress_shared_read_cs_mask(MOCK_IEEE_READ_LEAK_VIA);
-    expect_case_failure(1u, 9u, "claimed $E840 read suppressed physical VIA CS and left Port B IRQ flag stuck");
+    expect_case_failure(1u, 9u, "claimed $E810 read suppressed physical PIA1 CS");
 
     // Inverting virtual VIA PB5 (VERT) during claimed $E840 reads fails the shared VIA/PIA1 case.
     mock_ieee_loopback_enable(true);

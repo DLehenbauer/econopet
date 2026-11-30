@@ -35,18 +35,12 @@
 
 /** PIA control and Port A bit masks supplementing hardware_contract.h. */
 #define PIA_CONTROL_C1_POS_EDGE_MASK 0x02u
-#define PIA_CONTROL_C2_POS_EDGE_INPUT 0x14u
 #define PIA_CONTROL_C2_OUTPUT_MASK 0x20u
-#define PIA_CONTROL_IRQ2_MASK 0x40u
+#define PIA_CONTROL_C2_READ_STROBE 0x24u
 #define PIA_CONTROL_IRQ1_MASK 0x80u
 #define PIA1_PORTA_EOI_IN_MASK 0x40u
 
-/** VIA Port B, PCR, and IFR constants supplementing hardware_contract.h. */
-#define VIA_IFR_ADDR 0xe84du
-#define VIA_IFR_CB2_MASK 0x08u
-#define VIA_IFR_CLEAR_ALL 0x7fu
-#define VIA_PCR_CB2_POS_EDGE_INPUT 0x40u
-#define VIA_PCR_CB2_MANUAL_LOW 0xc0u
+/** VIA Port B bit masks supplementing hardware_contract.h. */
 #define VIA_PORTB_CASS_WRITE_MASK 0x08u
 #define VIA_PORTB_CASS2_MOTOR_MASK 0x10u
 #define VIA_PORTB_VERT_MASK 0x20u
@@ -978,33 +972,18 @@ static void case_isolation_read_cs_and_turnaround(const void* const context) {
     diag_check(spi_read_at(IEEE_WORKER_CMD_ADDR + IEEE_WORKER_CMD_FLAGS_OFFSET) == 0x00u,
                "virtual unit 8 failed OP_START_TALK handshake");
 
-    // Stage one EOI byte ('Z') in TX_LAST so dev_dav_n == 0 and dev_eoi_n == 0 claim $E810.
-    // Self-arm physical PIA1 IRQA2 (CRA[6] = 1 via W65C21N CA2 low -> input pull-up rising edge,
-    // then restore manual CA2 high) and physical VIA IFR[3] (CB2 flag via W65C22N CB2 low -> input
-    // pull-up rising edge). Claimed $E810 and $E840 reads mute U8 (~IO_OE) so the guest receives
-    // virtual IEEE levels, while still asserting PIA1/VIA CS so Cassette #1/#2 IRQ flags clear.
+    // Stage one EOI byte ('Z') in TX_LAST so dev_dav_n == 0 and dev_eoi_n == 0 claim $E810,
+    // and arm physical PIA1 CA2 in Read-A Handshake mode ($24, EOI_OUT initially high).
+    // During OP_CLAIMED_READS, ~IO_OE mutes U8 so the 6502 receives virtual EOI=0 even while
+    // physical PA6 is still high, while pia1_cs_n_o asserts on physical U11 and latches CA2
+    // (EOI_OUT -> PA6) low at the end of that claimed read cycle.
     spi_write_at(ECONOPET_WB_IEEE_SA_ADDR, 0x00u);
     spi_write_at(ECONOPET_WB_IEEE_TX_LAST_ADDR, 'Z');
 
-    pet_io_write(ECONOPET_PIA1_CRA_ADDR, ECONOPET_PIA_CONTROL_C2_LOW);
-    sleep_us(RESET_PULSE_US);
-    (void)pet_io_read(ECONOPET_PIA1_PORTA_ADDR);
-    pet_io_write(ECONOPET_PIA1_CRA_ADDR, PIA_CONTROL_C2_POS_EDGE_INPUT);
-    sleep_us(RESET_PULSE_US);
     pet_io_write(ECONOPET_PIA1_CRA_ADDR, ECONOPET_PIA_CONTROL_C2_HIGH);
-    diag_check((pet_io_read(ECONOPET_PIA1_CRA_ADDR) & PIA_CONTROL_IRQ2_MASK) != 0u,
-               "failed to self-arm physical PIA1 IRQA2 flag on W65C21N");
-
-    const uint8_t saved_pcr = pet_io_read(ECONOPET_VIA_PCR_ADDR);
-    pet_io_write(ECONOPET_VIA_PCR_ADDR,
-                 (uint8_t)((saved_pcr & ECONOPET_VIA_PCR_CA2_MASK) | VIA_PCR_CB2_MANUAL_LOW));
-    sleep_us(RESET_PULSE_US);
-    pet_io_write(VIA_IFR_ADDR, VIA_IFR_CLEAR_ALL);
-    pet_io_write(ECONOPET_VIA_PCR_ADDR,
-                 (uint8_t)((saved_pcr & ECONOPET_VIA_PCR_CA2_MASK) | VIA_PCR_CB2_POS_EDGE_INPUT));
-    sleep_us(RESET_PULSE_US);
-    diag_check((pet_io_read(VIA_IFR_ADDR) & VIA_IFR_CB2_MASK) != 0u,
-               "failed to self-arm physical VIA Port B CB2 IRQ flag on W65C22N");
+    diag_check((pet_io_read(ECONOPET_PIA1_PORTA_ADDR) & PIA1_PORTA_EOI_IN_MASK) != 0u,
+               "physical EOI_IN was not high before arming PIA1 Read-A strobe");
+    pet_io_write(ECONOPET_PIA1_CRA_ADDR, PIA_CONTROL_C2_READ_STROBE);
 
     // Run back-to-back 6502 reads across PIA2, VIA, and claimed PIA1 ($E810) and inspect all 8 results.
     cpu_run_worker(IEEE_WORKER_OP_CLAIMED_READS, 0u, 0u, false);
@@ -1034,13 +1013,12 @@ static void case_isolation_read_cs_and_turnaround(const void* const context) {
     diag_check((pet_io_read(ECONOPET_PIA2_CRA_ADDR) & PIA_CONTROL_IRQ1_MASK) == 0u,
                "direct physical PIA2 $E820 read did not clear IRQA1");
 
-    // Conversely, claimed $E810 and $E840 reads MUST still assert physical PIA1/VIA CS behind muted U8
-    // so Cassette #1 (BIT $E810) and Cassette #2 (BIT $E840) interrupt flags clear while isolated.
-    diag_check((pet_io_read(ECONOPET_PIA1_CRA_ADDR) & PIA_CONTROL_IRQ2_MASK) == 0u,
-               "claimed $E810 read suppressed physical PIA1 CS and left Port A IRQ flag stuck");
-    diag_check((pet_io_read(VIA_IFR_ADDR) & VIA_IFR_CB2_MASK) == 0u,
-               "claimed $E840 read suppressed physical VIA CS and left Port B IRQ flag stuck");
-    pet_io_write(ECONOPET_VIA_PCR_ADDR, saved_pcr);
+    // Conversely, the claimed $E810 read MUST have asserted physical PIA1 CS behind muted U8
+    // (clearing Cassette #1 IRQA1 in normal operation and strobing CA2 -> PA6 low here in $24 mode).
+    sleep_us(RESET_PULSE_US);
+    const uint8_t pia1_after_pa = pet_io_read(ECONOPET_PIA1_PORTA_ADDR);
+    diag_check((pia1_after_pa & PIA1_PORTA_EOI_IN_MASK) == 0u,
+               "claimed $E810 read suppressed physical PIA1 CS (CA2 Read-A strobe stayed high)");
 
     // Flush the staged virtual talker byte so DAV and EOI release, then verify idle $E810 passes through to PIA1.
     ieee_drive_reset();

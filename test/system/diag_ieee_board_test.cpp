@@ -140,13 +140,8 @@ struct BoardIeeeLoopback {
         const auto p1_cur = pia1.peek_inputs();
         const uint8_t p1_pa = static_cast<uint8_t>(
             (p1_cur.port_a & ~Pia1EoiInMask) | ((nets & NetEoi) != 0u ? Pia1EoiInMask : 0x00u));
-        // W65C21N pin 39 (CA2) reflects c2_out when configured as output and pulls high when input.
-        const bool p1_ca2 = (pia1.state().pa.cr & M6520_CR_C2_OUTPUT) != 0 ? pia1.state().pa.c2_out : true;
-        if (p1_pa != p1_cur.port_a || p1_ca2 != p1_cur.ca2) {
-            board.io().pia1().inputs([p1_pa, p1_ca2](econopet::io::Inputs& in) {
-                in.port_a = p1_pa;
-                in.ca2 = p1_ca2;
-            });
+        if (p1_pa != p1_cur.port_a) {
+            board.io().pia1().inputs([p1_pa](econopet::io::Inputs& in) { in.port_a = p1_pa; });
         }
 
         const auto p2_cur = pia2.peek_inputs();
@@ -167,13 +162,8 @@ struct BoardIeeeLoopback {
         if ((nets & NetNdac) == 0u) via_ieee &= static_cast<uint8_t>(~ECONOPET_VIA_PORTB_NDAC_IN_MASK);
         const uint8_t via_pb =
             static_cast<uint8_t>((via_cur.port_b & ~ECONOPET_VIA_PORTB_IEEE_IN_MASK) | via_ieee);
-        // W65C22N pin 19 (CB2) reflects c2_out when configured as output and pulls high when input.
-        const bool via_cb2 = M6522_PCR_CB2_OUTPUT((&via.state())) ? via.state().pb.c2_out : true;
-        if (via_pb != via_cur.port_b || via_cb2 != via_cur.cb2) {
-            board.io().via().inputs([via_pb, via_cb2](econopet::io::Inputs& in) {
-                in.port_b = via_pb;
-                in.cb2 = via_cb2;
-            });
+        if (via_pb != via_cur.port_b) {
+            board.io().via().inputs([via_pb](econopet::io::Inputs& in) { in.port_b = via_pb; });
         }
     }
 };

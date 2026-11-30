@@ -75,9 +75,9 @@ static void (*cpu_state_observer)(cpu_state_t);
 static cpu_state_t mock_cpu_state;
 static cpu_type_t selected_cpu;
 static uint8_t audio_control = ECONOPET_REG_AUDIO_ENABLE_MASK;
-static uint8_t video_control, via_orb, via_ddrb, via_pcr, via_ifr;
+static uint8_t video_control, via_orb, via_ddrb, via_pcr;
 static uint8_t pia_control[4], pia_ddr[4], pia_output[4];
-static bool pia_irq1[4], pia_irq2[4];
+static bool pia_irq1[4];
 static bool pia_c2_strobed_low[4];
 static bool ieee_loopback_enabled;
 static bool prev_phys_atn = true;
@@ -691,12 +691,10 @@ void set_cpu(cpu_state_t state) {
             via_orb = 0;
             via_ddrb = 0;
             via_pcr = 0;
-            via_ifr = 0;
             memset(pia_control, 0, sizeof(pia_control));
             memset(pia_ddr, 0, sizeof(pia_ddr));
             memset(pia_output, 0, sizeof(pia_output));
             memset(pia_irq1, 0, sizeof(pia_irq1));
-            memset(pia_irq2, 0, sizeof(pia_irq2));
             memset(pia_c2_strobed_low, 0, sizeof(pia_c2_strobed_low));
             prev_phys_atn = true;
             prev_phys_srq = true;
@@ -781,10 +779,6 @@ uint8_t pet_io_read(const uint16_t address) {
     }
     const uint16_t nets = ieee_loopback_enabled ? compute_physical_ieee_nets() : 0xffffu;
     if (address == 0xe840) {
-        if (ieee_loopback_enabled) {
-            // Reading VIA IRB ($E840) clears CB1 (IFR[4]) and non-independent CB2 (IFR[3]).
-            via_ifr &= (uint8_t)~(0x10u | ((via_pcr & 0xa0u) == 0x20u ? 0x00u : 0x08u));
-        }
         uint8_t ext_pb = 0xffu;
         if (ieee_loopback_enabled) {
             if ((nets & MOCK_IEEE_NET_DAV) == 0u) ext_pb &= (uint8_t)~ECONOPET_VIA_PORTB_DAV_IN_MASK;
@@ -799,24 +793,18 @@ uint8_t pet_io_read(const uint16_t address) {
     if (address == 0xe84c) {
         return via_pcr;
     }
-    if (address == 0xe84d) {
-        return via_ifr;
-    }
     const bool is_pia1 = address >= 0xe810 && address <= 0xe813;
     const bool is_pia2 = address >= 0xe820 && address <= 0xe823;
     ck_assert(is_pia1 || is_pia2);
     const unsigned port = (is_pia1 ? (address - 0xe810) : (address - 0xe820 + 4)) / 2;
     if (address & 1) {
-        const uint8_t irq_bits =
-            ieee_loopback_enabled ? (uint8_t)((pia_irq1[port] ? 0x80u : 0x00u) | (pia_irq2[port] ? 0x40u : 0x00u)) : 0u;
-        return (uint8_t)(pia_control[port] | irq_bits);
+        return (uint8_t)(pia_control[port] | (ieee_loopback_enabled && pia_irq1[port] ? 0x80u : 0x00u));
     }
     if (!(pia_control[port] & 4)) {
         return pia_ddr[port];
     }
     if (ieee_loopback_enabled) {
         pia_irq1[port] = false;
-        pia_irq2[port] = false;
     }
     const unsigned row = pia_output[0] & 15;
     uint8_t input = port != 1 || row >= ECONOPET_KBD_COL_COUNT ? 0xff : physical_matrix[row];
@@ -860,17 +848,8 @@ void pet_io_write(const uint16_t address, const uint8_t data) {
         return;
     }
     if (address == 0xe84c) {
-        // W65C22N CB2 pulls high when switched from manual output low ($C0) to input mode.
-        const bool was_cb2_low = (via_pcr & 0xe0u) == 0xc0u;
         via_pcr = data;
         text_mode_lower = (data & 0x0e) == 0x0e;
-        if (ieee_loopback_enabled && was_cb2_low && (data & 0xc0u) == 0x40u) {
-            via_ifr |= 0x08u;
-        }
-        return;
-    }
-    if (address == 0xe84d) {
-        via_ifr &= (uint8_t)~(data & 0x7fu);
         return;
     }
     const bool is_pia1 = address >= 0xe810 && address <= 0xe813;
@@ -878,13 +857,8 @@ void pet_io_write(const uint16_t address, const uint8_t data) {
     ck_assert(is_pia1 || is_pia2);
     const unsigned port = (is_pia1 ? (address - 0xe810) : (address - 0xe820 + 4)) / 2;
     if (address & 1) {
-        const bool was_c2_low = pia_c2_is_low(port);
         pia_control[port] = data & 0x3f;
         pia_c2_strobed_low[port] = false;
-        // W65C21N C2 pulls high when switched from output low to positive-edge input mode ($1x).
-        if (ieee_loopback_enabled && was_c2_low && (data & 0x30u) == 0x10u) {
-            pia_irq2[port] = true;
-        }
     } else if (pia_control[port] & 4) {
         pia_output[port] = data;
         if (port == 0 && (data & 0x0f) < ECONOPET_KBD_COL_COUNT)
@@ -1229,9 +1203,7 @@ void mock_ieee_loopback_enable(const bool enabled) {
     prev_phys_atn = true;
     prev_phys_srq = true;
     memset(pia_irq1, 0, sizeof(pia_irq1));
-    memset(pia_irq2, 0, sizeof(pia_irq2));
     memset(pia_c2_strobed_low, 0, sizeof(pia_c2_strobed_low));
-    via_ifr = 0u;
     bus_stuck_low_mask = bus_stuck_high_mask = bus_bridge_a_mask = bus_bridge_b_mask = 0u;
     isolation_leak_writes = false;
     isolation_leak_read_mask = 0u;
@@ -1340,7 +1312,7 @@ void mock_reset(void) {
     system_init();
     pet_keyboard_end();
     audio_control = ECONOPET_REG_AUDIO_ENABLE_MASK;
-    video_control = via_orb = via_ddrb = via_pcr = via_ifr = 0;
+    video_control = via_orb = via_ddrb = via_pcr = 0;
     memset(pia_control, 0, sizeof(pia_control));
     memset(pia_ddr, 0, sizeof(pia_ddr));
     memset(pia_output, 0, sizeof(pia_output));
