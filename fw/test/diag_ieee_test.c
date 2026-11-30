@@ -188,6 +188,8 @@ static void expect_case_failure(const size_t suite_index, const size_t case_inde
 
 START_TEST(test_ieee_plan_registered_and_passes_multiple_cycles_soft_and_phys) {
     init_ieee_diag_fixture(_i != 0);
+    mock_ieee_set_pia1_ca1_trap(true);
+    mock_ieee_set_via_cb1_trap(true);
     ck_assert_ptr_eq(diag_find_plan("ieee"), &diag_plan_ieee);
     ck_assert_uint_eq(diag_plan_ieee.suite_count, 2u);
 
@@ -354,6 +356,12 @@ START_TEST(test_ieee_isolation_detects_write_and_read_cs_leaks_per_case) {
     mock_ieee_set_pia1_ca1_trap(true);
     mock_ieee_set_read_leak_mask(MOCK_IEEE_READ_LEAK_PIA1);
     expect_case_failure(1u, 9u, "leaked physical PIA1 $E810 read chip-select cleared pre-armed IRQA1");
+
+    // Selective VIA-only read leakage (with PIA1 and PIA2 still suppressed) must also fail Case (1, 9).
+    mock_ieee_loopback_enable(true);
+    mock_ieee_set_via_cb1_trap(true);
+    mock_ieee_set_read_leak_mask(MOCK_IEEE_READ_LEAK_VIA);
+    expect_case_failure(1u, 9u, "leaked physical VIA $E840 read chip-select cleared pre-armed CB1");
     cleanup_ieee_diag_fixture();
 }
 END_TEST

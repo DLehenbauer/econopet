@@ -40,9 +40,12 @@
 #define PIA1_PORTA_CASS_SENSE_MASK 0x30u
 #define PIA1_PORTA_EOI_IN_MASK 0x40u
 
-/** VIA Port B bit masks supplementing hardware_contract.h. */
+/** VIA Port B and IFR/PCR bit masks supplementing hardware_contract.h. */
+#define VIA_IFR_ADDR 0xe84du
 #define VIA_PORTB_CASS_WRITE_MASK 0x08u
 #define VIA_PORTB_CASS2_MOTOR_MASK 0x10u
+#define VIA_PCR_CB1_POS_EDGE_MASK 0x10u
+#define VIA_IFR_CB1_MASK 0x10u
 #define VIA_PORTB_CINT_DDRB (ECONOPET_VIA_PORTB_CASS_OUT_MASK | ECONOPET_VIA_PORTB_IEEE_OUT_MASK)
 #define VIA_PORTB_RELEASED_ORB (VIA_PORTB_CASS2_MOTOR_MASK | VIA_PORTB_CASS_WRITE_MASK | ECONOPET_VIA_PORTB_IEEE_OUT_MASK)
 
@@ -1021,10 +1024,16 @@ static void case_isolation_read_cs_and_turnaround(const void* const context) {
     // so dev_dav_n == 0 and dev_eoi_n == 0 while physical EOI_IN ($E810[6]) and DAV_IN ($E840[7]) stay high.
     cpu_run_worker(IEEE_WORKER_OP_START_TALK, 8u, IEEE_LOAD_CHANNEL, false);
 
-    // Stage one EOI byte directly into TX_LAST while physical PIA1 PA6 (EOI_IN) remains high.
+    // Stage one EOI byte directly into TX_LAST while physical PIA1 PA6 (EOI_IN) remains high,
+    // and select negative-edge VIA CB1 after op_start_talk's VIA ORB writes have settled.
     spi_write_at(ECONOPET_WB_IEEE_SA_ADDR, 0x00u);
     spi_write_at(ECONOPET_WB_IEEE_TX_LAST_ADDR, 'Z');
+    const uint8_t saved_pcr = pet_io_read(ECONOPET_VIA_PCR_ADDR);
+    pet_io_write(VIA_IFR_ADDR, VIA_IFR_CB1_MASK);
+    pet_io_write(ECONOPET_VIA_PCR_ADDR, (uint8_t)(saved_pcr & ~VIA_PCR_CB1_POS_EDGE_MASK));
+    sleep_us(RESET_PULSE_US);
     const bool pia1_irqa1_armed = (pet_io_read(ECONOPET_PIA1_CRA_ADDR) & PIA_CONTROL_IRQ1_MASK) != 0u;
+    const bool via_cb1_armed = (pet_io_read(VIA_IFR_ADDR) & VIA_IFR_CB1_MASK) != 0u;
 
     // Run back-to-back 6502 reads across PIA2, VIA, and claimed PIA1 ($E810).
     const cpu_bus_op_t active_reads[] = {
@@ -1047,13 +1056,21 @@ static void case_isolation_read_cs_and_turnaround(const void* const context) {
     diag_check((reads[6] & PIA1_PORTA_EOI_IN_MASK) == 0u && (reads[6] & ECONOPET_PIA1_PORTA_KEY_MASK) == 0x05u,
                "claimed PIA1 $E810 read expected EOI=0 and row=5, got $%02X", (unsigned)reads[6]);
 
-    // Pre-armed physical PIA2 IRQA1 (and PIA1 IRQA1 when armed) MUST still be 1 across claimed reads.
+    // Pre-armed physical PIA2 IRQA1 (plus PIA1 IRQA1 and VIA CB1 when armed) MUST survive claimed reads.
     diag_check((pet_io_read(ECONOPET_PIA2_CRA_ADDR) & PIA_CONTROL_IRQ1_MASK) != 0u,
                "leaked physical PIA2 $E820 read chip-select cleared pre-armed IRQA1");
     if (pia1_irqa1_armed) {
         diag_check((pet_io_read(ECONOPET_PIA1_CRA_ADDR) & PIA_CONTROL_IRQ1_MASK) != 0u,
                    "leaked physical PIA1 $E810 read chip-select cleared pre-armed IRQA1");
     }
+    if (via_cb1_armed) {
+        diag_check((pet_io_read(VIA_IFR_ADDR) & VIA_IFR_CB1_MASK) != 0u,
+                   "leaked physical VIA $E840 read chip-select cleared pre-armed CB1");
+        (void)pet_io_read(ECONOPET_VIA_PORTB_ADDR);
+        diag_check((pet_io_read(VIA_IFR_ADDR) & VIA_IFR_CB1_MASK) == 0u,
+                   "direct physical VIA $E840 read did not clear IFR[4] (CB1)");
+    }
+    pet_io_write(ECONOPET_VIA_PCR_ADDR, saved_pcr);
     // Confirm the trap itself clears when read directly over io_controller.
     (void)pet_io_read(ECONOPET_PIA2_PORTA_ADDR);
     diag_check((pet_io_read(ECONOPET_PIA2_CRA_ADDR) & PIA_CONTROL_IRQ1_MASK) == 0u,

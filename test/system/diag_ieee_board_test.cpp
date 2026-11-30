@@ -113,6 +113,7 @@ struct BoardIeeeLoopback {
     uint16_t bridge_b_mask = 0;
     bool arm_pia1_ca1_once = false;
     mutable uint8_t pia1_ca1_pulse_stage = 0;
+    mutable uint8_t via_cb1_pulse_stage = 0;
     mutable uint32_t cass2_motor_energized_samples = 0;
 
     void apply(System& board) const {
@@ -182,8 +183,25 @@ struct BoardIeeeLoopback {
         if ((nets & NetNdac) == 0u) via_ieee &= static_cast<uint8_t>(~ECONOPET_VIA_PORTB_NDAC_IN_MASK);
         const uint8_t via_pb =
             static_cast<uint8_t>((via_cur.port_b & ~ECONOPET_VIA_PORTB_IEEE_IN_MASK) | via_ieee);
-        if (via_pb != via_cur.port_b) {
-            board.io().via().inputs([via_pb](econopet::io::Inputs& in) { in.port_b = via_pb; });
+        bool via_cb1 = true;
+        if (arm_pia1_ca1_once) {
+            const auto& last_via_write = via.writes().last();
+            if (via_cb1_pulse_stage == 0u && last_via_write.has_value() &&
+                last_via_write->reg == econopet::io::ViaRegister::Pcr && !board.snapshot().cpu_reset_active_o) {
+                via_cb1_pulse_stage = 1u;
+                via_cb1 = false;
+            } else if (via_cb1_pulse_stage >= 1u && via_cb1_pulse_stage < 4u) {
+                ++via_cb1_pulse_stage;
+                via_cb1 = false;
+            } else if (via_cb1_pulse_stage == 4u) {
+                via_cb1_pulse_stage = 5u;
+            }
+        }
+        if (via_pb != via_cur.port_b || via_cb1 != via_cur.cb1) {
+            board.io().via().inputs([via_pb, via_cb1](econopet::io::Inputs& in) {
+                in.port_b = via_pb;
+                in.cb1 = via_cb1;
+            });
         }
     }
 };
@@ -219,6 +237,10 @@ bool run_single_board_case(System& system, BoardIeeeLoopback& loopback, size_t s
     const bool check_read_cs_pins = (suite_index == SuiteIsolationIndex && case_index == CaseReadCsTurnaroundIndex);
     loopback.arm_pia1_ca1_once = check_read_cs_pins;
     loopback.pia1_ca1_pulse_stage = 0u;
+    loopback.via_cb1_pulse_stage = 0u;
+    if (check_read_cs_pins) {
+        system.io().via().clear_observations();
+    }
     diag_session_init(session_out, &plan, 1u);
     loopback.apply(system);
 
@@ -263,6 +285,7 @@ bool run_single_board_case(System& system, BoardIeeeLoopback& loopback, size_t s
     EXPECT_LT(system.time() - case_start, horizon) << "loopback schedule exhausted during case execution";
     if (check_read_cs_pins) {
         EXPECT_EQ(loopback.pia1_ca1_pulse_stage, 5u);
+        EXPECT_EQ(loopback.via_cb1_pulse_stage, 5u);
         EXPECT_GE(claimed_pia1_reads, 1u);
         EXPECT_GE(passthrough_pia1_reads, 1u);
         EXPECT_GE(claimed_pia2_via_reads, 7u);
