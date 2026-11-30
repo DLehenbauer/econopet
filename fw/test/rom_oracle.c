@@ -195,22 +195,68 @@ const uint8_t* rom_oracle_buf_ptr(const rom_oracle_t* const oracle, const unsign
     return &oracle->sram[(addr >> 12) - 1][addr & 0x03ff];
 }
 
-/** Return true if `value` equals the 4040 `FMT102` ROM byte copied into `buf_index` (`0..2`) at `offset`. */
-bool rom_oracle_is_4040_fmt_byte(const rom_oracle_t* const oracle, const unsigned int buf_index, const uint8_t offset,
-                                 const uint8_t value) {
-    if (oracle == NULL || oracle->image == NULL || oracle->model != DOS_MODEL_4040 || buf_index >= 3u) {
+/** Return true if `value` equals the ROM formatter residue byte at `(buf_index, offset)`. */
+bool rom_oracle_is_fmt_residue_byte(const rom_oracle_t* const oracle, const unsigned int buf_index,
+                                    const uint8_t offset, const uint8_t value) {
+    if (oracle == NULL || oracle->image == NULL) {
         return false;
     }
-    return value == oracle->image->rom[buf_index * 256u + offset];
+    const unsigned int limit = oracle->model == DOS_MODEL_4040 ? 3u : 4u;
+    if (buf_index < limit && (oracle->dirty_fmt_mask & (1u << buf_index)) != 0u) {
+        if (oracle->model != DOS_MODEL_4040 && buf_index == 3u) {
+            // DOS 2.7 `$CFE7..$D006` copies `$C000..$C3FF` into `VBAMS` (`$1D00..$20FF` = `bufs[0..3]`),
+            // then sets `$2073 = 0` (`FMTDAT`), `$2070..$2071` (`FMTTRK`), and `$2075 = MAXTRK`.
+            if (offset == 0x70u) {
+                return value == oracle->dos27_fmt_ts[0];
+            }
+            if (offset == 0x71u) {
+                return value == oracle->dos27_fmt_ts[1];
+            }
+            if (offset == 0x73u) {
+                return value == 0u;
+            }
+            if (offset == 0x75u) {
+                const uint8_t maxtrk = oracle->model == DOS_MODEL_8050 ? 78u : 155u;
+                return value == maxtrk;
+            }
+        }
+        if (value == oracle->image->rom[buf_index * 256u + offset]) {
+            return true;
+        }
+    }
+    // DOS 2.7 `DSKINT:CTEST1` (`$F388..$F393`, entered via `UJ`/`U:`) copies 6504 `CNTLRI`
+    // (`$C370..$C46F`) into `$1100` (`bufs[0]`) after `ORACLE_JUMP`.
+    if (oracle->model != DOS_MODEL_4040 && buf_index == 0u && oracle->dirty_cntlri_buf0) {
+        return value == oracle->image->rom[0x370u + offset];
+    }
+    return false;
 }
 
-/** Return true if `value` matches `901468-14.bin` `CODE` page `0`, `1`, or `2` at `offset`. */
-bool rom_oracle_matches_any_4040_fmt_byte(const rom_oracle_t* const oracle, const uint8_t offset, const uint8_t value) {
-    if (oracle == NULL || oracle->image == NULL || oracle->model != DOS_MODEL_4040) {
+/** Return true if `value` matches any uploaded formatter page (`0..2` on 4040, `0..3` on DOS 2.7) at `offset`. */
+bool rom_oracle_matches_any_fmt_byte(const rom_oracle_t* const oracle, const uint8_t offset, const uint8_t value) {
+    if (oracle == NULL || oracle->image == NULL) {
         return false;
     }
-    return value == oracle->image->rom[offset] || value == oracle->image->rom[0x100u + offset] ||
-           value == oracle->image->rom[0x200u + offset];
+    const unsigned int limit = oracle->model == DOS_MODEL_4040 ? 3u : 4u;
+    for (unsigned int b = 0u; b < limit; ++b) {
+        if (value == oracle->image->rom[b * 256u + offset]) {
+            return true;
+        }
+    }
+    if (oracle->model != DOS_MODEL_4040 && oracle->dirty_cntlri_buf0 &&
+        value == oracle->image->rom[0x370u + offset]) {
+        return true;
+    }
+    if (oracle->model != DOS_MODEL_4040 &&
+        (offset == 0x70u || offset == 0x71u || offset == 0x73u || offset == 0x75u)) {
+        const uint8_t maxtrk = oracle->model == DOS_MODEL_8050 ? 78u : 155u;
+        if ((offset == 0x70u && value == oracle->dos27_fmt_ts[0]) ||
+            (offset == 0x71u && value == oracle->dos27_fmt_ts[1]) || (offset == 0x73u && value == 0u) ||
+            (offset == 0x75u && value == maxtrk)) {
+            return true;
+        }
+    }
+    return false;
 }
 
 /** Latch `WPSW[drive] = 1` on a quiescent DOS 2.7 oracle and execute one `IDL1..IDL9` `CLDCHN` pass. */
@@ -441,6 +487,10 @@ static void controller_job(rom_oracle_t* const oracle, const unsigned int job, c
         oracle->controller_reset_signals = oracle->model == DOS_MODEL_4040 ? 1 : 2;
         if (oracle->model != DOS_MODEL_4040) {
             *sram_byte(oracle, ORACLE_CONTROLLER_FLAG) = 2;
+            oracle->dirty_cntlri_buf0 = true;
+            oracle->dirty_fmt_mask = 0u;
+        } else {
+            oracle->dirty_fmt_mask = 0u;
         }
     } else if (oracle->forced_result != 0 && operation == oracle->forced_operation) {
         result = oracle->forced_result;
@@ -454,14 +504,20 @@ static void controller_job(rom_oracle_t* const oracle, const unsigned int job, c
         // (`8050-8250-formatter` `$06D3` `LDA #$05` + `FORMAT_ERROR` `$07F8..$0826`).
         vet(job == 0, "only FORMAT's controller EXEC is modeled");
         if (oracle->model == DOS_MODEL_4040) {
-            oracle->dirty_4040_fmt_mask |= 0x07u;
+            oracle->dirty_fmt_mask |= 0x07u;
             header[2] = 1u;
             header[3] = 0u;
+        } else {
+            oracle->dirty_fmt_mask |= 0x0fu;
+            oracle->dos27_fmt_ts[0] = *sram_byte(oracle, 0x2070u);
+            oracle->dos27_fmt_ts[1] = *sram_byte(oracle, 0x2071u);
         }
         if (disk->bytes == NULL) {
             if (oracle->model != DOS_MODEL_4040) {
                 *sram_byte(oracle, 0x2070u) = 1u;
                 *sram_byte(oracle, 0x2071u) = 0u;
+                oracle->dos27_fmt_ts[0] = 1u;
+                oracle->dos27_fmt_ts[1] = 0u;
                 header[2] = 1u;
                 header[3] = 0u;
             }
@@ -485,6 +541,8 @@ static void controller_job(rom_oracle_t* const oracle, const unsigned int job, c
                     if (oracle->model != DOS_MODEL_4040) {
                         *sram_byte(oracle, 0x2070u) = (uint8_t)trk;
                         *sram_byte(oracle, 0x2071u) = (uint8_t)sec;
+                        oracle->dos27_fmt_ts[0] = (uint8_t)trk;
+                        oracle->dos27_fmt_ts[1] = (uint8_t)sec;
                     }
                     if (disk->fail_write_count > 0u) {
                         if (disk->fail_write_after > 0u) {
@@ -561,8 +619,11 @@ static void controller_job(rom_oracle_t* const oracle, const unsigned int job, c
                     memcpy(buffer, disk->bytes + offset, DISKIMAGE_SECTOR_SIZE);
                 }
             }
-            if (result == ORACLE_OK && job < 3u) {
-                oracle->dirty_4040_fmt_mask &= (uint8_t)~(1u << job);
+            if (result == ORACLE_OK && job < 4u) {
+                oracle->dirty_fmt_mask &= (uint8_t)~(1u << job);
+                if (job == 0u) {
+                    oracle->dirty_cntlri_buf0 = false;
+                }
             }
         } else if (operation == ORACLE_WRITE) {
             if (disk->write_protected) {
@@ -763,7 +824,9 @@ rom_oracle_result_t rom_oracle_boot(rom_oracle_t* const oracle) {
     memset(oracle->riot_io, 0, sizeof(oracle->riot_io));
     memset(oracle->latched_job_fault, 0, sizeof(oracle->latched_job_fault));
     memset(oracle->pending_wpsw, 0, sizeof(oracle->pending_wpsw));
-    oracle->dirty_4040_fmt_mask = 0u;
+    oracle->dirty_fmt_mask = 0u;
+    oracle->dirty_cntlri_buf0 = false;
+    memset(oracle->dos27_fmt_ts, 0, sizeof(oracle->dos27_fmt_ts));
     oracle->ieeedi = 0xff;
     oracle->riot_io[0][3] = 0xff;
     oracle->riot_io[1][1] = 0x1f;

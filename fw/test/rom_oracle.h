@@ -217,8 +217,12 @@ typedef struct {
     uint8_t latched_job_fault[ROM_ORACLE_JOB_COUNT];
     /** Pending DOS 2.7 `WPSW` media-transition flags materialized on the next IEEE ATN boundary. */
     bool pending_wpsw[2];
-    /** 3-bit mask of 4040 buffers `0..2` still holding `FMT102` machine code not yet overwritten by `READ`. */
-    uint8_t dirty_4040_fmt_mask;
+    /** Mask of buffers `0..2` (4040 `FMT102`) or `0..3` (DOS 2.7 `VBAMS`) holding uploaded formatter code. */
+    uint8_t dirty_fmt_mask;
+    /** True when `bufs[0]` (`$1100`) holds DOS 2.7 `DSKINT:CTEST1` `CNTLRI` (`$C370..$C46F`) 6504 code. */
+    bool dirty_cntlri_buf0;
+    /** Last `(trk, sec)` written into `$2070..$2071` (`FMTTRK`) during DOS 2.7 `ORACLE_EXEC`. */
+    uint8_t dos27_fmt_ts[2];
     /** Nonzero controller error code injected on matching `forced_operation` jobs across retries. */
     uint8_t forced_result;
     /** Masked job opcode (`0x80` `READ`, etc.) targeted by `forced_result`. */
@@ -253,11 +257,11 @@ const rom_oracle_addrs_t* rom_oracle_addrs(const rom_oracle_t* oracle);
 /** Return a read-only pointer to the 256-byte SRAM page backing `BUFIND[buf_index]` (`0..14`). */
 const uint8_t* rom_oracle_buf_ptr(const rom_oracle_t* oracle, unsigned int buf_index);
 
-/** Return true if `value` equals the 4040 `FMT102` ROM byte copied into `buf_index` (`0..2`) at `offset`. */
-bool rom_oracle_is_4040_fmt_byte(const rom_oracle_t* oracle, unsigned int buf_index, uint8_t offset, uint8_t value);
+/** Return true if `value` equals the ROM formatter residue byte at `(buf_index, offset)`. */
+bool rom_oracle_is_fmt_residue_byte(const rom_oracle_t* oracle, unsigned int buf_index, uint8_t offset, uint8_t value);
 
-/** Return true if `value` matches `901468-14.bin` `CODE` page `0`, `1`, or `2` at `offset`. */
-bool rom_oracle_matches_any_4040_fmt_byte(const rom_oracle_t* oracle, uint8_t offset, uint8_t value);
+/** Return true if `value` matches any uploaded formatter page (`0..2` on 4040, `0..3` on DOS 2.7) at `offset`. */
+bool rom_oracle_matches_any_fmt_byte(const rom_oracle_t* oracle, uint8_t offset, uint8_t value);
 
 /** Latch `WPSW[drive] = 1` on a quiescent DOS 2.7 oracle and execute one `IDL1..IDL9` `CLDCHN` pass. */
 void rom_oracle_step_idle_wpsw(rom_oracle_t* oracle, unsigned int drive);

@@ -79,11 +79,34 @@ static bool sim_disk_write(void* const context, const uint32_t offset, const voi
         }
     }
     memcpy(disk->bytes + offset, input, length);
-    if (disk->owner_cluster != NULL && disk->owner_cluster->models[disk->unit_index] == DOS_MODEL_4040 &&
-        disk->owner_cluster->oracles[disk->unit_index].dirty_4040_fmt_mask != 0u) {
-        disk->owner_cluster->has_4040_fmt_tail[disk->unit_index][disk->drive_index] = true;
+    if (disk->owner_cluster != NULL &&
+        (disk->owner_cluster->oracles[disk->unit_index].dirty_fmt_mask != 0u ||
+         disk->owner_cluster->oracles[disk->unit_index].dirty_cntlri_buf0)) {
+        disk->owner_cluster->has_fmt_tail[disk->unit_index][disk->drive_index] = true;
     }
     return true;
+}
+
+/** Snapshot of armed read-fault counters across a unit's 2 drive slots for transactional staging. */
+typedef struct {
+    unsigned int after[DOS_CLUSTER_DRIVES];
+    unsigned int count[DOS_CLUSTER_DRIVES];
+} read_fault_snap_t;
+
+/** Capture `fail_read_after` and `fail_read_count` on `c_disks[u][0..1]` prior to `dos_stage` / `dos_output_stage`. */
+static void save_read_faults(const dos_cluster_t* const cluster, const uint8_t u, read_fault_snap_t* const snap) {
+    for (uint8_t d = 0u; d < DOS_CLUSTER_DRIVES; ++d) {
+        snap->after[d] = cluster->c_disks[u][d].fail_read_after;
+        snap->count[d] = cluster->c_disks[u][d].fail_read_count;
+    }
+}
+
+/** Restore `fail_read_after` and `fail_read_count` on `c_disks[u][0..1]` so discarded previews do not consume faults. */
+static void restore_read_faults(dos_cluster_t* const cluster, const uint8_t u, const read_fault_snap_t* const snap) {
+    for (uint8_t d = 0u; d < DOS_CLUSTER_DRIVES; ++d) {
+        cluster->c_disks[u][d].fail_read_after = snap->after[d];
+        cluster->c_disks[u][d].fail_read_count = snap->count[d];
+    }
 }
 
 /** Flush callback for `dos_sim_disk_t`, failing when `flush_fail` is armed for `dos_finalize` tests. */
@@ -401,7 +424,7 @@ static void assert_unit_disks_parity(const dos_cluster_t* const cluster, const u
         if (!cd->mounted) {
             continue;
         }
-        const bool check_fmt_tail = model == DOS_MODEL_4040 && cluster->has_4040_fmt_tail[u][d];
+        const bool check_fmt_tail = cluster->has_fmt_tail[u][d];
         for (unsigned int trk = 1u; trk <= max_trk; ++trk) {
             unsigned int secs = 0u;
             ck_assert(diskimage_track_sectors(type, trk, &secs));
@@ -417,7 +440,7 @@ static void assert_unit_disks_parity(const dos_cluster_t* const cluster, const u
                     for (size_t b = 0u; b < DISKIMAGE_SECTOR_SIZE; ++b) {
                         if (cs[b] != rs[b]) {
                             if (terminal_data_sec && b > cs[1] && cs[b] == 0u &&
-                                rom_oracle_matches_any_4040_fmt_byte(&cluster->oracles[u], (uint8_t)b, rs[b])) {
+                                rom_oracle_matches_any_fmt_byte(&cluster->oracles[u], (uint8_t)b, rs[b])) {
                                 continue;
                             }
                             const char* const c_err =
@@ -578,26 +601,24 @@ void dos_cluster_assert_parity(const dos_cluster_t* const cluster, const char* c
             }
         }
 
-        // 5. Allocated pool buffer pointers (`BUFTAB`) and 256-byte SRAM page contents (`bufs[0..11]`).
+        // 5. Pool buffer pointers (`BUFTAB` when allocated) and ALL 12 256-byte SRAM pool pages (`bufs[0..11]`).
         for (uint8_t b = 0u; b < DOS_POOL_BUFFER_COUNT; ++b) {
-            if ((unit->bufuse & (1u << b)) == 0u) {
-                continue;
+            if ((unit->bufuse & (1u << b)) != 0u) {
+                const uint8_t r_ptr = rom_oracle_read(oracle, (uint16_t)(a->buftab + 2u * b));
+                ck_assert_msg(unit->buftab[b] == r_ptr, "BUFTAB[%u] mismatch unit=%u c=$%02x r=$%02x (%s)", b, u,
+                              unit->buftab[b], r_ptr, context_desc);
             }
-            const uint8_t r_ptr = rom_oracle_read(oracle, (uint16_t)(a->buftab + 2u * b));
-            ck_assert_msg(unit->buftab[b] == r_ptr, "BUFTAB[%u] mismatch unit=%u c=$%02x r=$%02x (%s)", b, u,
-                          unit->buftab[b], r_ptr, context_desc);
 
-            const bool fmt_code_in_buf = is_4040 && b < 3u && (oracle->dirty_4040_fmt_mask & (1u << b)) != 0u;
             const uint8_t* const r_page = rom_oracle_buf_ptr(oracle, b);
             if (memcmp(unit->bufs[b], r_page, DISKIMAGE_SECTOR_SIZE) != 0) {
                 for (size_t off = 0u; off < DISKIMAGE_SECTOR_SIZE; ++off) {
                     if (unit->bufs[b][off] != r_page[off]) {
-                        if (fmt_code_in_buf && unit->bufs[b][off] == 0u &&
-                            rom_oracle_is_4040_fmt_byte(oracle, b, (uint8_t)off, r_page[off])) {
+                        if (unit->bufs[b][off] == 0u &&
+                            rom_oracle_is_fmt_residue_byte(oracle, b, (uint8_t)off, r_page[off])) {
                             continue;
                         }
-                        ck_abort_msg("bufs[%u]+0x%02zx mismatch unit=%u c=$%02x r=$%02x (%s)", b, off, u,
-                                     unit->bufs[b][off], r_page[off], context_desc);
+                        ck_abort_msg("bufs[%u]+0x%02zx mismatch unit=%u bufuse=$%04x c=$%02x r=$%02x (%s)", b, off, u,
+                                     unit->bufuse, unit->bufs[b][off], r_page[off], context_desc);
                     }
                 }
             }
@@ -731,8 +752,8 @@ static void reset_unit_pair(dos_cluster_t* const cluster, const uint8_t u, const
     }
     ck_assert_int_eq(rom_oracle_boot(&cluster->oracles[u]), ROM_ORACLE_IDLE);
 
-    cluster->has_4040_fmt_tail[u][0] = false;
-    cluster->has_4040_fmt_tail[u][1] = false;
+    cluster->has_fmt_tail[u][0] = false;
+    cluster->has_fmt_tail[u][1] = false;
     for (unsigned int d = 0u; d < DOS_CLUSTER_DRIVES; ++d) {
         if (was_mounted[d]) {
             (void)dos_sync_wpsw(&cluster->units[u], &cluster->bank, u, (uint8_t)d);
@@ -862,7 +883,7 @@ void dos_cluster_step(dos_cluster_t* const cluster, const dos_step_t* const step
             cluster->r_disks[u][d][hdr_off + id_off + 1u] = id1;
         }
 
-        cluster->has_4040_fmt_tail[u][d] = false;
+        cluster->has_fmt_tail[u][d] = false;
         rom_oracle_mount(&cluster->oracles[u], d, cluster->r_disks[u][d], disk_size, step->flag);
         bind_physical_slot_event(cluster, u, d, new_gen, true);
         break;
@@ -879,7 +900,7 @@ void dos_cluster_step(dos_cluster_t* const cluster, const dos_step_t* const step
         cluster->c_disks[u][d].fail_read_count = 0u;
         cluster->c_disks[u][d].fail_write_after = 0u;
         cluster->c_disks[u][d].fail_write_count = 0u;
-        cluster->has_4040_fmt_tail[u][d] = false;
+        cluster->has_fmt_tail[u][d] = false;
         rom_oracle_mount(&cluster->oracles[u], d, NULL, 0u, false);
         bind_physical_slot_event(cluster, u, d, 0u, was_mounted);
         break;
@@ -1054,16 +1075,37 @@ void dos_cluster_step(dos_cluster_t* const cluster, const dos_step_t* const step
             ck_assert(!zero_eoi);
             break;
         }
+        if (step->max_bytes == 0u) {
+            // Abandoned hardware FIFO preload: stage `cap` bytes without consuming any (`dos_output_get(..., 0)`).
+            uint8_t ab_window[DOS_STAGE_CAPACITY];
+            bool ab_eoi = false;
+            dos_source_t ab_src = {0};
+            read_fault_snap_t ab_snap = {0};
+            save_read_faults(cluster, u, &ab_snap);
+            if (cluster->units[u].tlkact != 0u) {
+                (void)dos_output_stage(&cluster->units[u], &cluster->bank, sa, ab_window, cap, &ab_eoi, &ab_src);
+                dos_output_get(&cluster->units[u], &cluster->bank, cluster->models[u], ab_src, 0u);
+            }
+            restore_read_faults(cluster, u, &ab_snap);
+            break;
+        }
 
         unsigned int pulled = 0u;
         while (pulled < step->max_bytes) {
             uint8_t window[DOS_STAGE_CAPACITY];
             bool stage_eoi = false;
             dos_source_t source = {0};
+            read_fault_snap_t pre_snap = {0};
+            read_fault_snap_t post_stage_snap = {0};
+            save_read_faults(cluster, u, &pre_snap);
             const unsigned int staged =
                 cluster->units[u].tlkact != 0u
                     ? dos_output_stage(&cluster->units[u], &cluster->bank, sa, window, cap, &stage_eoi, &source)
                     : 0u;
+            const uint32_t stage_epoch = cluster->units[u].epoch;
+            save_read_faults(cluster, u, &post_stage_snap);
+            restore_read_faults(cluster, u, &pre_snap);
+            bool peer_clobbered_tx_cache = false;
 
             // Optionally interleave peer status/data staging or cooperative work between stage and get!
             if (step->thrash_peer_unit < DOS_CLUSTER_UNITS && step->thrash_peer_unit != u &&
@@ -1080,7 +1122,14 @@ void dos_cluster_step(dos_cluster_t* const cluster, const dos_step_t* const step
                                            &peer_src);
                     const uint8_t peer_ch = dos_find_channel(&cluster->units[peer], 2u);
                     if (peer_ch != DOS_UNUSED) {
-                        (void)dos_stage(&cluster->units[peer], &cluster->bank, peer_ch, peer_win, 8u, &peer_eoi);
+                        read_fault_snap_t peer_snap = {0};
+                        save_read_faults(cluster, peer, &peer_snap);
+                        const unsigned int ps =
+                            dos_stage(&cluster->units[peer], &cluster->bank, peer_ch, peer_win, 8u, &peer_eoi);
+                        restore_read_faults(cluster, peer, &peer_snap);
+                        if (ps > 0u) {
+                            peer_clobbered_tx_cache = true;
+                        }
                     }
                 }
             }
@@ -1118,6 +1167,12 @@ void dos_cluster_step(dos_cluster_t* const cluster, const dos_step_t* const step
                     hit_eoi = true;
                     break;
                 }
+            }
+            const bool uses_tx_cache = !source.status && !peer_clobbered_tx_cache && consumed == staged &&
+                                       staged >= 2u && (staged == cap || stage_eoi) &&
+                                       cluster->units[u].epoch == stage_epoch;
+            if (uses_tx_cache) {
+                restore_read_faults(cluster, u, &post_stage_snap);
             }
             dos_output_get(&cluster->units[u], &cluster->bank, cluster->models[u], source, consumed);
             pulled += consumed;
@@ -1356,10 +1411,16 @@ size_t dos_cluster_read(dos_cluster_t* const cluster, const uint8_t unit, const 
         uint8_t window[DOS_STAGE_CAPACITY];
         bool stage_eoi = false;
         dos_source_t source = {0};
+        read_fault_snap_t pre_snap = {0};
+        read_fault_snap_t post_stage_snap = {0};
+        save_read_faults(cluster, unit, &pre_snap);
         const unsigned int staged =
             cluster->units[unit].tlkact != 0u
                 ? dos_output_stage(&cluster->units[unit], &cluster->bank, sa, window, cap, &stage_eoi, &source)
                 : 0u;
+        const uint32_t stage_epoch = cluster->units[unit].epoch;
+        save_read_faults(cluster, unit, &post_stage_snap);
+        restore_read_faults(cluster, unit, &pre_snap);
         if (staged == 0u) {
             uint8_t rb = 0u;
             bool re = false;
@@ -1385,6 +1446,11 @@ size_t dos_cluster_read(dos_cluster_t* const cluster, const uint8_t unit, const 
                 hit_eoi = true;
                 break;
             }
+        }
+        const bool uses_tx_cache = !source.status && consumed == staged && staged >= 2u &&
+                                   (staged == cap || stage_eoi) && cluster->units[unit].epoch == stage_epoch;
+        if (uses_tx_cache) {
+            restore_read_faults(cluster, unit, &post_stage_snap);
         }
         dos_output_get(&cluster->units[unit], &cluster->bank, cluster->models[unit], source, consumed);
         total += consumed;

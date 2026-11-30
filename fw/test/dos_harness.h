@@ -89,8 +89,8 @@ typedef struct dos_cluster_s {
     uint8_t* r_disks[DOS_CLUSTER_UNITS][DOS_CLUSTER_DRIVES];
     /** Allocated byte capacity of each `r_disks[u][d]` buffer. */
     uint32_t r_disk_cap[DOS_CLUSTER_UNITS][DOS_CLUSTER_DRIVES];
-    /** True when `(unit, drive)` was written while `oracles[unit].dirty_4040_fmt_mask != 0`. */
-    bool has_4040_fmt_tail[DOS_CLUSTER_UNITS][DOS_CLUSTER_DRIVES];
+    /** True when `(unit, drive)` was written while `oracles[unit].dirty_fmt_mask != 0`. */
+    bool has_fmt_tail[DOS_CLUSTER_UNITS][DOS_CLUSTER_DRIVES];
     /** 4-bit mask of units (`1 << u`) currently addressed as IEEE-488 listeners. */
     uint8_t active_listeners;
     /** Active talker unit (`0..3`), or `DOS_UNUSED` when no unit is talking. */

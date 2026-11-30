@@ -850,10 +850,38 @@ START_TEST(det_media_faults_and_4unit) {
     dos_cluster_open(&c, 1u, 2u, "0:MULTI,S,R");
     dos_cluster_expect_status_code(&c, 1u, 23u);
 
-    // Deferred read fault during `TALK` double-buffer sector advance (`NXTBUF` / `STRDBL`)!
+    // Deferred read fault during `TALK` double-buffer sector advance (`NXTBUF` / `STRDBL`), including abandoned
+    // (`max_bytes = 0` after `dos_output_stage`) and partial (`stage_cap = 64, consume_limit = 7`) staged bursts!
     dos_cluster_open(&c, 1u, 2u, "0:MULTI,S,R");
+    ck_assert_uint_eq(dos_cluster_read(&c, 1u, 2u, tmp, 200u, 64u, false), 200u);
     const dos_step_t rd_mid = {.op = DOS_STEP_ARM_FAULT, .unit = 1u, .drive = 0u, .fail_read_after = 0u, .fail_read_count = 1u};
-    dos_cluster_step(&c, &rd_mid, "arm_read_fault_talk");
+    dos_cluster_step(&c, &rd_mid, "arm_read_fault_talk_transactional");
+    // Abandoned speculative stage (`max_bytes = 0, stage_cap = 64` crosses byte 253->254 into sector 3, then abandons):
+    const dos_step_t abandoned_talk_flt = {
+        .op = DOS_STEP_TALK_BURST,
+        .unit = 1u,
+        .sa = 2u,
+        .max_bytes = 0u,
+        .stage_cap = 64u,
+        .thrash_peer_unit = DOS_UNUSED,
+        .stop_on_eoi = true,
+    };
+    dos_cluster_step(&c, &abandoned_talk_flt, "abandoned_talk_burst_preserves_fault");
+    ck_assert_uint_eq(c.c_disks[1][0].fail_read_count, 1u);
+    // Partial burst (`stage_cap = 64, consume_limit = 7` -> preview queues sector 3 fault, 7-byte get discards preview
+    // and rolls fault back so subsequent `dos_cluster_read` hits `23,READ ERROR` in lockstep with the ROM oracle!):
+    const dos_step_t partial_talk_flt = {
+        .op = DOS_STEP_TALK_BURST,
+        .unit = 1u,
+        .sa = 2u,
+        .max_bytes = 7u,
+        .stage_cap = 64u,
+        .consume_limit = 7u,
+        .thrash_peer_unit = DOS_UNUSED,
+        .stop_on_eoi = true,
+    };
+    dos_cluster_step(&c, &partial_talk_flt, "partial_talk_burst_preserves_fault");
+    ck_assert_uint_eq(c.c_disks[1][0].fail_read_count, 1u);
     (void)dos_cluster_read(&c, 1u, 2u, tmp, sizeof(tmp), 64u, true);
     dos_cluster_expect_status_code(&c, 1u, 23u);
     dos_cluster_close(&c, 1u, 2u);
