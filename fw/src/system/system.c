@@ -28,9 +28,6 @@
 #define CONSOLE_COLOR_BYTES VIDEO_COLOR_CAPACITY
 #define CONSOLE_FONT_BYTES 0x800u
 
-// Only initialized CRTC fields used for console geometry are borrowed.
-static const uint8_t crtc_indices[] = {0, 1, 2, 3, 4, 5, 6, 7, 9, 12, 13};
-
 typedef enum {
     CONSOLE_BORROW_INACTIVE,
     CONSOLE_BORROW_ENTERING,
@@ -44,7 +41,7 @@ static struct {
     console_borrow_state_t state;
     uint8_t screen[CONSOLE_SCREEN_BYTES], colors[CONSOLE_COLOR_BYTES], font[CONSOLE_FONT_BYTES];
     uint8_t physical_colors[VIDEO_RAM_UNIT_BYTES];
-    uint8_t crtc[count_of(crtc_indices)], host_crtc[CRTC_REG_COUNT];
+    uint8_t crtc[CRTC_REG_COUNT], host_crtc[CRTC_REG_COUNT];
     uint8_t cra, crb, ddra, ddrb, ora, pcr, video, audio, cpu, selection;
     /** Whether virtual IEEE emulation was active when system_suspend() borrowed the console. */
     bool ieee_enabled;
@@ -405,10 +402,7 @@ bool system_suspend(void) {
     }
     memcpy(console_borrow.host_crtc,
            system_state.pet_crtc_registers, sizeof(console_borrow.host_crtc));
-    for (size_t index = 0; index < count_of(crtc_indices); ++index) {
-        console_borrow.crtc[index] =
-            spi_read_at(ECONOPET_WB_CRTC_BASE_ADDR + crtc_indices[index]);
-    }
+    spi_read(ECONOPET_WB_CRTC_BASE_ADDR, sizeof(console_borrow.crtc), console_borrow.crtc);
 
     // Install the console policy only after the complete snapshot is valid.
     setup_pia();
@@ -439,10 +433,7 @@ void system_restore(const bool resume) {
     spi_write(ECONOPET_WB_BRAM_BASE_ADDR,
               console_borrow.font, sizeof(console_borrow.font));
     roms_refresh_char_rom();
-    for (size_t index = 0; index < count_of(crtc_indices); ++index) {
-        spi_write_at(ECONOPET_WB_CRTC_BASE_ADDR + crtc_indices[index],
-                     console_borrow.crtc[index]);
-    }
+    spi_write(ECONOPET_WB_CRTC_BASE_ADDR, console_borrow.crtc, sizeof(console_borrow.crtc));
     spi_write_at(ECONOPET_WB_VIDEO_ADDR, console_borrow.video);
     restore_pia();
     // Only synchronize physical IEEE I/O when resuming the suspended guest; Reset/Change Config

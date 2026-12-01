@@ -43,6 +43,12 @@ module video_crtc_reg (
     logic [DATA_WIDTH-1:0] r[CRTC_REG_COUNT_LOCAL-1:0];         // Storage for R0..31
 
     initial begin
+        integer i;
+
+        for (i = 0; i < CRTC_REG_COUNT_LOCAL; i = i + 1) begin
+            r[i] = 8'h00;
+        end
+
         // North American 40xx/80xx 60 Hz 12" graphics-mode power-on state
         r[CRTC_R0_H_TOTAL]           = 8'h31;
         r[CRTC_R1_H_DISPLAYED]       = 8'h28;

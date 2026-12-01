@@ -61,7 +61,11 @@ void pet_reset() {
     keyboard_core_reset(&system_state);
     dispatch_key_events();
 
+    // Initialize CRTC registers to the default state for a 40-column CRTC
+    // model. This is necessary for original and upgrade ROMs, which do not
+    // initialize the CRTC registers themselves.
     display_reset_crtc();
+
     memset(system_state.video_char_buffer, VROM_SPACE, VIDEO_PLANE_CAPACITY);
     memset(system_state.video_char_buffer + VIDEO_COLOR_OFFSET,
            VIDEO_DEFAULT_ATTRIBUTE, VIDEO_COLOR_CAPACITY);

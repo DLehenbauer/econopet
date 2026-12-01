@@ -28,20 +28,6 @@ static const uint8_t firmware_crtc[CRTC_REG_COUNT] = {
     [CRTC_R13_START_ADDR_LO] = 0,
 };
 
-static const uint8_t firmware_crtc_indices[] = {
-    CRTC_R0_H_TOTAL,
-    CRTC_R1_H_DISPLAYED,
-    CRTC_R2_H_SYNC_POS,
-    CRTC_R3_SYNC_WIDTH,
-    CRTC_R4_V_TOTAL,
-    CRTC_R5_V_ADJUST,
-    CRTC_R6_V_DISPLAYED,
-    CRTC_R7_V_SYNC_POS,
-    CRTC_R9_MAX_SCAN_LINE,
-    CRTC_R12_START_ADDR_HI,
-    CRTC_R13_START_ADDR_LO,
-};
-
 window_t display_window(void) {
     assert(system_state.pet_display_columns == pet_display_columns_40 ||
            system_state.pet_display_columns == pet_display_columns_80);
@@ -68,15 +54,12 @@ window_t display_init_local(pet_display_columns_t columns, uint8_t attr) {
 void display_reset_crtc(void) {
     // Synchronize local DVI geometry and FPGA CRTC registers to 60 Hz 40-column graphics defaults.
     memcpy(system_state.pet_crtc_registers, firmware_crtc, sizeof(firmware_crtc));
-    for (size_t i = 0; i < count_of(firmware_crtc_indices); ++i) {
-        const uint8_t index = firmware_crtc_indices[i];
-        spi_write_at(ECONOPET_WB_CRTC_BASE_ADDR + index, firmware_crtc[index]);
-    }
+    spi_write(ECONOPET_WB_CRTC_BASE_ADDR, firmware_crtc, sizeof(firmware_crtc));
 }
 
 window_t display_init_firmware(pet_display_columns_t columns, uint8_t attr) {
     const window_t window = display_init_local(columns, attr);
-    // Program only CRTC registers initialized by the FPGA.
+    // Configure the FPGA display path and reset CRTC registers to firmware defaults.
     system_state.video_source = video_source_firmware;
     system_state_set_video_ram_mask(&system_state, columns == pet_display_columns_80
                                     ? pet_video_ram_mask_2kb : pet_video_ram_mask_1kb);
