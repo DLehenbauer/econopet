@@ -183,6 +183,20 @@ START_TEST(test_runtime_owner_distinguishes_back_reset_and_same_configuration_ac
     tape_change_expected = desired_exit == MENU_EXIT_LOAD_CONFIG;
     system_state.video_source = video_source_pet;
     system_state.pet_display_columns = pet_display_columns_80;
+    const uint8_t guest_crtc[CRTC_REG_COUNT] = {
+        [CRTC_R0_H_TOTAL] = 0x31u,
+        [CRTC_R1_H_DISPLAYED] = 0x28u,
+        [CRTC_R2_H_SYNC_POS] = 0x29u,
+        [CRTC_R3_SYNC_WIDTH] = 0x0fu,
+        [CRTC_R4_V_TOTAL] = 0x20u,
+        [CRTC_R5_V_ADJUST] = 0x03u,
+        [CRTC_R6_V_DISPLAYED] = 0x19u,
+        [CRTC_R7_V_SYNC_POS] = 0x1du,
+        [CRTC_R9_MAX_SCAN_LINE] = 0x09u,
+        [CRTC_R12_START_ADDR_HI] = 0x30u,
+        [CRTC_R13_START_ADDR_LO] = 0x55u,
+    };
+    mock_input_crtc_snapshot(guest_crtc);
     set_cpu(CPU_READY);
     spi_write_at(ECONOPET_WB_AUDIO_ADDR, 0);
     mock_cpu_set_state_observer(observe_reset);
@@ -206,9 +220,27 @@ START_TEST(test_runtime_owner_distinguishes_back_reset_and_same_configuration_ac
         ck_assert_uint_eq(reset_count, 0);
         ck_assert_uint_eq(system_state.pet_display_columns, pet_display_columns_80);
         ck_assert_str_eq(ieee_drive_filename(0), "live.d64");
+        ck_assert_mem_eq(system_state.pet_crtc_registers, guest_crtc, sizeof(guest_crtc));
+        ck_assert_uint_eq(spi_read_at(ECONOPET_WB_CRTC_BASE_ADDR + CRTC_R9_MAX_SCAN_LINE), 0x09u);
+        ck_assert_uint_eq(spi_read_at(ECONOPET_WB_CRTC_BASE_ADDR + CRTC_R12_START_ADDR_HI), 0x30u);
+        ck_assert_uint_eq(spi_read_at(ECONOPET_WB_CRTC_BASE_ADDR + CRTC_R13_START_ADDR_LO), 0x55u);
     } else {
         ck_assert_uint_gt(reset_count, 0);
         ck_assert_str_eq(ieee_drive_filename(0), "live.d64");
+        static const uint8_t expected_crtc[][2] = {
+            {CRTC_R4_V_TOTAL, 0x28u},
+            {CRTC_R5_V_ADJUST, 0x05u},
+            {CRTC_R7_V_SYNC_POS, 0x21u},
+            {CRTC_R9_MAX_SCAN_LINE, 0x07u},
+            {CRTC_R12_START_ADDR_HI, 0x10u},
+            {CRTC_R13_START_ADDR_LO, 0x00u},
+        };
+        for (size_t i = 0; i < count_of(expected_crtc); ++i) {
+            const uint8_t reg = expected_crtc[i][0];
+            const uint8_t val = expected_crtc[i][1];
+            ck_assert_uint_eq(system_state.pet_crtc_registers[reg], val);
+            ck_assert_uint_eq(spi_read_at(ECONOPET_WB_CRTC_BASE_ADDR + reg), val);
+        }
     }
     ck_assert_uint_eq(tape_init_count, tape_change_expected ? 1 : 0);
     ck_assert_uint_eq(tape_deinit_count, tape_change_expected ? 1 : 0);
@@ -277,6 +309,63 @@ START_TEST(test_configuration_restores_embedded_keymap_between_sessions) {
     tape_change_expected = false;
     ck_assert_mem_eq(system_state.usb_keymap_data, expected.usb_keymap_data,
                      sizeof(expected.usb_keymap_data));
+}
+END_TEST
+
+/** Loading a 2 KiB character ROM mirrors across 4 KiB VROM BRAM without affecting 4 KiB VROMs or SRAM loads. */
+START_TEST(test_config_load_mirrors_2k_char_rom_across_vrom_bram) {
+    prepare_guest();
+    const size_t half_bram = 1u << (ECONOPET_BRAM_ADDR_WIDTH - 1u);
+    const size_t full_bram = 1u << ECONOPET_BRAM_ADDR_WIDTH;
+    uint8_t char4k[1u << ECONOPET_BRAM_ADDR_WIDTH];
+    uint8_t char2k[1u << (ECONOPET_BRAM_ADDR_WIDTH - 1u)];
+    for (size_t i = 0; i < full_bram; ++i) {
+        char4k[i] = (uint8_t)((i < half_bram ? 0x10u : 0x90u) ^ (i & 0x7fu));
+    }
+    for (size_t i = 0; i < half_bram; ++i) {
+        char2k[i] = (uint8_t)(0x40u + (i & 0x3fu));
+    }
+    test_register_binary_file("/rom/char4k.bin", char4k, sizeof(char4k), false);
+    test_register_binary_file("/rom/char2k.bin", char2k, sizeof(char2k), false);
+
+    // Boot a 4 KiB SuperPET/Waterloo-style character ROM and confirm both 2 KiB halves stay distinct.
+    test_register_file("/config.yaml",
+        "format-version: 1\ndefault: waterloo\nconfigs:\n"
+        "  - id: waterloo\n    name: Waterloo\n    setup:\n"
+        "      - action: load\n        files:\n"
+        "          - address: 0x68000\n            file: /rom/char4k.bin\n"
+        "      - action: set\n        columns: 80\n        cpu: 6502\n");
+    tape_change_expected = true;
+    menu_init();
+    menu_boot();
+    uint8_t actual_bram[1u << ECONOPET_BRAM_ADDR_WIDTH];
+    spi_read(ECONOPET_WB_BRAM_BASE_ADDR, sizeof(actual_bram), actual_bram);
+    ck_assert_mem_eq(actual_bram, char4k, sizeof(char4k));
+
+    // Switch to a 2 KiB PET 2001 character ROM plus a 2 KiB ROM in SRAM.
+    test_unregister_file("/config.yaml");
+    test_register_file("/config.yaml",
+        "format-version: 1\nconfigs:\n"
+        "  - id: pet2001\n    name: PET 2001\n    setup:\n"
+        "      - action: load\n        files:\n"
+        "          - address: 0xd000\n            file: /rom/char2k.bin\n"
+        "          - address: 0x68000\n            file: /rom/char2k.bin\n"
+        "      - action: set\n        columns: 40\n        cpu: 6502\n");
+    desired_exit = MENU_EXIT_LOAD_CONFIG;
+    exit_step = 0;
+    mock_input_set_reader(request_exit);
+    __real_menu_enter();
+    mock_input_set_reader(NULL);
+    tape_change_expected = false;
+
+    // Both 2 KiB halves of VROM BRAM match char2k, while 2 KiB ROM at $D000 leaves open-bus $D8..$DF at $D800.
+    spi_read(ECONOPET_WB_BRAM_BASE_ADDR, sizeof(actual_bram), actual_bram);
+    ck_assert_mem_eq(actual_bram, char2k, half_bram);
+    ck_assert_mem_eq(actual_bram + half_bram, char2k, half_bram);
+    ck_assert_mem_eq(mock_ram + 0xd000u, char2k, half_bram);
+    for (size_t i = 0; i < half_bram; ++i) {
+        ck_assert_uint_eq(mock_ram[0xd800u + i], (0xd800u + i) >> 8);
+    }
 }
 END_TEST
 
@@ -622,6 +711,7 @@ Suite* menu_session_suite(void) {
     tcase_add_loop_test(test, test_boot_owner_prepares_rom_only_without_default, 0, 2);
     tcase_add_loop_test(test, test_runtime_owner_distinguishes_back_reset_and_same_configuration_activation, 0, 3);
     tcase_add_loop_test(test, test_configuration_restores_embedded_keymap_between_sessions, 0, 2);
+    tcase_add_test(test, test_config_load_mirrors_2k_char_rom_across_vrom_bram);
     tcase_add_loop_test(test, test_load_prg_valid_and_ram_boundary, 0, 2);
     tcase_add_loop_test(test, test_load_prg_rejects_invalid_files, 0, 5);
     suite_add_tcase(suite, test);

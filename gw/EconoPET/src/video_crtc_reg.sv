@@ -43,16 +43,16 @@ module video_crtc_reg (
     logic [DATA_WIDTH-1:0] r[CRTC_REG_COUNT_LOCAL-1:0];         // Storage for R0..31
 
     initial begin
-        // North American 8032 60 Hz text-mode power-on state
+        // North American 40xx/80xx 60 Hz 12" graphics-mode power-on state
         r[CRTC_R0_H_TOTAL]           = 8'h31;
         r[CRTC_R1_H_DISPLAYED]       = 8'h28;
         r[CRTC_R2_H_SYNC_POS]        = 8'h29;
         r[CRTC_R3_SYNC_WIDTH]        = 8'h0f;
-        r[CRTC_R4_V_TOTAL]           = 8'h20;
-        r[CRTC_R5_V_ADJUST]          = 8'h03;
+        r[CRTC_R4_V_TOTAL]           = 8'h28;
+        r[CRTC_R5_V_ADJUST]          = 8'h05;
         r[CRTC_R6_V_DISPLAYED]       = 8'h19;
-        r[CRTC_R7_V_SYNC_POS]        = 8'h1d;
-        r[CRTC_R9_MAX_SCAN_LINE]     = 8'h09;
+        r[CRTC_R7_V_SYNC_POS]        = 8'h21;
+        r[CRTC_R9_MAX_SCAN_LINE]     = 8'h07;
         r[CRTC_R12_START_ADDR_HI]    = 8'h10;    // TA12 inverts video (1 = normal, 0 = inverted)
         r[CRTC_R13_START_ADDR_LO]    = 8'h00;
     end

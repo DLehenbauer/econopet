@@ -13,16 +13,16 @@
 #include "ui/terminal.h"
 #include "window.h"
 
-/** Canonical firmware CRTC state (R1 is 40 in both column modes). */
+/** Canonical 60 Hz 12" CRTC state for 40-column upper/graphics mode (R1 is 40 in both column modes). */
 static const uint8_t firmware_crtc[CRTC_REG_COUNT] = {
     [CRTC_R0_H_TOTAL] = 0x31,
     [CRTC_R1_H_DISPLAYED] = DISPLAY_COLS_40,
     [CRTC_R2_H_SYNC_POS] = 0x29,
     [CRTC_R3_SYNC_WIDTH] = 0x0f,
-    [CRTC_R4_V_TOTAL] = 0x31,
-    [CRTC_R5_V_ADJUST] = 0,
+    [CRTC_R4_V_TOTAL] = 0x28,
+    [CRTC_R5_V_ADJUST] = 0x05,
     [CRTC_R6_V_DISPLAYED] = DISPLAY_ROWS,
-    [CRTC_R7_V_SYNC_POS] = 0x25,
+    [CRTC_R7_V_SYNC_POS] = 0x21,
     [CRTC_R9_MAX_SCAN_LINE] = 0x07,
     [CRTC_R12_START_ADDR_HI] = 0x10,
     [CRTC_R13_START_ADDR_LO] = 0,
@@ -65,6 +65,15 @@ window_t display_init_local(pet_display_columns_t columns, uint8_t attr) {
                                columns, DISPLAY_ROWS, attr);
 }
 
+void display_reset_crtc(void) {
+    // Synchronize local DVI geometry and FPGA CRTC registers to 60 Hz 40-column graphics defaults.
+    memcpy(system_state.pet_crtc_registers, firmware_crtc, sizeof(firmware_crtc));
+    for (size_t i = 0; i < count_of(firmware_crtc_indices); ++i) {
+        const uint8_t index = firmware_crtc_indices[i];
+        spi_write_at(ECONOPET_WB_CRTC_BASE_ADDR + index, firmware_crtc[index]);
+    }
+}
+
 window_t display_init_firmware(pet_display_columns_t columns, uint8_t attr) {
     const window_t window = display_init_local(columns, attr);
     // Program only CRTC registers initialized by the FPGA.
@@ -73,10 +82,7 @@ window_t display_init_firmware(pet_display_columns_t columns, uint8_t attr) {
                                     ? pet_video_ram_mask_2kb : pet_video_ram_mask_1kb);
     spi_write(ECONOPET_WB_BRAM_BASE_ADDR, rom_chars_e800, sizeof(rom_chars_e800));
     write_pet_model(&system_state);
-    for (size_t i = 0; i < count_of(firmware_crtc_indices); ++i) {
-        const uint8_t index = firmware_crtc_indices[i];
-        spi_write_at(ECONOPET_WB_CRTC_BASE_ADDR + index, firmware_crtc[index]);
-    }
+    display_reset_crtc();
     return window;
 }
 

@@ -90,10 +90,17 @@ START_TEST(test_display_init_local) {
         ck_assert_uint_eq(system_state.video_char_buffer[i], VROM_SPACE);
     for (size_t i = 0; i < VIDEO_COLOR_CAPACITY; ++i)
         ck_assert_uint_eq(system_state.video_char_buffer[VIDEO_COLOR_OFFSET + i], attr);
+    ck_assert_uint_eq(system_state.pet_crtc_registers[CRTC_R4_V_TOTAL], 0x28u);
+    ck_assert_uint_eq(system_state.pet_crtc_registers[CRTC_R5_V_ADJUST], 0x05u);
+    ck_assert_uint_eq(system_state.pet_crtc_registers[CRTC_R7_V_SYNC_POS], 0x21u);
+    ck_assert_uint_eq(system_state.pet_crtc_registers[CRTC_R9_MAX_SCAN_LINE], 0x07u);
+    ck_assert_uint_eq(system_state.pet_crtc_registers[CRTC_R12_START_ADDR_HI], 0x10u);
+    ck_assert_uint_eq(system_state.pet_crtc_registers[CRTC_R13_START_ADDR_LO], 0x00u);
     dvi_display_geometry_t geometry;
     crtc_calculate_geometry(system_state.pet_crtc_registers, columns, 720, 240, 8, 2, &geometry);
     ck_assert_uint_eq(geometry.chars_per_row, columns);
     ck_assert_uint_eq(geometry.rows, DISPLAY_ROWS);
+    ck_assert_uint_eq(geometry.scanlines_per_row, 8u);
     ck_assert_uint_eq(geometry.vram_start, 0);
     ck_assert_uint_eq(geometry.invert_mask, 0);
     system_state = saved_state;

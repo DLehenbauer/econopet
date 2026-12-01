@@ -31,7 +31,7 @@ module video_crtc_timing_tb;
 
     localparam expected_timing_t EXPECTED_12IN = {
         16'd15, 16'd50, 16'd9, 16'd40, 16'd800, 16'd16650, 16'd0,
-        7'd29, 5'd0, 8'd0, 7'd30, 5'd6, 8'd0
+        7'd33, 5'd0, 8'd0, 7'd35, 5'd0, 8'd0
     };
 
     logic clock;

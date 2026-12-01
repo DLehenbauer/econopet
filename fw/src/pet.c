@@ -61,6 +61,7 @@ void pet_reset() {
     keyboard_core_reset(&system_state);
     dispatch_key_events();
 
+    display_reset_crtc();
     memset(system_state.video_char_buffer, VROM_SPACE, VIDEO_PLANE_CAPACITY);
     memset(system_state.video_char_buffer + VIDEO_COLOR_OFFSET,
            VIDEO_DEFAULT_ATTRIBUTE, VIDEO_COLOR_CAPACITY);
