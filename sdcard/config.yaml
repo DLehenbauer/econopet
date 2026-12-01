@@ -28,6 +28,11 @@ configs:
             file: "/rom/kernal-4.901465-22.bin"
           - address: 0x68000
             file: "/rom/characters-2.901447-10.bin"
+      # Mirror 2 KB character ROM across 4 KB VROM.
+      - action: "copy"
+        source: 0x68000
+        destination: 0x68800
+        length: 0x800
       - action: "set"
         video-ram-kb: 1
         tape: "2ef415f4c9cad1d4da"
@@ -61,6 +66,11 @@ configs:
             file: "/rom/kernal-4.901465-22.bin"
           - address: 0x68000
             file: "/rom/characters-2.901447-10.bin"
+      # Mirror 2 KB character ROM across 4 KB VROM.
+      - action: "copy"
+        source: 0x68000
+        destination: 0x68800
+        length: 0x800
       - action: "set"
         video-ram-kb: 1
         tape: "2ef415f4c9cad1d4da"
@@ -94,6 +104,11 @@ configs:
             address: 0xf000
           - file: "/rom/characters-2.901447-10.bin"
             address: 0x68000
+      # Mirror 2 KB character ROM across 4 KB VROM.
+      - action: "copy"
+        source: 0x68000
+        destination: 0x68800
+        length: 0x800
       - if: "graphics"
         then:
           # Commodore never produced an edit ROM for the graphics keyboard for 80 column models.
@@ -134,6 +149,11 @@ configs:
             address: 0xf000
           - file: "/rom/characters-2.901447-10.bin"
             address: 0x68000
+      # Mirror 2 KB character ROM across 4 KB VROM.
+      - action: "copy"
+        source: 0x68000
+        destination: 0x68800
+        length: 0x800
       - if: "graphics"
         then:
           # Commodore never produced an edit ROM for the graphics keyboard for 80 column models.
@@ -164,6 +184,11 @@ configs:
             file: "/rom/kernal-2.901465-03.bin"
           - address: 0x68000
             file: "/rom/characters-2.901447-10.bin"
+      # Mirror 2 KB character ROM across 4 KB VROM.
+      - action: "copy"
+        source: 0x68000
+        destination: 0x68800
+        length: 0x800
       - if: "graphics"
         then:
           # Load editor ROM for graphics keyboard.
@@ -228,6 +253,11 @@ configs:
             file: "/rom/rom-1-f800.901439-07.bin"
           - address: 0x68000
             file: "/rom/characters-1.901447-08.bin"
+      # Mirror 2 KB character ROM across 4 KB VROM.
+      - action: "copy"
+        source: 0x68000
+        destination: 0x68800
+        length: 0x800
       - if: "graphics"
         else:
           # Commodore never produced an edit ROM for the business keyboard for the original ROM set.
@@ -435,6 +465,11 @@ configs:
             file: "/rom/kernal-4.901465-22.bin"
           - address: 0x68000
             file: "/rom/characters-2.901447-10.bin"
+      # Mirror 2 KB character ROM across 4 KB VROM.
+      - action: "copy"
+        source: 0x68000
+        destination: 0x68800
+        length: 0x800
       - if: "graphics"
         then:
           - action: "load"

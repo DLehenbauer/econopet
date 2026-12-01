@@ -161,6 +161,11 @@ matters in YAML — line the new `- id:` up with the other `- id:` entries.
             file: "/rom/kernal-4.901465-22.bin"
           - address: 0x68000
             file: "/rom/CHAR-ROM.bin"   # Custom character ROM
+      # Mirror 2 KB character ROM across 4 KB VROM.
+      - action: "copy"
+        source: 0x68000
+        destination: 0x68800
+        length: 0x800
       - action: "set"
         video-ram-kb: 1
         tape: "2ef415f4c9cad1d4da"

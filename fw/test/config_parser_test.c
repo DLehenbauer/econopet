@@ -15,6 +15,7 @@
 #include "diskimage_test.h"
 #include "fatal.h"
 #include "global.h"
+#include "hw.h"
 #include "ieee/diskimage.h"
 #include "ieee/ieee_drive.h"
 #include "menu/menu_config.h"
@@ -28,6 +29,8 @@
 #define TEST_OVERSIZED_YAML_CAPACITY 1100
 #define TEST_CATALOG_PAGE_SIZE 4u
 #define TEST_CATALOG_COUNT (3u * TEST_CATALOG_PAGE_SIZE + 1u)
+#define TEST_VROM_SIZE (1u << ECONOPET_BRAM_ADDR_WIDTH)
+#define TEST_VROM_HALF_SIZE (TEST_VROM_SIZE / 2u)
 
 enum test_path_kind {
     TEST_PATH_LOAD,
@@ -67,10 +70,13 @@ typedef struct test_context_s {
     uint32_t last_video_ram_mask;
     tape_config_t last_tape;
     bool last_tape_enabled;
+    bool last_superpet_io;
     uint32_t last_checksum_start;
     uint32_t last_checksum_end;
     uint32_t last_checksum_fix;
     uint32_t last_checksum_value;
+    uint8_t vrom[TEST_VROM_SIZE];
+    uint8_t vrom_written[TEST_VROM_SIZE];
 } test_context_t;
 
 static test_context_t test_ctx;
@@ -115,6 +121,25 @@ static void test_on_load(void* context, const char* filename, uint32_t address) 
     strncpy(ctx->last_load_file, filename, sizeof(ctx->last_load_file) - 1);
     ctx->last_load_file[sizeof(ctx->last_load_file) - 1] = '\0';
     ctx->last_load_address = address;
+
+    // Track VROM BRAM coverage when validating the shipped config.yaml against media.
+    if (mounted_image_root != NULL &&
+        address >= ECONOPET_WB_BRAM_BASE_ADDR &&
+        address < ECONOPET_WB_BRAM_BASE_ADDR + TEST_VROM_SIZE) {
+        const uint32_t offset = address - ECONOPET_WB_BRAM_BASE_ADDR;
+
+        char rom_path[PATH_MAX];
+        snprintf(rom_path, sizeof(rom_path), "%s%s", mounted_image_root, filename);
+        FILE* const rom = fopen(rom_path, "rb");
+        ck_assert_msg(rom != NULL, "Configured character ROM '%s' is missing", rom_path);
+        const size_t bytes_read = fread(ctx->vrom + offset, 1, TEST_VROM_SIZE - offset, rom);
+        uint8_t extra = 0;
+        const size_t overflow = fread(&extra, 1, 1, rom);
+        fclose(rom);
+        ck_assert_uint_gt(bytes_read, 0u);
+        ck_assert_uint_eq(overflow, 0u);
+        memset(ctx->vrom_written + offset, 1, bytes_read);
+    }
 }
 
 // Records the destination and decoded byte count of the last patch action.
@@ -132,6 +157,24 @@ static void test_on_copy(void* context, uint32_t source, uint32_t destination, u
     ctx->last_copy_source = source;
     ctx->last_copy_dest = destination;
     ctx->last_copy_length = length;
+
+    // Mirror VROM BRAM state when validating copy actions overlapping character ROM BRAM.
+    const uint64_t bram_start = ECONOPET_WB_BRAM_BASE_ADDR;
+    const uint64_t bram_end = bram_start + TEST_VROM_SIZE;
+    const bool src_overlaps = (uint64_t)source < bram_end && (uint64_t)source + length > bram_start;
+    const bool dst_overlaps = (uint64_t)destination < bram_end && (uint64_t)destination + length > bram_start;
+    if (mounted_image_root != NULL && (src_overlaps || dst_overlaps)) {
+        ck_assert_uint_ge(source, ECONOPET_WB_BRAM_BASE_ADDR);
+        ck_assert_uint_ge(destination, ECONOPET_WB_BRAM_BASE_ADDR);
+        const uint32_t src_offset = source - ECONOPET_WB_BRAM_BASE_ADDR;
+        const uint32_t dst_offset = destination - ECONOPET_WB_BRAM_BASE_ADDR;
+        ck_assert_uint_le(src_offset, TEST_VROM_SIZE);
+        ck_assert_uint_le(dst_offset, TEST_VROM_SIZE);
+        ck_assert_uint_le(length, TEST_VROM_SIZE - src_offset);
+        ck_assert_uint_le(length, TEST_VROM_SIZE - dst_offset);
+        memmove(ctx->vrom + dst_offset, ctx->vrom + src_offset, length);
+        memmove(ctx->vrom_written + dst_offset, ctx->vrom_written + src_offset, length);
+    }
 }
 
 // Records a mount request and checks media existence during shipped-config tests.
@@ -164,6 +207,7 @@ static void test_on_set_options(void* context, options_t* options) {
     ctx->last_video_ram_mask = options->video_ram_mask;
     ctx->last_tape = options->tape;
     ctx->last_tape_enabled = options->tape_enabled;
+    ctx->last_superpet_io = options->superpet_io;
 }
 
 // Records the range, fix address, and target checksum of the last checksum action.
@@ -856,19 +900,43 @@ START_TEST(test_validate_sdcard_config_yaml) {
     ck_assert_int_eq(menu_config_find_id("pet-80xx-60hz"), 3);
     ck_assert_int_eq(menu_config_find_id("missing-id"), -1);
 
-    // Load each configuration and require all referenced disk images to exist.
+    // Load each configuration across both keyboard models and verify media and 4 KiB VROM coverage.
+    const pet_keyboard_model_t saved_keyboard_model = sys_state.pet_keyboard_model;
+    static const pet_keyboard_model_t keyboard_models[] = {
+        pet_keyboard_model_graphics,
+        pet_keyboard_model_business,
+    };
     mounted_image_root = media_root;
-    for (int i = 0; i < num_configs; i++) {
-        memset(&test_ctx, 0, sizeof(test_ctx));
-        parse_config_file("/config.yaml", &config_sink, i);
-        
-        // Should have entered and exited all configs up to and including target
-        ck_assert_int_eq(test_ctx.config_enter_count, num_configs);
-        ck_assert_int_eq(test_ctx.config_exit_count, num_configs);
-        
-        // Should have a valid config name
-        ck_assert_int_gt(strlen(test_ctx.last_config_name), 0);
+    for (size_t k = 0; k < count_of(keyboard_models); ++k) {
+        sys_state.pet_keyboard_model = keyboard_models[k];
+        for (int i = 0; i < num_configs; i++) {
+            memset(&test_ctx, 0, sizeof(test_ctx));
+            memset(test_ctx.vrom, 0xa5, sizeof(test_ctx.vrom));
+            parse_config_file("/config.yaml", &config_sink, i);
+            
+            // Should have entered and exited all configs up to and including target
+            ck_assert_int_eq(test_ctx.config_enter_count, num_configs);
+            ck_assert_int_eq(test_ctx.config_exit_count, num_configs);
+            
+            // Should have a valid config name
+            ck_assert_int_gt(strlen(test_ctx.last_config_name), 0);
+
+            // Every shipped profile must initialize all 4 KiB of character VROM BRAM so TA13=1
+            // or stale SuperPET glyphs cannot leak across configurations.
+            for (size_t offset = 0; offset < TEST_VROM_SIZE; ++offset) {
+                ck_assert_msg(test_ctx.vrom_written[offset] != 0u,
+                              "Config %d left VROM byte 0x%03zx uninitialized", i, offset);
+            }
+            if (test_ctx.last_superpet_io) {
+                ck_assert(memcmp(test_ctx.vrom, test_ctx.vrom + TEST_VROM_HALF_SIZE,
+                                 TEST_VROM_HALF_SIZE) != 0);
+            } else {
+                ck_assert_mem_eq(test_ctx.vrom, test_ctx.vrom + TEST_VROM_HALF_SIZE,
+                                 TEST_VROM_HALF_SIZE);
+            }
+        }
     }
+    sys_state.pet_keyboard_model = saved_keyboard_model;
     mounted_image_root = NULL;
     
     // Clean up

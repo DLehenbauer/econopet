@@ -130,6 +130,37 @@ typedef struct action_context_s {
     system_state_t* system_state;
 } action_context_t;
 
+/** Stream a required configuration ROM into PET memory, halting on file errors. */
+void action_load(void* const context, const char* filename, uint32_t address) {
+    (void)context;
+    log_debug("0x%04" PRIx32, address);
+    FILE* const file = sd_open(filename, "rb");
+
+    uint8_t* temp_buffer = acquire_temp_buffer();
+    size_t bytes_read;
+    uint8_t checksum = 0;
+    while ((bytes_read = fread(temp_buffer, 1, TEMP_BUFFER_SIZE, file)) > 0) {
+        checksum_add(temp_buffer, bytes_read, &checksum);
+        spi_write(address, temp_buffer, bytes_read);
+        address += bytes_read;
+    }
+    const bool read_failed = ferror(file) != 0;
+    release_temp_buffer(&temp_buffer);
+    const bool close_failed = fclose(file) != 0;
+    if (read_failed || close_failed) {
+        fatal("Failed to read file '%s'", filename);
+    }
+
+    log_debug("-%04" PRIx32 ": %s ($%02x)", address - 1, filename, checksum);
+}
+
+void action_patch(void* context, uint32_t address, const binary_t* binary) {
+    (void)context;
+
+    log_debug("0x%04" PRIx32 ": patching %zu bytes", address, binary->size);
+    spi_write(address, binary->data, binary->size);
+}
+
 void action_copy(void* context, uint32_t source, uint32_t destination, uint32_t length) {
     (void)context;
 
@@ -154,45 +185,6 @@ void action_copy(void* context, uint32_t source, uint32_t destination, uint32_t 
     }
 
     release_temp_buffer(&temp_buffer);
-}
-
-/** Stream a required configuration ROM into PET memory, halting on file errors. */
-void action_load(void* const context, const char* filename, uint32_t address) {
-    (void)context;
-    log_debug("0x%04" PRIx32, address);
-    const uint32_t start_address = address;
-    FILE* const file = sd_open(filename, "rb");
-
-    uint8_t* temp_buffer = acquire_temp_buffer();
-    size_t bytes_read;
-    uint8_t checksum = 0;
-    while ((bytes_read = fread(temp_buffer, 1, TEMP_BUFFER_SIZE, file)) > 0) {
-        checksum_add(temp_buffer, bytes_read, &checksum);
-        spi_write(address, temp_buffer, bytes_read);
-        address += bytes_read;
-    }
-    const bool read_failed = ferror(file) != 0;
-    release_temp_buffer(&temp_buffer);
-    const bool close_failed = fclose(file) != 0;
-    if (read_failed || close_failed) {
-        fatal("Failed to read file '%s'", filename);
-    }
-
-    // Mirror 2 KiB character ROMs into the upper half of the 4 KiB VROM BRAM so
-    // undecoded TA13/A11 matches real 2 KiB ROM hardware and clears prior 4 KiB glyphs.
-    const uint32_t half_bram = 1u << (ECONOPET_BRAM_ADDR_WIDTH - 1u);
-    if (start_address == ECONOPET_WB_BRAM_BASE_ADDR && address - start_address == half_bram) {
-        action_copy(context, start_address, start_address + half_bram, half_bram);
-    }
-
-    log_debug("-%04" PRIx32 ": %s ($%02x)", address - 1, filename, checksum);
-}
-
-void action_patch(void* context, uint32_t address, const binary_t* binary) {
-    (void)context;
-
-    log_debug("0x%04" PRIx32 ": patching %zu bytes", address, binary->size);
-    spi_write(address, binary->data, binary->size);
 }
 
 void action_set_options(void* context, options_t* options) {
