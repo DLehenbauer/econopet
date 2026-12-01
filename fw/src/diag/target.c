@@ -140,7 +140,13 @@ bool diag_target_prepare_pet_prg(const uint8_t* const prg, const size_t prg_size
         return false;
     }
 
-    // Require the load-initialized flag to belong to this PRG, not stale SRAM.
+    // Require a $0401 BASIC stub and a load-initialized flag from this PRG, not stale SRAM.
+    const bool valid_start = prg != NULL && prg_size > 2u &&
+                             (((uint16_t)prg[0] | ((uint16_t)prg[1] << 8)) == TARGET_DIAG_PRG_LOAD_ADDR);
+    if (!valid_start) {
+        snprintf(error_out, error_size, "failed to load target PRG (%zu bytes)", prg_size);
+        return false;
+    }
     spi_write_at(TARGET_DIAG_HOST_FLAGS_ADDR, UINT8_MAX);
     if (!load_prg_bytes_bounded(prg, prg_size, TARGET_DIAG_RAM_END) ||
         spi_read_at(TARGET_DIAG_HOST_FLAGS_ADDR) != TARGET_DIAG_HOST_STANDALONE) {

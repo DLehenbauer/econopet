@@ -21,10 +21,11 @@ function(add_rom_header TARGET INPUT_BIN OUTPUT_HEADER)
     # Get the directory containing this file (where BinToHeader.cmake lives)
     get_filename_component(CMAKE_MODULE_DIR "${CMAKE_CURRENT_FUNCTION_LIST_FILE}" DIRECTORY)
 
-    # Ensure output directory exists and reuse one custom command per header stem in a directory.
+    # Ensure output directory exists and reuse one custom command per exact output header path.
     get_filename_component(OUTPUT_DIR "${OUTPUT_HEADER}" DIRECTORY)
     get_filename_component(STEM "${OUTPUT_HEADER}" NAME_WE)
-    set(ROM_TARGET "econopet_rom_${STEM}")
+    string(MD5 HEADER_ID "${OUTPUT_HEADER}")
+    set(ROM_TARGET "econopet_rom_${STEM}_${HEADER_ID}")
 
     if(NOT TARGET "${ROM_TARGET}")
         add_custom_command(
@@ -42,6 +43,7 @@ function(add_rom_header TARGET INPUT_BIN OUTPUT_HEADER)
     endif()
 
     # Order generation before compilation and add the generated header as a source dependency.
+    set_source_files_properties("${OUTPUT_HEADER}" PROPERTIES GENERATED TRUE)
     add_dependencies(${TARGET} "${ROM_TARGET}")
     target_sources(${TARGET} PRIVATE "${OUTPUT_HEADER}")
 endfunction()

@@ -344,10 +344,11 @@ bool diag_target_prepare_pet_prg(const uint8_t* prg, size_t prg_size, char* erro
     ++target_prepare_calls;
     ck_assert(profile_loaded);
     ck_assert_ptr_nonnull(prg);
-    ck_assert_uint_gt(prg_size, 2u + TARGET_DIAG_HOST_FLAGS_ADDR - 0x0401u);
-    ck_assert_uint_eq(prg[0], 0x01u);
-    ck_assert_uint_eq(prg[1], 0x04u);
-    ck_assert_uint_eq(prg[2u + TARGET_DIAG_HOST_FLAGS_ADDR - 0x0401u], TARGET_DIAG_HOST_STANDALONE);
+    ck_assert_uint_gt(prg_size, 2u + TARGET_DIAG_HOST_FLAGS_ADDR - TARGET_DIAG_PRG_LOAD_ADDR);
+    ck_assert_uint_le(prg_size, 2u + TARGET_DIAG_RAM_END - TARGET_DIAG_PRG_LOAD_ADDR);
+    ck_assert_uint_eq(prg[0], (uint8_t)TARGET_DIAG_PRG_LOAD_ADDR);
+    ck_assert_uint_eq(prg[1], (uint8_t)(TARGET_DIAG_PRG_LOAD_ADDR >> 8));
+    ck_assert_uint_eq(prg[2u + TARGET_DIAG_HOST_FLAGS_ADDR - TARGET_DIAG_PRG_LOAD_ADDR], TARGET_DIAG_HOST_STANDALONE);
     target_prepare_saw_mounts = true;
     for (size_t slot = 0; slot < count_of(mounted); ++slot) {
         target_prepare_saw_mounts = target_prepare_saw_mounts && mounted[slot] &&

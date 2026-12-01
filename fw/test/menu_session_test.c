@@ -387,16 +387,23 @@ START_TEST(test_load_prg_valid_and_ram_boundary) {
     prepare_guest();
     const uint16_t start = _i == 0 ? 0x1234u : VIDEO_RAM_ADDRESS - 3u;
     const uint8_t prg[] = {(uint8_t)start, (uint8_t)(start >> 8), 0x55u, 0xaau, 0x42u};
-    test_register_binary_file("/prg/valid.prg", prg, sizeof(prg), false);
-    ck_assert(load_prg("/prg/valid.prg"));
-    ck_assert_mem_eq(mock_ram + start, prg + 2, sizeof(prg) - 2u);
     const uint16_t end = start + sizeof(prg) - 2u;
-    for (uint16_t addr = 0x2au; addr <= 0x2fu; addr += 2u) {
-        ck_assert_uint_eq(mock_ram[addr], (uint8_t)end);
-        ck_assert_uint_eq(mock_ram[addr + 1u], end >> 8);
+    test_register_binary_file("/prg/valid.prg", prg, sizeof(prg), false);
+    for (unsigned via_buffer = 0u; via_buffer < 2u; ++via_buffer) {
+        memset(mock_ram + start, 0u, sizeof(prg) - 2u);
+        memset(mock_ram + 0x2au, 0u, 6u);
+        memset(mock_ram + 0xc9u, 0u, 2u);
+        ck_assert(via_buffer != 0u
+                      ? load_prg_bytes_bounded(prg, sizeof(prg), VIDEO_RAM_ADDRESS)
+                      : load_prg("/prg/valid.prg"));
+        ck_assert_mem_eq(mock_ram + start, prg + 2, sizeof(prg) - 2u);
+        for (uint16_t addr = 0x2au; addr <= 0x2fu; addr += 2u) {
+            ck_assert_uint_eq(mock_ram[addr], (uint8_t)end);
+            ck_assert_uint_eq(mock_ram[addr + 1u], end >> 8);
+        }
+        ck_assert_uint_eq(mock_ram[0xc9u], (uint8_t)end);
+        ck_assert_uint_eq(mock_ram[0xcau], end >> 8);
     }
-    ck_assert_uint_eq(mock_ram[0xc9u], (uint8_t)end);
-    ck_assert_uint_eq(mock_ram[0xcau], end >> 8);
     ck_assert_uint_eq(test_open_file_count(), 0u);
 }
 END_TEST
@@ -510,7 +517,7 @@ START_TEST(test_target_prepare_and_cycles) {
         "      - action: patch\n        address: %u\n        hex: \"%s\"\n",
         columns, target_ready_address, _i == 2 ? "0000000000000000" : signature);
     test_register_file("/config.yaml", config);
-    const uint16_t load_address = _i == 6 ? TARGET_DIAG_RAM_END : 0x0401u;
+    const uint16_t load_address = _i == 6 ? TARGET_DIAG_RAM_END : (_i == 11 ? 0x0402u : 0x0401u);
     // Match the real BASIC SYS1038 launcher, initialized host flag, and first executable byte.
     uint8_t prg[] = {
         (uint8_t)load_address, (uint8_t)(load_address >> 8),
@@ -518,6 +525,11 @@ START_TEST(test_target_prepare_and_cycles) {
         TARGET_DIAG_HOST_STANDALONE, 0x60u,
     };
     if (_i == 8) prg[2u + TARGET_DIAG_HOST_FLAGS_ADDR - 0x0401u] = TARGET_DIAG_HOST_ATTACHED;
+    if (_i == 11) {
+        prg[2u + TARGET_DIAG_HOST_FLAGS_ADDR - 0x0402u] = TARGET_DIAG_HOST_STANDALONE;
+        mock_ram[0x0402u] = 0xa5u;
+        mock_ram[TARGET_DIAG_HOST_FLAGS_ADDR] = 0x5au;
+    }
     const uint8_t* const prg_arg = _i == 4 ? NULL : prg;
     const size_t prg_size = _i == 4 ? 0u : (_i == 7 ? 2u + TARGET_DIAG_HOST_FLAGS_ADDR - 0x0401u : count_of(prg));
     mock_cpu_set_run_callback(reach_target_ready);
@@ -547,6 +559,10 @@ START_TEST(test_target_prepare_and_cycles) {
         ck_assert(!prepared);
         ck_assert_ptr_nonnull(strstr(error, _i == 2 ? "unsupported" : _i == 3 ? "READY" :
                                            _i == 5 ? "requires 32 KiB" : _i == 9 ? "geometry" : "failed to load"));
+        if (_i == 11) {
+            ck_assert_uint_eq(mock_ram[0x0402u], 0xa5u);
+            ck_assert_uint_eq(mock_ram[TARGET_DIAG_HOST_FLAGS_ADDR], 0x5au);
+        }
         return;
     }
     ck_assert(prepared);
@@ -623,7 +639,7 @@ Suite* menu_session_fatal_suite(void) {
     tcase_add_checked_fixture(test, setup, teardown);
     tcase_add_test(test, test_diag_config_preserves_mode_and_ignores_mounts);
     tcase_add_test_raise_signal(test, test_diag_config_missing_rom_is_fatal, SIGABRT);
-    tcase_add_loop_test(test, test_target_prepare_and_cycles, 0, 11);
+    tcase_add_loop_test(test, test_target_prepare_and_cycles, 0, 12);
     suite_add_tcase(suite, test);
     return suite;
 }

@@ -50,10 +50,11 @@ uint16_t diag_target_mailbox_address(void);
 bool diag_target_read_mailbox(diag_target_snapshot_t* out);
 
 /**
- * Boot supported BASIC 2/4 ROMs to READY, load an embedded PRG buffer containing
- * zero host flags at $040D, patch attachment, initialize the mailbox and queue
- * RUN while halted. Requires 32 KiB base RAM. Apply the profile and mount media
- * first. Return false with a descriptive error if preparation cannot complete.
+ * Boot supported BASIC 2/4 ROMs to READY, load an embedded $0401 PRG buffer
+ * containing zero host flags at $040D, patch attachment, initialize the mailbox
+ * and queue RUN while halted. Requires 32 KiB base RAM. Apply the profile and
+ * mount media first. Return false with a descriptive error if preparation
+ * cannot complete.
  */
 bool diag_target_prepare_pet_prg(const uint8_t* prg, size_t prg_size, char* error_out, size_t error_size);
 

@@ -23,7 +23,9 @@
 static const uint8_t drive_test_prg[] = {
 #include "diag/drive_test_prg.h"
 };
-_Static_assert(sizeof(drive_test_prg) > 2u, "drive-test.prg payload must be non-empty");
+_Static_assert(sizeof(drive_test_prg) > 2u &&
+                   sizeof(drive_test_prg) <= 2u + (TARGET_DIAG_RAM_END - TARGET_DIAG_PRG_LOAD_ADDR),
+               "drive-test.prg must be non-empty and fit in PET base RAM from $0401 below $8000");
 
 /**
  * Per-case host backstop timeout in microseconds (240 seconds).

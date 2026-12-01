@@ -58,7 +58,7 @@ bool load_prg_bytes_bounded(const uint8_t* const prg, const size_t prg_size, con
     // Validate the full destination range before touching SRAM or BASIC pointers.
     const uint32_t dest = (uint32_t)prg[0] | ((uint32_t)prg[1] << 8);
     const size_t payload_size = prg_size - 2u;
-    if (dest + payload_size > end_limit) {
+    if (dest >= end_limit || payload_size > (size_t)(end_limit - dest)) {
         return false;
     }
 

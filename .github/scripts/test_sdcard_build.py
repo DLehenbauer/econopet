@@ -68,16 +68,24 @@ class SdcardBuildTests(unittest.TestCase):
     def test_sdcard_configures_without_prgs_target(self):
         """Allow SD-card configuration when standalone PET programs are disabled."""
         with tempfile.TemporaryDirectory() as directory:
-            build = Path(directory) / "build"
+            root = Path(directory)
+            build = root / "build"
+            bootloader = root / "bootloader.uf2"
+            bootloader.write_bytes(b"bootloader")
             result = subprocess.run(
                 ["cmake", "-S", str(ROOT), "-B", str(build), "-G", "Ninja",
-                 f"-DECONOPET_MEDIA_DIR={Path(directory) / 'media'}",
-                 "-DBUILD_ROM=OFF", "-DBUILD_FPGA=OFF", "-DBUILD_FIRMWARE=OFF",
+                 f"-DECONOPET_MEDIA_DIR={root / 'media'}",
+                 f"-DBOOTLOADER_UF2={bootloader}",
+                 "-DBUILD_ROM=OFF", "-DBUILD_FPGA=ON", "-DBUILD_FIRMWARE=ON",
                  "-DBUILD_BOOTLOADER=OFF", "-DBUILD_TESTS=OFF", "-DBUILD_SYSTEM_TESTS=OFF",
                  "-DBUILD_PRGS=OFF", "-DBUILD_SDCARD=ON"],
                 capture_output=True, text=True, timeout=120,
             )
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            ninja = (build / "build.ninja").read_text()
+            self.assertIn("build sdcard_project:", ninja)
+            self.assertNotIn("prgs_project", ninja)
+            self.assertNotIn("DRIVE_TEST_PRG", ninja)
 
     def test_incremental_package_refreshes_and_removes_assets(self):
         """Refresh all asset classes and discover ROM changes at build time."""
