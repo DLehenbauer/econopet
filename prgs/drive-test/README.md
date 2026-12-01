@@ -4,14 +4,13 @@
 run independently in VICE. The PRG target alone does not install an SD-card
 asset or register a firmware diagnostic.
 
-With the separate SD-card packaging and firmware Drive Test integration,
-the program is installed at `/test/drive-test.prg` and launched from the
-EconoPET serial terminal CLI via `test drive [count]`. That integration
-creates temporary zero-filled D64/D80/D82 scratch images in `/test/tmp`,
-loads the `pet-80xx-60hz` (8032) profile, mounts all eight slots on devices 8
-through 11 (drives 0 and 1), runs the program while monitoring its `$7FF0`
-target mailbox on the HDMI diagnostic display, and removes `/test/tmp` on pass
-or fail.
+With the firmware Drive Test integration, `drive-test.prg` is embedded directly
+in firmware flash and launched from the EconoPET serial terminal CLI via
+`test drive [count]`. That integration creates temporary zero-filled
+D64/D80/D82 scratch images in `/tmp`, loads the `pet-80xx-60hz` (8032) profile,
+mounts all eight slots on devices 8 through 11 (drives 0 and 1), stages the
+embedded program into PET SRAM, runs it while monitoring its `$7FF0` target
+mailbox on the HDMI diagnostic display, and removes `/tmp` on pass or fail.
 
 The current executable full-formats all eight
 images, then creates and reads slot-unique 16-byte and 512-byte sequential
@@ -232,10 +231,9 @@ separate qualification.
 ## Build and VICE vetting
 
 `cmake --build --preset prgs` builds `build/prgs/drive-test/bin/drive-test.prg`.
-The separate SD-card integration installs it at `/test/drive-test.prg`.
-Scratch disk images are generated in a temporary directory during VICE vetting
-and, with the firmware diagnostic integration, on the MCU during `test drive`
-(under `/test/tmp`).
+The firmware build also compiles and embeds `drive-test.prg` directly into
+flash. Scratch disk images are generated in a temporary directory during VICE
+vetting and on the MCU under `/tmp` during `test drive`.
 
 To vet `drive-test.prg` against the pinned PET ROM 4 and 4040/8050/8250 drive
 ROMs in headless VICE:

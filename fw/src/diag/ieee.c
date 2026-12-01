@@ -19,7 +19,7 @@
 #include "system/system.h"
 
 /** Unformatted zero-filled D64 scratch container cycled across slots 0..7 in Suite 2. */
-#define IEEE_DIAG_SCRATCH_PATH (DIAG_SCRATCH_TMP_DIR "/ieee-iso.d64")
+#define IEEE_DIAG_SCRATCH_PATH (DIAG_SCRATCH_DIR "/ieee-iso.d64")
 
 /** Total virtual drive slots across units 8..11 and drives 0..1. */
 #define IEEE_DIAG_SLOT_COUNT 8u
@@ -1163,7 +1163,7 @@ static void case_isolation_hot_park_and_restore(const void* const context) {
     verify_cpu_physical_loopback("post-hot-unmount loopback", 0x69u);
 }
 
-/** Drain storage, unmount existing disks, purge /test/tmp, and create a fresh unmounted scratch D64. */
+/** Drain storage, unmount existing disks, purge /tmp, and create a fresh unmounted scratch D64. */
 static bool ieee_prepare(char* const error_out, const size_t error_size) {
     pet_wait_for_storage_idle();
     set_cpu(CPU_HALT);
@@ -1179,7 +1179,7 @@ static bool ieee_prepare(char* const error_out, const size_t error_size) {
     if (!diag_scratch_purge(error_out, error_size)) {
         return false;
     }
-    if (!diag_scratch_ensure_dirs(error_out, error_size)) {
+    if (!diag_scratch_ensure_dir(error_out, error_size)) {
         return false;
     }
     if (!diskimage_create_file(IEEE_DIAG_SCRATCH_PATH, diskimage_type_d64)) {
@@ -1189,7 +1189,7 @@ static bool ieee_prepare(char* const error_out, const size_t error_size) {
     return true;
 }
 
-/** Reset IFC/snooped shadows, flush any aborted scratch session, unmount, and purge /test/tmp. */
+/** Reset IFC/snooped shadows, flush any aborted scratch session, unmount, and purge /tmp. */
 static bool ieee_cleanup(char* const error_out, const size_t error_size) {
     // Pulse RESB/IFC so a Suite 2 case that failed mid-handshake releases snooped
     // virtual ATN/DAV lines before resetting and unmounting the disposable scratch disk.

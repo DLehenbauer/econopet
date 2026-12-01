@@ -23,7 +23,7 @@ extern "C" {
 }
 
 namespace {
-constexpr const char* ScratchD64Path = "/test/tmp/ieee-iso.d64";
+constexpr const char* ScratchD64Path = "/tmp/ieee-iso.d64";
 
 // Sample PCB loopback every half PHI2 cycle (32 sys_clock ticks = 2x Nyquist over 1 MHz PHI2).
 constexpr econopet::Cycles LoopbackSamplePeriod{32};
@@ -70,11 +70,11 @@ extern const diag_plan_t diag_plan_drive = {
 
 bool __wrap_menu_browser_abandon_scan(void) { return true; }
 void __wrap_pet_wait_for_storage_idle(void) {}
-bool __wrap_diag_scratch_ensure_dirs(char*, size_t) { return true; }
+bool __wrap_diag_scratch_ensure_dir(char*, size_t) { return true; }
 
 bool __wrap_diag_scratch_purge(char* error_out, size_t error_size) {
     if (ieee_drive_enabled()) {
-        std::snprintf(error_out, error_size, "attempted to purge /test/tmp while virtual drive remained mounted");
+        std::snprintf(error_out, error_size, "attempted to purge /tmp while virtual drive remained mounted");
         return false;
     }
     if (test_file_registered(ScratchD64Path)) {

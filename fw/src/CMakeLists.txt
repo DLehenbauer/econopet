@@ -227,6 +227,15 @@ add_6502_blob_header(${FW_EXECUTABLE_NAME}
     ${CMAKE_CURRENT_BINARY_DIR}/diag/ieee_worker_blob.h
 )
 
+# Compile and embed the CC65 6502 PET target program for 'test drive'.
+add_subdirectory("${PRGS_DIR}/drive-test"
+    "${CMAKE_CURRENT_BINARY_DIR}/drive-test-prg" EXCLUDE_FROM_ALL)
+add_rom_header(${FW_EXECUTABLE_NAME}
+    "${CMAKE_CURRENT_BINARY_DIR}/drive-test-prg/bin/drive-test.prg"
+    "${CMAKE_CURRENT_BINARY_DIR}/diag/drive_test_prg.h"
+    drive-test-prg
+)
+
 # Generate version header in build directory
 add_version_header(${FW_EXECUTABLE_NAME})
 

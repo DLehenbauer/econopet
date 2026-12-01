@@ -105,8 +105,8 @@ bool diag_target_read_mailbox(diag_target_snapshot_t* const out) {
     return true;
 }
 
-/** Reset and boot the loaded profile, then stage the PRG with the CPU halted and "RUN\r" queued. */
-bool diag_target_prepare_pet_prg(const char* const prg_path,
+/** Reset and boot the loaded profile, then stage the PRG buffer with the CPU halted and "RUN\r" queued. */
+bool diag_target_prepare_pet_prg(const uint8_t* const prg, const size_t prg_size,
                                  char* const error_out, const size_t error_size) {
     // Reset only after profile loading and media mounting so enabled IEEE pins are parked.
     pet_reset();
@@ -142,9 +142,9 @@ bool diag_target_prepare_pet_prg(const char* const prg_path,
 
     // Require the load-initialized flag to belong to this PRG, not stale SRAM.
     spi_write_at(TARGET_DIAG_HOST_FLAGS_ADDR, UINT8_MAX);
-    if (!load_prg_bounded(prg_path, TARGET_DIAG_RAM_END) ||
+    if (!load_prg_bytes_bounded(prg, prg_size, TARGET_DIAG_RAM_END) ||
         spi_read_at(TARGET_DIAG_HOST_FLAGS_ADDR) != TARGET_DIAG_HOST_STANDALONE) {
-        snprintf(error_out, error_size, "failed to load '%s'", prg_path);
+        snprintf(error_out, error_size, "failed to load target PRG (%zu bytes)", prg_size);
         return false;
     }
 

@@ -25,7 +25,7 @@
 #include "system/system.h"
 
 #define IEEE_FS_TEST_CARD_BYTES (4u * 1024u * 1024u)
-#define IEEE_FS_SCRATCH_PATH "/test/tmp/ieee-iso.d64"
+#define IEEE_FS_SCRATCH_PATH "/tmp/ieee-iso.d64"
 
 static blockdevice_t* card;
 static filesystem_t* fat;
@@ -184,16 +184,15 @@ static void setup(void) {
     ck_assert_int_eq(fat->format(fat, card), 0);
     ck_assert(sd_mount_root());
 
-    ck_assert_int_eq(mkdir("/test", 0777), 0);
-    ck_assert_int_eq(mkdir("/test/tmp", 0777), 0);
+    ck_assert_int_eq(mkdir("/tmp", 0777), 0);
 
-    FILE* const keep = fopen("/test/drive-test.prg", "wb");
+    FILE* const keep = fopen("/config.yaml", "wb");
     ck_assert_ptr_nonnull(keep);
     static const uint8_t marker = 0xa5u;
     ck_assert_uint_eq(fwrite(&marker, 1, 1, keep), 1u);
     ck_assert_int_eq(fclose(keep), 0);
 
-    FILE* const stale = fopen("/test/tmp/stale.bin", "wb");
+    FILE* const stale = fopen("/tmp/stale.bin", "wb");
     ck_assert_ptr_nonnull(stale);
     ck_assert_uint_eq(fwrite(&marker, 1, 1, stale), 1u);
     ck_assert_int_eq(fclose(stale), 0);
@@ -220,15 +219,15 @@ static void teardown(void) {
     ck_assert_uint_eq(leaked, 0u);
 }
 
-/** Verify prepare purges stale /test/tmp files, creates a zero-filled D64 without resetting user drives, and cleanup removes /test/tmp. */
+/** Verify prepare purges stale /tmp files, creates a zero-filled D64 without resetting user drives, and cleanup removes /tmp. */
 START_TEST(test_ieee_prepare_and_cleanup_lifecycle_without_drive_reset) {
     char error[DIAG_MESSAGE_MAX] = "";
     ck_assert(diag_plan_ieee.prepare(error, sizeof(error)));
     ck_assert_uint_eq(reset_calls, 0u);
     ck_assert_uint_eq(unmount_calls, 1u);
     ck_assert_uint_eq(bp_clear_calls, 1u);
-    ck_assert(path_is_absent("/test/tmp/stale.bin"));
-    ck_assert(path_is_file_of_size("/test/drive-test.prg", 1));
+    ck_assert(path_is_absent("/tmp/stale.bin"));
+    ck_assert(path_is_file_of_size("/config.yaml", 1));
     ck_assert(path_is_file_of_size(IEEE_FS_SCRATCH_PATH, DISKIMAGE_D64_SIZE));
 
     FILE* const d64 = fopen(IEEE_FS_SCRATCH_PATH, "rb");
@@ -244,12 +243,12 @@ START_TEST(test_ieee_prepare_and_cleanup_lifecycle_without_drive_reset) {
     ck_assert(diag_plan_ieee.cleanup(error, sizeof(error)));
     ck_assert_uint_eq(reset_calls, 1u);
     ck_assert_uint_eq(unmount_calls, 2u);
-    ck_assert(path_is_absent("/test/tmp"));
-    ck_assert(path_is_file_of_size("/test/drive-test.prg", 1));
+    ck_assert(path_is_absent("/tmp"));
+    ck_assert(path_is_file_of_size("/config.yaml", 1));
 }
 END_TEST
 
-/** Active user-drive work rejected by ieee_drive_unmount_all() must abort prepare without resetting or purging /test/tmp. */
+/** Active user-drive work rejected by ieee_drive_unmount_all() must abort prepare without resetting or purging /tmp. */
 START_TEST(test_ieee_prepare_preserves_busy_user_drive_without_reset) {
     char error[DIAG_MESSAGE_MAX] = "";
     unmount_succeeds = false;
@@ -257,7 +256,7 @@ START_TEST(test_ieee_prepare_preserves_busy_user_drive_without_reset) {
     ck_assert(!diag_plan_ieee.prepare(error, sizeof(error)));
     ck_assert_ptr_nonnull(strstr(error, "could not unmount existing IEEE disks"));
     ck_assert_uint_eq(reset_calls, 0u);
-    ck_assert(path_is_file_of_size("/test/tmp/stale.bin", 1));
+    ck_assert(path_is_file_of_size("/tmp/stale.bin", 1));
 }
 END_TEST
 

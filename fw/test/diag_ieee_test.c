@@ -20,7 +20,7 @@
 #include "system/system.h"
 
 #define STEP_SLICE_CYCLES 256u
-#define SCRATCH_D64_PATH "/test/tmp/ieee-iso.d64"
+#define SCRATCH_D64_PATH "/tmp/ieee-iso.d64"
 #define STP_OPCODE 0xdbu
 
 static m6502_t cpu;

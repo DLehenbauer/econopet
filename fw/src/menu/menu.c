@@ -38,6 +38,36 @@ static void menu_prepare_service(void) {
     ieee_drive_task();
 }
 
+/** Advance BASIC VARTAB/ARYTAB/STREND ($2A..$2F) and KERNAL EAL/EAH ($C9..$CA) past a loaded PRG. */
+static void publish_prg_end(const uint16_t end_addr) {
+    for (uint16_t zp = 0x2au; zp <= 0x2fu; zp += 2u) {
+        spi_write_at(zp, (uint8_t)(end_addr & 0xffu));
+        spi_write_at(zp + 1u, (uint8_t)(end_addr >> 8));
+    }
+    spi_write_at(0xc9u, (uint8_t)(end_addr & 0xffu));
+    spi_write_at(0xcau, (uint8_t)(end_addr >> 8));
+}
+
+bool load_prg_bytes_bounded(const uint8_t* const prg, const size_t prg_size, const uint16_t end_limit) {
+    vet(end_limit <= VIDEO_RAM_ADDRESS, "PRG load limit must not exceed base SRAM");
+    // Require the 2-byte load address header and at least one payload byte.
+    if (prg == NULL || prg_size <= 2u) {
+        return false;
+    }
+
+    // Validate the full destination range before touching SRAM or BASIC pointers.
+    const uint32_t dest = (uint32_t)prg[0] | ((uint32_t)prg[1] << 8);
+    const size_t payload_size = prg_size - 2u;
+    if (dest + payload_size > end_limit) {
+        return false;
+    }
+
+    // Write the PRG payload into PET SRAM and publish its exclusive end address.
+    spi_write(dest, prg + 2u, payload_size);
+    publish_prg_end((uint16_t)(dest + payload_size));
+    return true;
+}
+
 /**
  * Stream a 2-byte-prefixed .prg file into PET base SRAM and update BASIC end pointers.
  *
@@ -87,14 +117,7 @@ bool load_prg_bounded(const char* filename, const uint16_t end_limit) {
         return false;
     }
 
-    // Advance BASIC VARTAB/ARYTAB/STREND ($2A..$2F) and KERNAL EAL/EAH ($C9..$CA) past the loaded bytes.
-    const uint16_t end_addr = (uint16_t)dest;
-    for (uint16_t zp = 0x2au; zp <= 0x2fu; zp += 2u) {
-        spi_write_at(zp, (uint8_t)(end_addr & 0xffu));
-        spi_write_at(zp + 1u, (uint8_t)(end_addr >> 8));
-    }
-    spi_write_at(0xc9u, (uint8_t)(end_addr & 0xffu));
-    spi_write_at(0xcau, (uint8_t)(end_addr >> 8));
+    publish_prg_end((uint16_t)dest);
     return true;
 }
 

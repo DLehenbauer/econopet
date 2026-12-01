@@ -19,8 +19,11 @@
 /** Standard 32K 80-column PET ROM 4 configuration ID required by drive-test.prg. */
 #define DRIVE_DIAG_CONFIG_ID "pet-80xx-60hz"
 
-/** Staged SD-card path of the 6502 IEEE-488 drive qualification program. */
-#define DRIVE_DIAG_PRG_PATH "/test/drive-test.prg"
+/** Pre-compiled CC65 6502 PET target program built from prgs/drive-test/. */
+static const uint8_t drive_test_prg[] = {
+#include "diag/drive_test_prg.h"
+};
+_Static_assert(sizeof(drive_test_prg) > 2u, "drive-test.prg payload must be non-empty");
 
 /**
  * Per-case host backstop timeout in microseconds (240 seconds).
@@ -66,9 +69,9 @@ static const diag_suite_t drive_suites[DRIVE_SUITE_COUNT];
 
 /** Temporary scratch container paths mounted on slots 0..7 during drive qualification. */
 static const char* const scratch_paths[DT_SLOT_COUNT] = {
-    DIAG_SCRATCH_TMP_DIR "/u8d0.d64",  DIAG_SCRATCH_TMP_DIR "/u8d1.d64",  DIAG_SCRATCH_TMP_DIR "/u9d0.d80",
-    DIAG_SCRATCH_TMP_DIR "/u9d1.d80",  DIAG_SCRATCH_TMP_DIR "/u10d0.d82", DIAG_SCRATCH_TMP_DIR "/u10d1.d82",
-    DIAG_SCRATCH_TMP_DIR "/u11d0.d64", DIAG_SCRATCH_TMP_DIR "/u11d1.d64",
+    DIAG_SCRATCH_DIR "/u8d0.d64",  DIAG_SCRATCH_DIR "/u8d1.d64",  DIAG_SCRATCH_DIR "/u9d0.d80",
+    DIAG_SCRATCH_DIR "/u9d1.d80",  DIAG_SCRATCH_DIR "/u10d0.d82", DIAG_SCRATCH_DIR "/u10d1.d82",
+    DIAG_SCRATCH_DIR "/u11d0.d64", DIAG_SCRATCH_DIR "/u11d1.d64",
 };
 
 /** Commodore drive model labels indexed by DT_GEOM_D64/D80/D82. */
@@ -202,7 +205,7 @@ static const diag_target_runner_t drive_runner = {
 };
 
 /**
- * Prepare scratch images, mount all eight slots, and stage /test/drive-test.prg in SRAM.
+ * Prepare scratch images, mount all eight slots, and stage the embedded drive-test.prg in SRAM.
  */
 static bool drive_prepare(char* const error_out, const size_t error_size) {
     // Drain any prior guest disk activity and release mounted user media first.
@@ -229,7 +232,7 @@ static bool drive_prepare(char* const error_out, const size_t error_size) {
     }
 
     // Create fresh scratch containers only after all profile actions have completed.
-    if (!diag_scratch_ensure_dirs(error_out, error_size)) {
+    if (!diag_scratch_ensure_dir(error_out, error_size)) {
         return false;
     }
     for (unsigned slot = 0; slot < DT_SLOT_COUNT; ++slot) {
@@ -249,8 +252,8 @@ static bool drive_prepare(char* const error_out, const size_t error_size) {
         }
     }
 
-    // Boot the 8032 profile to BASIC READY, load /test/drive-test.prg, and arm RUN.
-    if (!diag_target_prepare_pet_prg(DRIVE_DIAG_PRG_PATH, error_out, error_size)) {
+    // Boot the 8032 profile to BASIC READY, load the embedded drive-test.prg, and arm RUN.
+    if (!diag_target_prepare_pet_prg(drive_test_prg, sizeof(drive_test_prg), error_out, error_size)) {
         return false;
     }
 

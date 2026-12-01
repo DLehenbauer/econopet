@@ -64,9 +64,9 @@ typedef struct {
 dos_media_result_t ieee_drive_try_mount(unsigned int slot, const char* filename, ieee_drive_mount_outcome_t* outcome);
 
 /**
- * Mount a root-anchored diagnostic scratch image inside /test/ into slot (0 through 7).
+ * Mount a root-anchored diagnostic scratch image inside /tmp/ into slot (0 through 7).
  *
- * Rejects NULL, relative paths, and any path that escapes or equals /test/
+ * Rejects NULL, relative paths, and any path that escapes or equals /tmp/
  * before or after filesystem alias resolution, keeping user mounts confined to /disk/.
  */
 dos_media_result_t ieee_drive_mount_scratch(unsigned int slot, const char* path);

@@ -10,6 +10,7 @@
 #include <strings.h>
 
 #include "diag/log/log.h"
+#include "diag/scratch.h"
 #include "driver.h"
 #include "fatal.h"
 #include "hardware_contract.h"
@@ -974,16 +975,16 @@ dos_media_result_t ieee_drive_try_mount(const unsigned int slot, const char* con
     return mount_resolved(slot, path, path + prefix_length, outcome);
 }
 
-/** Mount a root-anchored diagnostic scratch image inside /test/ without broadening user mounts. */
+/** Mount a root-anchored diagnostic scratch image inside /tmp/ without broadening user mounts. */
 dos_media_result_t ieee_drive_mount_scratch(const unsigned int slot, const char* const scratch_path) {
-    static const char scratch_prefix[] = "/test/";
+    static const char scratch_prefix[] = DIAG_SCRATCH_DIR "/";
 
     // Require a valid slot index and an explicit root-anchored path.
     if (slot >= count_of(files) || scratch_path == NULL || scratch_path[0] != '/') {
         return DOS_MEDIA_INVALID;
     }
 
-    // Copy and normalize the path in place, rejecting any ".." traversal out of /test/.
+    // Copy and normalize the path in place, rejecting any ".." traversal out of /tmp/.
     static char path[SD_PATH_MAX];
     sd_make_path(path, SD_DIR_NONE, scratch_path);
     const dos_media_result_t resolved = resolve_under_prefix(path, scratch_prefix);
