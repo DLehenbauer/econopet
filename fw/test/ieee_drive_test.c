@@ -767,17 +767,17 @@ START_TEST(test_full_owner_population_and_candidate_overlap) {
 }
 END_TEST
 
-/** User mounts stay inside /disk, while scratch mounts stay inside /test and coexist cleanly. */
+/** User mounts stay inside /disk, while scratch mounts stay inside /tmp and coexist cleanly. */
 START_TEST(test_scratch_mount_confinement_and_coexistence) {
-    // Register fixture images under /test/tmp, /rom, and /disk.
+    // Register fixture images under /tmp, /rom, and /disk.
     uint8_t* const scratch = diskimage_test_make_d64();
-    test_register_binary_file("/test/tmp/u8d0.d64", scratch, DISKIMAGE_D64_SIZE, true);
+    test_register_binary_file("/tmp/u8d0.d64", scratch, DISKIMAGE_D64_SIZE, true);
     test_register_binary_file("/rom/escaped.d64", scratch, DISKIMAGE_D64_SIZE, false);
     free(scratch);
     mount_image(0, 0, "u8d0.d64");
 
     // Reject root-anchored paths in user mount calls even when the target exists on the SD card.
-    ck_assert_int_eq(ieee_drive_try_mount(1, "/test/tmp/u8d0.d64", NULL), DOS_MEDIA_INVALID);
+    ck_assert_int_eq(ieee_drive_try_mount(1, "/tmp/u8d0.d64", NULL), DOS_MEDIA_INVALID);
     ck_assert_int_eq(ieee_drive_try_mount(1, "/rom/escaped.d64", NULL), DOS_MEDIA_INVALID);
     ck_assert_int_eq(ieee_drive_try_mount(1, "/disk/u8d0.d64", NULL), DOS_MEDIA_INVALID);
 
@@ -785,30 +785,30 @@ START_TEST(test_scratch_mount_confinement_and_coexistence) {
     ck_assert_int_eq(ieee_drive_mount_scratch(1, NULL), DOS_MEDIA_INVALID);
     ck_assert_int_eq(ieee_drive_mount_scratch(1, "u8d0.d64"), DOS_MEDIA_INVALID);
     ck_assert_int_eq(ieee_drive_mount_scratch(1, "/disk/u8d0.d64"), DOS_MEDIA_INVALID);
-    ck_assert_int_eq(ieee_drive_mount_scratch(1, "/test/../disk/u8d0.d64"), DOS_MEDIA_INVALID);
-    ck_assert_int_eq(ieee_drive_mount_scratch(1, "/test/"), DOS_MEDIA_INVALID);
+    ck_assert_int_eq(ieee_drive_mount_scratch(1, "/tmp/../disk/u8d0.d64"), DOS_MEDIA_INVALID);
+    ck_assert_int_eq(ieee_drive_mount_scratch(1, "/tmp/"), DOS_MEDIA_INVALID);
 
-    // Confirm a valid /test/tmp scratch image mounts cleanly alongside a same-basename /disk/ user image.
-    ck_assert_int_eq(ieee_drive_mount_scratch(1, "/test/tmp/u8d0.d64"), DOS_MEDIA_OK);
+    // Confirm a valid /tmp scratch image mounts cleanly alongside a same-basename /disk/ user image.
+    ck_assert_int_eq(ieee_drive_mount_scratch(1, "/tmp/u8d0.d64"), DOS_MEDIA_OK);
     ck_assert_str_eq(ieee_drive_filename(0), "u8d0.d64");
-    ck_assert_str_eq(ieee_drive_filename(1), "/test/tmp/u8d0.d64");
+    ck_assert_str_eq(ieee_drive_filename(1), "/tmp/u8d0.d64");
     ck_assert_uint_eq(test_open_file_count(), 2);
 
-    // Reject aliases resolved outside /test/ without disturbing either mounted owner.
-    test_register_file_alias("/test/escaped.d64", "/rom/escaped.d64");
-    ck_assert_int_eq(ieee_drive_mount_scratch(1, "/test/escaped.d64"), DOS_MEDIA_INVALID);
-    ck_assert_int_eq(ieee_drive_mount_scratch(1, "/test/missing.d64"), DOS_MEDIA_IO_ERROR);
-    ck_assert_str_eq(ieee_drive_filename(1), "/test/tmp/u8d0.d64");
+    // Reject aliases resolved outside /tmp/ without disturbing either mounted owner.
+    test_register_file_alias("/tmp/escaped.d64", "/rom/escaped.d64");
+    ck_assert_int_eq(ieee_drive_mount_scratch(1, "/tmp/escaped.d64"), DOS_MEDIA_INVALID);
+    ck_assert_int_eq(ieee_drive_mount_scratch(1, "/tmp/missing.d64"), DOS_MEDIA_IO_ERROR);
+    ck_assert_str_eq(ieee_drive_filename(1), "/tmp/u8d0.d64");
     ck_assert_uint_eq(test_open_file_count(), 2);
 
     // Resolve scratch aliases to the same full-path identity and reuse the existing FILE owner.
-    test_register_file_alias("/test/SHORT.D64", "/test/tmp/u8d0.d64");
-    const size_t opened = test_file_open_calls("/test/tmp/u8d0.d64");
-    ck_assert_int_eq(ieee_drive_mount_scratch(1, "/test/SHORT.D64"), DOS_MEDIA_OK);
+    test_register_file_alias("/tmp/SHORT.D64", "/tmp/u8d0.d64");
+    const size_t opened = test_file_open_calls("/tmp/u8d0.d64");
+    ck_assert_int_eq(ieee_drive_mount_scratch(1, "/tmp/SHORT.D64"), DOS_MEDIA_OK);
     ck_assert_str_eq(ieee_drive_filename(0), "u8d0.d64");
-    ck_assert_str_eq(ieee_drive_filename(1), "/test/tmp/u8d0.d64");
+    ck_assert_str_eq(ieee_drive_filename(1), "/tmp/u8d0.d64");
     ck_assert_uint_eq(test_open_file_count(), 2);
-    ck_assert_uint_eq(test_file_open_calls("/test/tmp/u8d0.d64"), opened);
+    ck_assert_uint_eq(test_file_open_calls("/tmp/u8d0.d64"), opened);
 }
 END_TEST
 

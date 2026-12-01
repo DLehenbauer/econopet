@@ -19,7 +19,7 @@ For detailed instructions, see the [user manual](https://dlehenbauer.github.io/e
 - Enter menu by holding *both* Shift keys (holding MENU button still works too)
 - Fixed horizontal timing for 9-inch CRTs ([#40](https://github.com/DLehenbauer/econopet/issues/40))
 - Fixed compatibility with older SD cards ([#32](https://github.com/DLehenbauer/econopet/issues/32))
-- Built-in diagnostics for board builders (see `/test/README.md`)
+- Built-in diagnostics for board builders (see [diagnostics.md](https://github.com/DLehenbauer/econopet/blob/main/docs/dev/PET/diagnostics.md))
 
 ### v0.2.0 (2026-02-22)
 

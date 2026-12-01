@@ -109,7 +109,7 @@ target_link_libraries(econopet_diag_ieee_tests PRIVATE econopet_menu_firmware ya
 target_link_options(econopet_diag_ieee_tests PRIVATE
     -Wl,--gc-sections -Wl,--wrap=time_us_64 -Wl,--wrap=sleep_us
     -Wl,--wrap=menu_browser_abandon_scan -Wl,--wrap=pet_wait_for_storage_idle
-    -Wl,--wrap=diag_scratch_purge -Wl,--wrap=diag_scratch_ensure_dirs
+    -Wl,--wrap=diag_scratch_purge -Wl,--wrap=diag_scratch_ensure_dir
     -Wl,--wrap=diskimage_create_file)
 set_target_properties(econopet_diag_ieee_tests PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${BOARD_RUNTIME_DIR}")
 gtest_discover_tests(econopet_diag_ieee_tests TEST_PREFIX "diag_ieee."

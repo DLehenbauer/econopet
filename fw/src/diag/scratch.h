@@ -6,20 +6,17 @@
 #include <stdbool.h>
 #include <stddef.h>
 
-/** Root SD-card directory reserved for diagnostic assets and scratch storage. */
-#define DIAG_SCRATCH_ROOT_DIR "/test"
-
-/** Disposable SD-card tree purged before setup and during cleanup of media diagnostics. */
-#define DIAG_SCRATCH_TMP_DIR "/test/tmp"
+/** Disposable SD-card directory created before setup and removed during cleanup of media diagnostics. */
+#define DIAG_SCRATCH_DIR "/tmp"
 
 /**
- * Purge the entire /test/tmp scratch tree without recursion while preserving
- * other /test assets. Returns false with error_out populated on failure.
+ * Purge the entire /tmp scratch tree without recursion, including /tmp itself.
+ * Returns false with error_out populated on failure.
  */
 bool diag_scratch_purge(char* error_out, size_t error_size);
 
 /**
- * Ensure both /test and /test/tmp exist as directories on the mounted SD card.
+ * Ensure /tmp exists as a directory on the mounted SD card.
  * Returns false with error_out populated on failure.
  */
-bool diag_scratch_ensure_dirs(char* error_out, size_t error_size);
+bool diag_scratch_ensure_dir(char* error_out, size_t error_size);

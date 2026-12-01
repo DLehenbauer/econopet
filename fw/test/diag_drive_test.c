@@ -28,8 +28,8 @@
 #define DRIVE_DIAG_TEST_CARD_BYTES (16u * 1024u * 1024u)
 
 static const char* const scratch_paths[DT_SLOT_COUNT] = {
-    "/test/tmp/u8d0.d64",  "/test/tmp/u8d1.d64",  "/test/tmp/u9d0.d80",  "/test/tmp/u9d1.d80",
-    "/test/tmp/u10d0.d82", "/test/tmp/u10d1.d82", "/test/tmp/u11d0.d64", "/test/tmp/u11d1.d64",
+    "/tmp/u8d0.d64",  "/tmp/u8d1.d64",  "/tmp/u9d0.d80",  "/tmp/u9d1.d80",
+    "/tmp/u10d0.d82", "/tmp/u10d1.d82", "/tmp/u11d0.d64", "/tmp/u11d1.d64",
 };
 
 static const diskimage_type_t expected_types[DT_SLOT_COUNT] = {
@@ -105,13 +105,9 @@ static bool path_is_absent(const char* path) {
     return stat(path, &info) != 0 && errno == ENOENT;
 }
 
-/** Check whether /test/tmp is absent, accounting for FatFs ENOTDIR when /test is absent. */
+/** Check whether /tmp is absent on the mounted FAT card. */
 static bool scratch_dir_is_absent(void) {
-    struct stat info;
-    if (path_is_absent("/test")) {
-        return stat("/test/tmp", &info) != 0 && errno == ENOTDIR;
-    }
-    return path_is_absent("/test/tmp");
+    return path_is_absent("/tmp");
 }
 
 /** Write a one-byte file on the FAT fixture for conflict and purge checks. */
@@ -203,7 +199,7 @@ static void reset_removal_counts(void) {
     rmdir_calls = 0;
 }
 
-/** Format and mount a fresh heap-backed FAT card with /test/drive-test.prg and /test/tmp. */
+/** Format and mount a fresh heap-backed FAT card with /config.yaml and /tmp. */
 static void setup(void) {
     memset(mounted, 0, sizeof(mounted));
     memset(mounted_paths, 0, sizeof(mounted_paths));
@@ -235,9 +231,8 @@ static void setup(void) {
     ck_assert_int_eq(fat->format(fat, card), 0);
     ck_assert(sd_mount_root());
 
-    ck_assert_int_eq(mkdir("/test", 0777), 0);
-    write_small_file("/test/drive-test.prg");
-    ck_assert_int_eq(mkdir("/test/tmp", 0777), 0);
+    write_small_file("/config.yaml");
+    ck_assert_int_eq(mkdir("/tmp", 0777), 0);
 
     real_stat = fat->stat;
     real_dir_open = fat->dir_open;
@@ -306,8 +301,7 @@ bool ieee_drive_unmount_all(void) {
 /** Delegate blank-image creation to production code unless injecting a slot failure. */
 bool __wrap_diskimage_create_file(const char* path, diskimage_type_t type) {
     ck_assert(profile_loaded);
-    ck_assert(path_is_dir("/test"));
-    ck_assert(path_is_dir("/test/tmp"));
+    ck_assert(path_is_dir("/tmp"));
     ck_assert_uint_lt(create_calls, DT_SLOT_COUNT);
     const size_t slot = create_calls++;
     ck_assert_str_eq(path, scratch_paths[slot]);
@@ -345,11 +339,16 @@ bool menu_apply_diag_config(const char* id) {
     return profile_loaded;
 }
 
-/** Verify target reset/boot sees the profile and all intended FAT-backed scratch mounts. */
-bool diag_target_prepare_pet_prg(const char* prg_path, char* error_out, size_t error_size) {
+/** Verify target reset/boot sees the profile, embedded drive-test.prg, and all FAT-backed scratch mounts. */
+bool diag_target_prepare_pet_prg(const uint8_t* prg, size_t prg_size, char* error_out, size_t error_size) {
     ++target_prepare_calls;
     ck_assert(profile_loaded);
-    ck_assert_str_eq(prg_path, "/test/drive-test.prg");
+    ck_assert_ptr_nonnull(prg);
+    ck_assert_uint_gt(prg_size, 2u + TARGET_DIAG_HOST_FLAGS_ADDR - TARGET_DIAG_PRG_LOAD_ADDR);
+    ck_assert_uint_le(prg_size, 2u + TARGET_DIAG_RAM_END - TARGET_DIAG_PRG_LOAD_ADDR);
+    ck_assert_uint_eq(prg[0], (uint8_t)TARGET_DIAG_PRG_LOAD_ADDR);
+    ck_assert_uint_eq(prg[1], (uint8_t)(TARGET_DIAG_PRG_LOAD_ADDR >> 8));
+    ck_assert_uint_eq(prg[2u + TARGET_DIAG_HOST_FLAGS_ADDR - TARGET_DIAG_PRG_LOAD_ADDR], TARGET_DIAG_HOST_STANDALONE);
     target_prepare_saw_mounts = true;
     for (size_t slot = 0; slot < count_of(mounted); ++slot) {
         target_prepare_saw_mounts = target_prepare_saw_mounts && mounted[slot] &&
@@ -411,8 +410,8 @@ START_TEST(test_drive_prepare_and_cleanup) {
     ck_assert(diag_plan_drive.cleanup(error, sizeof(error)));
     ck_assert_uint_eq(unmount_calls, 2);
     ck_assert_uint_eq(successful_removes, DT_SLOT_COUNT);
-    ck_assert(path_is_absent("/test/tmp"));
-    ck_assert(path_is_file("/test/drive-test.prg"));
+    ck_assert(path_is_absent("/tmp"));
+    ck_assert(path_is_file("/config.yaml"));
     for (size_t slot = 0; slot < count_of(mounted); ++slot) {
         ck_assert(!mounted[slot]);
     }
@@ -433,7 +432,7 @@ START_TEST(test_drive_prepare_failure_cleans_partial_resources) {
     ck_assert(diag_plan_drive.cleanup(error, sizeof(error)));
     ck_assert_uint_eq(unmount_calls, 2);
     ck_assert_uint_eq(successful_removes, DT_SLOT_COUNT);
-    ck_assert(path_is_absent("/test/tmp"));
+    ck_assert(path_is_absent("/tmp"));
     for (size_t slot = 0; slot < count_of(mounted); ++slot) {
         ck_assert(!mounted[slot]);
     }
@@ -452,7 +451,7 @@ START_TEST(test_drive_prepare_creation_failure_cleans_partial_resources) {
 
     ck_assert(diag_plan_drive.cleanup(error, sizeof(error)));
     ck_assert_uint_eq(successful_removes, 4);
-    ck_assert(path_is_absent("/test/tmp"));
+    ck_assert(path_is_absent("/tmp"));
 }
 END_TEST
 
@@ -483,7 +482,7 @@ START_TEST(test_drive_prepare_target_failure_cleans_resources) {
 
     ck_assert(diag_plan_drive.cleanup(error, sizeof(error)));
     ck_assert_uint_eq(successful_removes, DT_SLOT_COUNT);
-    ck_assert(path_is_absent("/test/tmp"));
+    ck_assert(path_is_absent("/tmp"));
     for (size_t slot = 0; slot < count_of(mounted); ++slot) {
         ck_assert(!mounted[slot]);
     }
@@ -521,14 +520,10 @@ START_TEST(test_drive_prepare_rejects_scan_close_failure) {
 }
 END_TEST
 
-/** Fresh cards and repeated cleanup must not open or unlink children of an absent directory on FatFs. */
-START_TEST(test_drive_missing_scratch_directories) {
+/** Fresh cards and repeated cleanup must not open or unlink children of an absent /tmp directory on FatFs. */
+START_TEST(test_drive_missing_scratch_directory) {
     char error[DIAG_MESSAGE_MAX] = "";
-    ck_assert_int_eq(rmdir("/test/tmp"), 0);
-    if (_i == 0) {
-        ck_assert_int_eq(remove("/test/drive-test.prg"), 0);
-        ck_assert_int_eq(rmdir("/test"), 0);
-    }
+    ck_assert_int_eq(rmdir("/tmp"), 0);
     reset_removal_counts();
 
     ck_assert(diag_plan_drive.cleanup(error, sizeof(error)));
@@ -544,23 +539,15 @@ START_TEST(test_drive_missing_scratch_directories) {
     ck_assert(diag_plan_drive.cleanup(error, sizeof(error)));
     ck_assert_uint_eq(remove_calls, DT_SLOT_COUNT);
     ck_assert_uint_eq(rmdir_calls, 1);
-    if (_i != 0) {
-        ck_assert(path_is_file("/test/drive-test.prg"));
-    }
+    ck_assert(path_is_file("/config.yaml"));
 }
 END_TEST
 
-/** A real non-directory ancestor on FatFs must remain an error, not be mistaken for missing storage. */
-START_TEST(test_drive_rejects_scratch_directory_conflicts) {
+/** A regular file at /tmp must remain an error, not be mistaken for missing scratch storage. */
+START_TEST(test_drive_rejects_scratch_directory_conflict) {
     char error[DIAG_MESSAGE_MAX] = "";
-    ck_assert_int_eq(rmdir("/test/tmp"), 0);
-    if (_i == 0) {
-        ck_assert_int_eq(remove("/test/drive-test.prg"), 0);
-        ck_assert_int_eq(rmdir("/test"), 0);
-        write_small_file("/test");
-    } else {
-        write_small_file("/test/tmp");
-    }
+    ck_assert_int_eq(rmdir("/tmp"), 0);
+    write_small_file("/tmp");
     reset_removal_counts();
 
     ck_assert(!diag_plan_drive.prepare(error, sizeof(error)));
@@ -569,7 +556,7 @@ START_TEST(test_drive_rejects_scratch_directory_conflicts) {
     ck_assert_uint_eq(remove_calls, 0);
     ck_assert_uint_eq(rmdir_calls, 0);
     ck_assert_uint_eq(create_calls, 0);
-    ck_assert(path_is_file(_i == 0 ? "/test" : "/test/tmp"));
+    ck_assert(path_is_file("/tmp"));
 }
 END_TEST
 
@@ -578,7 +565,7 @@ START_TEST(test_drive_retains_scratch_on_stat_error) {
     char error[DIAG_MESSAGE_MAX] = "";
     write_small_file(scratch_paths[0]);
     reset_removal_counts();
-    stat_error_path = _i == 0 ? "/test" : "/test/tmp";
+    stat_error_path = "/tmp";
 
     ck_assert(!diag_plan_drive.prepare(error, sizeof(error)));
     ck_assert_ptr_nonnull(strstr(error, "could not inspect"));
@@ -591,14 +578,14 @@ START_TEST(test_drive_retains_scratch_on_stat_error) {
 }
 END_TEST
 
-/** Preparation and teardown must purge unknown files and nested directories while preserving /test assets. */
+/** Preparation and teardown must purge unknown files and nested directories while preserving SD-card root assets. */
 START_TEST(test_drive_purges_entire_scratch_tree) {
     char error[DIAG_MESSAGE_MAX] = "";
     write_small_file(scratch_paths[0]);
-    write_small_file("/test/tmp/obsolete.bin");
-    ck_assert_int_eq(mkdir("/test/tmp/old", 0777), 0);
-    ck_assert_int_eq(mkdir("/test/tmp/old/nested", 0777), 0);
-    write_small_file("/test/tmp/old/nested/unknown.img");
+    write_small_file("/tmp/obsolete.bin");
+    ck_assert_int_eq(mkdir("/tmp/old", 0777), 0);
+    ck_assert_int_eq(mkdir("/tmp/old/nested", 0777), 0);
+    write_small_file("/tmp/old/nested/unknown.img");
     reset_removal_counts();
 
     if (_i != 0) {
@@ -606,9 +593,8 @@ START_TEST(test_drive_purges_entire_scratch_tree) {
         ck_assert(target_prepare_saw_mounts);
     }
     ck_assert(diag_plan_drive.cleanup(error, sizeof(error)));
-    ck_assert(path_is_dir("/test"));
-    ck_assert(path_is_file("/test/drive-test.prg"));
-    ck_assert(path_is_absent("/test/tmp"));
+    ck_assert(path_is_file("/config.yaml"));
+    ck_assert(path_is_absent("/tmp"));
     ck_assert_uint_eq(successful_removes, _i != 0 ? DT_SLOT_COUNT + 3u : 3u);
     ck_assert_uint_eq(remove_calls, successful_removes);
     ck_assert_uint_eq(rmdir_calls, _i != 0 ? 4u : 3u);
@@ -629,13 +615,13 @@ START_TEST(test_drive_scratch_tree_failures) {
     ck_assert_ptr_nonnull(strstr(error, expected_errors[_i]));
     ck_assert_uint_eq(create_calls, 0);
     ck_assert_uint_eq(sd_diag_mock_open_handles(), 0);
-    ck_assert(path_is_dir("/test/tmp"));
+    ck_assert(path_is_dir("/tmp"));
     ck_assert_int_eq(path_is_file(scratch_paths[0]), cleanup_failure != CLEANUP_FAILURE_RMDIR);
 
     cleanup_failure = CLEANUP_FAILURE_NONE;
     ck_assert(diag_plan_drive.cleanup(error, sizeof(error)));
-    ck_assert(path_is_absent("/test/tmp"));
-    ck_assert(path_is_file("/test/drive-test.prg"));
+    ck_assert(path_is_absent("/tmp"));
+    ck_assert(path_is_file("/config.yaml"));
 }
 END_TEST
 
@@ -665,9 +651,9 @@ static Suite* diag_drive_suite(void) {
     tcase_add_test(tests, test_drive_prepare_target_failure_cleans_resources);
     tcase_add_test(tests, test_drive_cleanup_retains_files_on_unmount_failure);
     tcase_add_test(tests, test_drive_prepare_rejects_scan_close_failure);
-    tcase_add_loop_test(tests, test_drive_missing_scratch_directories, 0, 2);
-    tcase_add_loop_test(tests, test_drive_rejects_scratch_directory_conflicts, 0, 2);
-    tcase_add_loop_test(tests, test_drive_retains_scratch_on_stat_error, 0, 2);
+    tcase_add_test(tests, test_drive_missing_scratch_directory);
+    tcase_add_test(tests, test_drive_rejects_scratch_directory_conflict);
+    tcase_add_test(tests, test_drive_retains_scratch_on_stat_error);
     tcase_add_loop_test(tests, test_drive_purges_entire_scratch_tree, 0, 2);
     tcase_add_loop_test(tests, test_drive_scratch_tree_failures, CLEANUP_FAILURE_OPEN, CLEANUP_FAILURE_COUNT);
     tcase_add_test(tests, test_drive_rejects_overlong_scratch_path);

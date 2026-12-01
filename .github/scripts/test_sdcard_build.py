@@ -65,53 +65,27 @@ class SdcardBuildTests(unittest.TestCase):
                         self.assertIn(f"{variable}:PATH={value}\n", cache)
                     self.assertIn(f"ECONOPET_ROMS_DIR={expected[0] / 'rom'}", result.stdout)
 
-    def test_unused_sdcard_target_does_not_require_drive_test_prg(self):
-        """Allow host-only configuration when no SD-card package target can be created."""
+    def test_sdcard_configures_without_prgs_target(self):
+        """Allow SD-card configuration when standalone PET programs are disabled."""
         with tempfile.TemporaryDirectory() as directory:
-            build = Path(directory) / "build"
+            root = Path(directory)
+            build = root / "build"
+            bootloader = root / "bootloader.uf2"
+            bootloader.write_bytes(b"bootloader")
             result = subprocess.run(
                 ["cmake", "-S", str(ROOT), "-B", str(build), "-G", "Ninja",
-                 f"-DECONOPET_MEDIA_DIR={Path(directory) / 'media'}",
-                 "-DBUILD_ROM=OFF", "-DBUILD_FPGA=OFF", "-DBUILD_FIRMWARE=OFF",
+                 f"-DECONOPET_MEDIA_DIR={root / 'media'}",
+                 f"-DBOOTLOADER_UF2={bootloader}",
+                 "-DBUILD_ROM=OFF", "-DBUILD_FPGA=ON", "-DBUILD_FIRMWARE=ON",
                  "-DBUILD_BOOTLOADER=OFF", "-DBUILD_TESTS=OFF", "-DBUILD_SYSTEM_TESTS=OFF",
                  "-DBUILD_PRGS=OFF", "-DBUILD_SDCARD=ON"],
                 capture_output=True, text=True, timeout=120,
             )
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-
-    def test_prg_validation_accepts_custom_bounds_and_rejects_malformed_files(self):
-        """Validate generic PRGs independently of Drive Test's base-RAM window."""
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            prg = root / "custom.prg"
-            script = root / "check.cmake"
-            script.write_text(
-                f'include("{ROOT / "cmake/ValidatePrg.cmake"}")\n'
-                f'validate_prg("{prg}" 0x1200 0x1240)\n',
-                encoding="ascii",
-            )
-
-            # Exercise little-endian decoding, inclusive start, and exclusive end with a custom window.
-            cases = (
-                ("valid", b"\x34\x12\x60", ""),
-                ("exact window", b"\x00\x12" + bytes(0x40), ""),
-                ("missing", None, "Required PRG file is missing"),
-                ("empty", b"", "missing its load address or payload"),
-                ("partial header", b"\x34", "missing its load address or payload"),
-                ("no payload", b"\x34\x12", "missing its load address or payload"),
-                ("below window", b"\xff\x11\x60", "loads 4607..4607"),
-                ("past window", b"\x00\x12" + bytes(0x41), "loads 4608..4672"),
-            )
-            for name, contents, error in cases:
-                with self.subTest(name=name):
-                    if contents is None:
-                        prg.unlink()
-                    else:
-                        prg.write_bytes(contents)
-                    result = subprocess.run(["cmake", "-P", str(script)], capture_output=True, text=True)
-                    self.assertEqual(result.returncode == 0, not error, result.stdout + result.stderr)
-                    if error:
-                        self.assertIn(error, " ".join((result.stdout + result.stderr).split()))
+            ninja = (build / "build.ninja").read_text()
+            self.assertIn("build sdcard_project:", ninja)
+            self.assertNotIn("prgs_project", ninja)
+            self.assertNotIn("DRIVE_TEST_PRG", ninja)
 
     def test_incremental_package_refreshes_and_removes_assets(self):
         """Refresh all asset classes and discover ROM changes at build time."""
@@ -126,9 +100,6 @@ class SdcardBuildTests(unittest.TestCase):
             media = root / "media"
             for name in ("rom", "disk"):
                 (media / name).mkdir(parents=True)
-            drive_prg = root / "drive-test-assets/qualification.prg"
-            drive_prg.parent.mkdir(parents=True)
-            drive_prg.write_bytes(b"\x01\x04\x60")
             build = root / "build"
             roms = build / "rom" / "bin"
             roms.mkdir(parents=True)
@@ -148,24 +119,21 @@ class SdcardBuildTests(unittest.TestCase):
                 source / "sdcard/README.md": "README.md",
                 source / "NOTICE.md": "NOTICE.md",
                 source / "sdcard/prg/README.md": "prg/README.md",
-                source / "sdcard/test/README.md": "test/README.md",
                 media / "rom/basic.bin": "rom/basic.bin",
                 media / "disk/test.d64": "disk/test.d64",
                 roms / "edit.bin": "rom/edit.bin",
-                drive_prg: "test/drive-test.prg",
             }
             for path in assets:
-                if path == drive_prg:
-                    path.write_bytes(b"\x01\x04\x60")
-                else:
-                    path.write_bytes(b"old")
+                path.write_bytes(b"old")
             stale = media / "disk/removed.d64"
             stale.write_bytes(b"remove me")
             removed_rom = roms / "removed.bin"
             removed_rom.write_bytes(b"remove me")
+            stale_test_dir = build / "sdcard/sdcard_root/test"
+            stale_test_dir.mkdir(parents=True)
+            (stale_test_dir / "drive-test.prg").write_bytes(b"stale")
             configure = ["cmake", "-S", str(source / "sdcard"), "-B", str(build / "sdcard"),
                          "-G", "Ninja", f"-DECONOPET_MEDIA_DIR={media}",
-                         f"-DDRIVE_TEST_PRG={drive_prg}",
                          f"-DFIRMWARE_UF2={firmware}", f"-DFPGA_BITSTREAM={fpga}"]
             missing_bootloader = subprocess.run(configure, capture_output=True, text=True)
             self.assertNotEqual(missing_bootloader.returncode, 0)
@@ -176,36 +144,9 @@ class SdcardBuildTests(unittest.TestCase):
             packaged = subprocess.run(command, capture_output=True, text=True)
             self.assertEqual(packaged.returncode, 0, packaged.stdout + packaged.stderr)
 
-            missing_contents = drive_prg.read_bytes()
-            drive_prg.unlink()
-            missing_asset = subprocess.run(command, capture_output=True, text=True)
-            self.assertNotEqual(missing_asset.returncode, 0)
-            self.assertIn("Required PRG file is missing",
-                          missing_asset.stdout + missing_asset.stderr)
-
-            # The staged RUN program must start at BASIC's actual $0401 program pointer.
-            drive_prg.write_bytes(b"\x01\x08\x60")
-            wrong_start = subprocess.run(command, capture_output=True, text=True)
-            self.assertNotEqual(wrong_start.returncode, 0)
-            self.assertIn("PRG must load at 1025", wrong_start.stdout + wrong_start.stderr)
-
-            # A PRG whose last byte reaches $7FEF (32751) fits below the $7FF0 mailbox, while $7FF0 (32752) fails.
-            drive_prg.write_bytes(b"\x01\x04" + bytes(0x7FF0 - 0x0401))
-            exact_fit = subprocess.run(command, capture_output=True, text=True)
-            self.assertEqual(exact_fit.returncode, 0, exact_fit.stdout + exact_fit.stderr)
-
-            drive_prg.write_bytes(b"\x01\x04" + bytes(0x7FF1 - 0x0401))
-            overflow = subprocess.run(command, capture_output=True, text=True)
-            self.assertNotEqual(overflow.returncode, 0)
-            self.assertIn("loads 1025..32752", " ".join((overflow.stdout + overflow.stderr).split()))
-            drive_prg.write_bytes(missing_contents)
-
             # Keep source timestamps older than outputs to catch timestamp-only refresh.
             for path in assets:
-                if path == drive_prg:
-                    path.write_bytes(b"\x01\x04\xea")
-                else:
-                    path.write_bytes(b"new")
+                path.write_bytes(b"new")
                 shutil.copystat(firmware, path)
             stale.unlink()
             removed_rom.unlink()
@@ -262,15 +203,13 @@ class SdcardBuildTests(unittest.TestCase):
             self.assertEqual(packaged.returncode, 0, packaged.stdout + packaged.stderr)
 
             with zipfile.ZipFile(next((build / "sdcard").glob("*.zip"))) as archive:
+                names = [name.removeprefix("./") for name in archive.namelist()]
                 contents = {name.removeprefix("./"): archive.read(name)
                             for name in archive.namelist() if not name.endswith("/")}
             for relative in assets.values():
-                if relative == "test/drive-test.prg":
-                    self.assertEqual(contents[relative], b"\x01\x04\xea", relative)
-                else:
-                    self.assertEqual(contents[relative], b"new", relative)
+                self.assertEqual(contents[relative], b"new", relative)
             self.assertNotIn("prg/drive-test.prg", contents)
-            self.assertNotIn(f"test/{drive_prg.name}", contents)
+            self.assertFalse(any(name == "test" or name.startswith("test/") for name in names))
             self.assertFalse(any(name.startswith("disk/drive-test/") for name in contents))
             self.assertNotIn("disk/removed.d64", contents)
             self.assertNotIn("rom/removed.bin", contents)

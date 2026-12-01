@@ -16,6 +16,8 @@
  * All multi-byte fields use little-endian encoding, not native structures.
  */
 
+/** Required PET BASIC TXTTAB load address for RUN-launched diagnostic PRGs. */
+#define TARGET_DIAG_PRG_LOAD_ADDR    0x0401u
 /** Initialized PRG byte patched by firmware after loading, before CPU release. */
 #define TARGET_DIAG_HOST_FLAGS_ADDR  0x040du
 /** First executable byte after the BASIC launcher and host flags. */

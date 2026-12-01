@@ -24,25 +24,22 @@ static bool ensure_dir(const char* const path) {
 }
 
 bool diag_scratch_purge(char* const error_out, const size_t error_size) {
-    // FatFs maps a missing ancestor to ENOTDIR, so inspect parents before their children.
-    const char* const directories[] = {DIAG_SCRATCH_ROOT_DIR, DIAG_SCRATCH_TMP_DIR};
-    for (size_t index = 0; index < count_of(directories); ++index) {
-        struct stat info;
-        if (stat(directories[index], &info) != 0) {
-            if (errno == ENOENT) {
-                return true;
-            }
-            snprintf(error_out, error_size, "could not inspect '%s' (errno %d)", directories[index], errno);
-            return false;
+    // Treat an absent /tmp tree as already clean, while surfacing other stat errors or type conflicts.
+    struct stat info;
+    if (stat(DIAG_SCRATCH_DIR, &info) != 0) {
+        if (errno == ENOENT) {
+            return true;
         }
-        if (!S_ISDIR(info.st_mode)) {
-            snprintf(error_out, error_size, "'%s' is not a directory", directories[index]);
-            return false;
-        }
+        snprintf(error_out, error_size, "could not inspect '%s' (errno %d)", DIAG_SCRATCH_DIR, errno);
+        return false;
+    }
+    if (!S_ISDIR(info.st_mode)) {
+        snprintf(error_out, error_size, "'%s' is not a directory", DIAG_SCRATCH_DIR);
+        return false;
     }
 
     // Reopen after each mutation so traversal needs only one bounded path and one directory handle.
-    char path[SD_PATH_MAX] = DIAG_SCRATCH_TMP_DIR;
+    char path[SD_PATH_MAX] = DIAG_SCRATCH_DIR;
     while (true) {
         DIR* const directory = opendir(path);
         if (directory == NULL) {
@@ -86,21 +83,17 @@ bool diag_scratch_purge(char* const error_out, const size_t error_size) {
             snprintf(error_out, error_size, "could not remove '%s' (errno %d)", path, errno);
             return false;
         }
-        if (!has_child && strcmp(path, DIAG_SCRATCH_TMP_DIR) == 0) {
+        if (!has_child && strcmp(path, DIAG_SCRATCH_DIR) == 0) {
             return true;
         }
         *strrchr(path, '/') = '\0';
     }
 }
 
-bool diag_scratch_ensure_dirs(char* const error_out, const size_t error_size) {
-    // Create /test before /test/tmp so each step reports the specific failing directory.
-    if (!ensure_dir(DIAG_SCRATCH_ROOT_DIR)) {
-        snprintf(error_out, error_size, "could not create '%s' (errno %d)", DIAG_SCRATCH_ROOT_DIR, errno);
-        return false;
-    }
-    if (!ensure_dir(DIAG_SCRATCH_TMP_DIR)) {
-        snprintf(error_out, error_size, "could not create '%s' (errno %d)", DIAG_SCRATCH_TMP_DIR, errno);
+bool diag_scratch_ensure_dir(char* const error_out, const size_t error_size) {
+    // Create /tmp if absent, or verify that an existing entry is a directory.
+    if (!ensure_dir(DIAG_SCRATCH_DIR)) {
+        snprintf(error_out, error_size, "could not create '%s' (errno %d)", DIAG_SCRATCH_DIR, errno);
         return false;
     }
     return true;

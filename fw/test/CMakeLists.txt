@@ -134,9 +134,16 @@ endforeach()
 
 include(${FW_DIR}/cmake/AddRomHeader.cmake)
 include(${FW_DIR}/cmake/Add6502BlobHeader.cmake)
+add_subdirectory("${PRGS_DIR}/drive-test"
+    "${CMAKE_CURRENT_BINARY_DIR}/drive-test-prg" EXCLUDE_FROM_ALL)
 add_rom_header(${PROJECT_NAME}
     ${SRC_DIR}/usb/us.ukm
     ${CMAKE_CURRENT_BINARY_DIR}/usb/us_keymap.h
+)
+add_rom_header(${PROJECT_NAME}
+    "${CMAKE_CURRENT_BINARY_DIR}/drive-test-prg/bin/drive-test.prg"
+    "${CMAKE_CURRENT_BINARY_DIR}/diag/drive_test_prg.h"
+    drive-test-prg
 )
 add_6502_blob_header(${PROJECT_NAME}
     ${SRC_DIR}/diag/ieee_worker.c
@@ -295,7 +302,13 @@ add_executable(diag-drive-test
     "${FATFS_DIR}/ff.c"
     "${FATFS_DIR}/ffsystem.c"
     "${FATFS_DIR}/ffunicode.c")
+add_rom_header(diag-drive-test
+    "${CMAKE_CURRENT_BINARY_DIR}/drive-test-prg/bin/drive-test.prg"
+    "${CMAKE_CURRENT_BINARY_DIR}/diag/drive_test_prg.h"
+    drive-test-prg
+)
 target_include_directories(diag-drive-test PRIVATE
+    "${CMAKE_CURRENT_BINARY_DIR}"
     "${TEST_DIR}/sd_diag_mocks"
     "${TEST_SUPPORT_DIR}" "${TEST_DIR}" "${SRC_DIR}"
     "${PRGS_DIR}" "${PRGS_DIR}/include"

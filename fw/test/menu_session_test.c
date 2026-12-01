@@ -302,9 +302,9 @@ START_TEST(test_diag_config_preserves_mode_and_ignores_mounts) {
 
     // Pre-mount a diagnostic scratch disk and select a conflicting 6809 SuperPET state.
     uint8_t* const scratch = diskimage_test_make_d64();
-    test_register_binary_file("/test/tmp/u8d0.d64", scratch, DISKIMAGE_D64_SIZE, true);
+    test_register_binary_file("/tmp/u8d0.d64", scratch, DISKIMAGE_D64_SIZE, true);
     free(scratch);
-    ck_assert_int_eq(ieee_drive_mount_scratch(0, "/test/tmp/u8d0.d64"), DOS_MEDIA_OK);
+    ck_assert_int_eq(ieee_drive_mount_scratch(0, "/tmp/u8d0.d64"), DOS_MEDIA_OK);
 
     set_cpu_type_machine(CPU_SOFT_6809, true);
     reset_count = tape_init_count = tape_deinit_count = 0;
@@ -339,7 +339,7 @@ START_TEST(test_diag_config_preserves_mode_and_ignores_mounts) {
     ck_assert_uint_eq(tape_init_count, 1);
     ck_assert_int_eq(get_cpu(), CPU_HALT);
     ck_assert_int_eq(spi_read_at(ECONOPET_WB_CPU_SEL_ADDR), CPU_SOFT_6502);
-    ck_assert_str_eq(ieee_drive_filename(0), "/test/tmp/u8d0.d64");
+    ck_assert_str_eq(ieee_drive_filename(0), "/tmp/u8d0.d64");
 }
 END_TEST
 
@@ -387,16 +387,23 @@ START_TEST(test_load_prg_valid_and_ram_boundary) {
     prepare_guest();
     const uint16_t start = _i == 0 ? 0x1234u : VIDEO_RAM_ADDRESS - 3u;
     const uint8_t prg[] = {(uint8_t)start, (uint8_t)(start >> 8), 0x55u, 0xaau, 0x42u};
-    test_register_binary_file("/test/valid.prg", prg, sizeof(prg), false);
-    ck_assert(load_prg("/test/valid.prg"));
-    ck_assert_mem_eq(mock_ram + start, prg + 2, sizeof(prg) - 2u);
     const uint16_t end = start + sizeof(prg) - 2u;
-    for (uint16_t addr = 0x2au; addr <= 0x2fu; addr += 2u) {
-        ck_assert_uint_eq(mock_ram[addr], (uint8_t)end);
-        ck_assert_uint_eq(mock_ram[addr + 1u], end >> 8);
+    test_register_binary_file("/prg/valid.prg", prg, sizeof(prg), false);
+    for (unsigned via_buffer = 0u; via_buffer < 2u; ++via_buffer) {
+        memset(mock_ram + start, 0u, sizeof(prg) - 2u);
+        memset(mock_ram + 0x2au, 0u, 6u);
+        memset(mock_ram + 0xc9u, 0u, 2u);
+        ck_assert(via_buffer != 0u
+                      ? load_prg_bytes_bounded(prg, sizeof(prg), VIDEO_RAM_ADDRESS)
+                      : load_prg("/prg/valid.prg"));
+        ck_assert_mem_eq(mock_ram + start, prg + 2, sizeof(prg) - 2u);
+        for (uint16_t addr = 0x2au; addr <= 0x2fu; addr += 2u) {
+            ck_assert_uint_eq(mock_ram[addr], (uint8_t)end);
+            ck_assert_uint_eq(mock_ram[addr + 1u], end >> 8);
+        }
+        ck_assert_uint_eq(mock_ram[0xc9u], (uint8_t)end);
+        ck_assert_uint_eq(mock_ram[0xcau], end >> 8);
     }
-    ck_assert_uint_eq(mock_ram[0xc9u], (uint8_t)end);
-    ck_assert_uint_eq(mock_ram[0xcau], end >> 8);
     ck_assert_uint_eq(test_open_file_count(), 0u);
 }
 END_TEST
@@ -415,8 +422,9 @@ START_TEST(test_load_prg_rejects_invalid_files) {
     memset(mock_ram + 0x2au, 0x5au, 6u);
     memset(mock_ram + 0xc9u, 0x5au, 2u);
     mock_ram[VIDEO_RAM_ADDRESS] = 0x5au;
-    test_register_binary_file("/test/invalid.prg", invalid, sizes[_i], false);
-    ck_assert(!load_prg("/test/invalid.prg"));
+    test_register_binary_file("/prg/invalid.prg", invalid, sizes[_i], false);
+    ck_assert(!load_prg("/prg/invalid.prg"));
+    ck_assert(!load_prg_bytes_bounded(invalid, sizes[_i], VIDEO_RAM_ADDRESS));
     for (uint16_t addr = 0x2au; addr <= 0x2fu; ++addr) {
         ck_assert_uint_eq(mock_ram[addr], 0x5au);
     }
@@ -432,10 +440,13 @@ START_TEST(test_load_prg_reserved_ceiling) {
     prepare_guest();
     const uint16_t start = TARGET_DIAG_RAM_END - 1u;
     const uint8_t prg[] = {(uint8_t)start, (uint8_t)(start >> 8), 0x55u, 0xaau};
+    const size_t size = _i == 0 ? 3u : 4u;
     memset(mock_ram + TARGET_DIAG_RAM_END, 0x5au, TARGET_DIAG_MAILBOX_SIZE);
     memset(mock_ram + 0x2au, 0x5au, 6u);
-    test_register_binary_file("/test/bounded.prg", prg, _i == 0 ? 3u : 4u, false);
-    ck_assert_int_eq(load_prg_bounded("/test/bounded.prg", TARGET_DIAG_RAM_END), _i == 0);
+    test_register_binary_file("/prg/bounded.prg", prg, size, false);
+    ck_assert_int_eq(load_prg_bounded("/prg/bounded.prg", TARGET_DIAG_RAM_END), _i == 0);
+    memset(mock_ram + 0x2au, 0x5au, 6u);
+    ck_assert_int_eq(load_prg_bytes_bounded(prg, size, TARGET_DIAG_RAM_END), _i == 0);
     for (uint16_t addr = TARGET_DIAG_RAM_END;
          addr < TARGET_DIAG_RAM_END + TARGET_DIAG_MAILBOX_SIZE; ++addr) {
         ck_assert_uint_eq(mock_ram[addr], 0x5au);
@@ -506,7 +517,7 @@ START_TEST(test_target_prepare_and_cycles) {
         "      - action: patch\n        address: %u\n        hex: \"%s\"\n",
         columns, target_ready_address, _i == 2 ? "0000000000000000" : signature);
     test_register_file("/config.yaml", config);
-    const uint16_t load_address = _i == 6 ? TARGET_DIAG_RAM_END : 0x0401u;
+    const uint16_t load_address = _i == 6 ? TARGET_DIAG_RAM_END : (_i == 11 ? 0x0402u : 0x0401u);
     // Match the real BASIC SYS1038 launcher, initialized host flag, and first executable byte.
     uint8_t prg[] = {
         (uint8_t)load_address, (uint8_t)(load_address >> 8),
@@ -514,8 +525,13 @@ START_TEST(test_target_prepare_and_cycles) {
         TARGET_DIAG_HOST_STANDALONE, 0x60u,
     };
     if (_i == 8) prg[2u + TARGET_DIAG_HOST_FLAGS_ADDR - 0x0401u] = TARGET_DIAG_HOST_ATTACHED;
-    const size_t prg_size = _i == 7 ? 2u + TARGET_DIAG_HOST_FLAGS_ADDR - 0x0401u : count_of(prg);
-    if (_i != 4) test_register_binary_file("/test/target.prg", prg, prg_size, false);
+    if (_i == 11) {
+        prg[2u + TARGET_DIAG_HOST_FLAGS_ADDR - 0x0402u] = TARGET_DIAG_HOST_STANDALONE;
+        mock_ram[0x0402u] = 0xa5u;
+        mock_ram[TARGET_DIAG_HOST_FLAGS_ADDR] = 0x5au;
+    }
+    const uint8_t* const prg_arg = _i == 4 ? NULL : prg;
+    const size_t prg_size = _i == 4 ? 0u : (_i == 7 ? 2u + TARGET_DIAG_HOST_FLAGS_ADDR - 0x0401u : count_of(prg));
     mock_cpu_set_run_callback(reach_target_ready);
     system_takeover();
     reset_count = 0;
@@ -525,16 +541,16 @@ START_TEST(test_target_prepare_and_cycles) {
 
     // Mount only after profile loading, then exercise target reset with live scratch media.
     uint8_t* const scratch = diskimage_test_make_d64();
-    test_register_binary_file("/test/tmp/u8d0.d64", scratch, DISKIMAGE_D64_SIZE, true);
+    test_register_binary_file("/tmp/u8d0.d64", scratch, DISKIMAGE_D64_SIZE, true);
     free(scratch);
-    ck_assert_int_eq(ieee_drive_mount_scratch(0, "/test/tmp/u8d0.d64"), DOS_MEDIA_OK);
+    ck_assert_int_eq(ieee_drive_mount_scratch(0, "/tmp/u8d0.d64"), DOS_MEDIA_OK);
     char error[DIAG_MESSAGE_MAX] = {0};
-    const bool prepared = diag_target_prepare_pet_prg("/test/target.prg", error, sizeof(error));
+    const bool prepared = diag_target_prepare_pet_prg(prg_arg, prg_size, error, sizeof(error));
     mock_cpu_set_state_observer(NULL);
     mock_cpu_set_run_callback(NULL);
     tape_change_expected = false;
     ck_assert_uint_gt(reset_count, 0);
-    ck_assert_str_eq(ieee_drive_filename(0), "/test/tmp/u8d0.d64");
+    ck_assert_str_eq(ieee_drive_filename(0), "/tmp/u8d0.d64");
     ck_assert_int_eq(get_cpu(), CPU_HALT);
     ck_assert_uint_eq(bp_count(), 0u);
     ck_assert(!system_state.bp_halted);
@@ -543,6 +559,10 @@ START_TEST(test_target_prepare_and_cycles) {
         ck_assert(!prepared);
         ck_assert_ptr_nonnull(strstr(error, _i == 2 ? "unsupported" : _i == 3 ? "READY" :
                                            _i == 5 ? "requires 32 KiB" : _i == 9 ? "geometry" : "failed to load"));
+        if (_i == 11) {
+            ck_assert_uint_eq(mock_ram[0x0402u], 0xa5u);
+            ck_assert_uint_eq(mock_ram[TARGET_DIAG_HOST_FLAGS_ADDR], 0x5au);
+        }
         return;
     }
     ck_assert(prepared);
@@ -619,7 +639,7 @@ Suite* menu_session_fatal_suite(void) {
     tcase_add_checked_fixture(test, setup, teardown);
     tcase_add_test(test, test_diag_config_preserves_mode_and_ignores_mounts);
     tcase_add_test_raise_signal(test, test_diag_config_missing_rom_is_fatal, SIGABRT);
-    tcase_add_loop_test(test, test_target_prepare_and_cycles, 0, 11);
+    tcase_add_loop_test(test, test_target_prepare_and_cycles, 0, 12);
     suite_add_tcase(suite, test);
     return suite;
 }

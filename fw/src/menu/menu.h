@@ -34,3 +34,12 @@ bool load_prg(const char* filename);
  * at and above that address. Otherwise has the same behavior as load_prg().
  */
 bool load_prg_bounded(const char* filename, uint16_t end_limit);
+
+/**
+ * Copy a 2-byte little-endian load-address-prefixed PRG buffer into PET SRAM
+ * below end_limit (at most $8000) and advance BASIC end-of-program pointers.
+ *
+ * Returns false without modifying SRAM or BASIC pointers if prg is NULL, has no
+ * payload, or crosses end_limit.
+ */
+bool load_prg_bytes_bounded(const uint8_t* prg, size_t prg_size, uint16_t end_limit);
