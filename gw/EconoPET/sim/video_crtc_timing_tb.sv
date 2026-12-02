@@ -80,6 +80,8 @@ module video_crtc_timing_tb;
     logic cpu_clock;
     logic load_sr1;
     logic load_sr2;
+    logic [0:0] grant;
+    logic grant_valid;
 
     timing timing (
         .sys_clock_i(clock),
@@ -95,8 +97,8 @@ module video_crtc_timing_tb;
         .cpu_wr_en_o(),
         .load_sr1_o(load_sr1),
         .load_sr2_o(load_sr2),
-        .grant_o(),
-        .grant_valid_o()
+        .grant_o(grant),
+        .grant_valid_o(grant_valid)
     );
 
     logic reset;
@@ -104,6 +106,12 @@ module video_crtc_timing_tb;
     logic v_sync_9in;
     logic de_9in;
     logic video_on_9in;
+    logic [WB_ADDR_WIDTH-1:0] video_9in_wbc_addr;
+    logic video_9in_wbc_we;
+    logic video_9in_wbc_cycle;
+    logic video_9in_wbc_strobe;
+    wire  video_9in_wbc_stall = !(grant_valid && grant == 1'b0);
+    logic video_9in_wbc_ack = 1'b0;
     logic video_h_sync_9in;
     logic video_v_sync_9in;
     logic video_video_on_9in;
@@ -112,17 +120,22 @@ module video_crtc_timing_tb;
     logic de_12in;
     logic video_on_12in;
 
+    // Slot-aware Wishbone responder matching the video arbiter slots (VIDEO_1..VIDEO_4).
+    always_ff @(posedge clock) begin
+        video_9in_wbc_ack <= video_9in_wbc_cycle && video_9in_wbc_strobe && !video_9in_wbc_stall;
+    end
+
     video video_9in (
         .clk8_en_i(clk8_en),
         .clk16_en_i(clk16_en),
         .wb_clock_i(clock),
-        .wbc_addr_o(),
+        .wbc_addr_o(video_9in_wbc_addr),
         .wbc_data_i(8'h00),
-        .wbc_we_o(),
-        .wbc_cycle_o(),
-        .wbc_strobe_o(),
-        .wbc_stall_i(1'b0),
-        .wbc_ack_i(1'b1),
+        .wbc_we_o(video_9in_wbc_we),
+        .wbc_cycle_o(video_9in_wbc_cycle),
+        .wbc_strobe_o(video_9in_wbc_strobe),
+        .wbc_stall_i(video_9in_wbc_stall),
+        .wbc_ack_i(video_9in_wbc_ack),
         .wbp_addr_i('0),
         .wbp_data_i('0),
         .wbp_data_o(),
@@ -316,6 +329,8 @@ module video_crtc_timing_tb;
     task automatic measure_video_on_phi2_phase_9in;
         longint unsigned edge_cycle;
         int phi2_falls;
+        logic prev_cpu_clock;
+        logic seen_video_on_rise;
 
         @(negedge video_video_on_9in);
         edge_cycle = sys_cycle_counter;
@@ -329,18 +344,33 @@ module video_crtc_timing_tb;
         `assert_equal(sys_cycle_counter - edge_cycle, 64'(5 * SYS_CLOCK_MHZ + 47));
 
         // Count PHI2 falling edges from the falling edge of video_on_o (including the
-        // same-cycle PHI2 fall where the 6502 samples /IRQ) to Row 0 Col 0 VRAM fetch.
+        // same-cycle PHI2 fall where the 6502 samples /IRQ) to the accepted Wishbone
+        // VRAM read of Row 0, Col 0 ($8000) after VIDEO ON rises.
         @(negedge video_video_on_9in);
         phi2_falls = 0;
-        while (!(video_9in.video_crtc.v_total_counter == 7'd0
-                 && video_9in.video_crtc.line_counter == 5'd0
-                 && video_9in.video_crtc.h_total_counter == 8'd0
-                 && video_9in.video_crtc.v_display == 1'b1)) begin
-            @(negedge cpu_clock);
-            phi2_falls++;
+        seen_video_on_rise = 1'b0;
+        prev_cpu_clock = cpu_clock;
+        forever begin
+            @(posedge clock);
+            if (prev_cpu_clock && !cpu_clock) begin
+                phi2_falls++;
+            end
+            prev_cpu_clock = cpu_clock;
+            if (video_video_on_9in) begin
+                seen_video_on_rise = 1'b1;
+            end
+            if (seen_video_on_rise
+                && video_9in_wbc_cycle
+                && video_9in_wbc_strobe
+                && !video_9in_wbc_stall
+                && !video_9in_wbc_we
+                && video_9in_wbc_addr == common_pkg::wb_vram_addr(11'd0)) begin
+                // Confirm the responder acknowledges this accepted fetch on the next clock.
+                @(posedge clock);
+                `assert_equal(video_9in_wbc_ack, 1'b1);
+                break;
+            end
         end
-        // h_total_counter becomes 0 at cycle_count=55 (5 cycles before PHI2 falls on
-        // cycle 3,861); VIDEO_1 fetches Row 0 Col 0 on the very next cycle (3,862).
         `assert_equal(phi2_falls, 3862);
 
         @(posedge video_video_on_9in);
