@@ -71,6 +71,7 @@ typedef struct test_context_s {
     tape_config_t last_tape;
     bool last_tape_enabled;
     bool last_superpet_io;
+    pet_jiffy_source_t last_jiffy_source;
     uint32_t last_checksum_start;
     uint32_t last_checksum_end;
     uint32_t last_checksum_fix;
@@ -208,6 +209,7 @@ static void test_on_set_options(void* context, options_t* options) {
     ctx->last_tape = options->tape;
     ctx->last_tape_enabled = options->tape_enabled;
     ctx->last_superpet_io = options->superpet_io;
+    ctx->last_jiffy_source = options->jiffy_source;
 }
 
 // Records the range, fix address, and target checksum of the last checksum action.
@@ -942,6 +944,71 @@ START_TEST(test_validate_sdcard_config_yaml) {
     // Clean up
     free(config_contents);
     test_unregister_file("/config.yaml");
+}
+END_TEST
+
+// Test: Parse config with jiffy source option and verify REG_VIDEO encoding
+START_TEST(test_parse_set_jiffy_source) {
+    const system_state_t saved_state = system_state;
+
+    // Default when omitted is vert-drive.
+    test_register_file("/config.yaml",
+        "format-version: 1\nconfigs:\n"
+        "  - name: Default Jiffy\n"
+        "    setup:\n"
+        "      - action: set\n"
+        "        columns: 40\n");
+    parse_config_file("/config.yaml", &config_sink, TEST_CONFIG_FIRST);
+    ck_assert_int_eq(test_ctx.last_jiffy_source, pet_jiffy_source_vert_drive);
+    test_unregister_file("/config.yaml");
+
+    // Explicit video-on selects legacy VIDEO ON / SYNC and sets REG_VIDEO bit 3.
+    test_register_file("/config.yaml",
+        "format-version: 1\nconfigs:\n"
+        "  - name: Video On Jiffy\n"
+        "    setup:\n"
+        "      - action: set\n"
+        "        jiffy: video-on\n");
+    parse_config_file("/config.yaml", &config_sink, TEST_CONFIG_FIRST);
+    ck_assert_int_eq(test_ctx.last_jiffy_source, pet_jiffy_source_video_on);
+    test_unregister_file("/config.yaml");
+
+    system_state.pet_display_columns = pet_display_columns_40;
+    system_state_set_video_ram_mask(&system_state, pet_video_ram_mask_1kb);
+    system_state.pet_jiffy_source = pet_jiffy_source_video_on;
+    write_pet_model(&system_state);
+    ck_assert_uint_eq(spi_read_at(ECONOPET_WB_VIDEO_ADDR) & ECONOPET_REG_VIDEO_JIFFY_VIDEO_ON_MASK,
+                      ECONOPET_REG_VIDEO_JIFFY_VIDEO_ON_MASK);
+
+    // Explicit vert-drive clears REG_VIDEO bit 3.
+    test_register_file("/config.yaml",
+        "format-version: 1\nconfigs:\n"
+        "  - name: Vert Drive Jiffy\n"
+        "    setup:\n"
+        "      - action: set\n"
+        "        jiffy: vert-drive\n");
+    parse_config_file("/config.yaml", &config_sink, TEST_CONFIG_FIRST);
+    ck_assert_int_eq(test_ctx.last_jiffy_source, pet_jiffy_source_vert_drive);
+
+    system_state.pet_jiffy_source = pet_jiffy_source_vert_drive;
+    write_pet_model(&system_state);
+    ck_assert_uint_eq(spi_read_at(ECONOPET_WB_VIDEO_ADDR) & ECONOPET_REG_VIDEO_JIFFY_VIDEO_ON_MASK,
+                      0u);
+
+    system_state = saved_state;
+}
+END_TEST
+
+// Verifies invalid jiffy source strings fail with the expected diagnostic.
+START_TEST(test_parser_rejects_invalid_jiffy) {
+    test_register_file("/config.yaml",
+        "format-version: 1\nconfigs:\n"
+        "  - name: Invalid Jiffy\n"
+        "    setup:\n"
+        "      - action: set\n"
+        "        jiffy: invalid\n");
+    test_expect_fatal_message("Invalid jiffy: 'invalid' (expected vert-drive or video-on)");
+    parse_config_file("/config.yaml", &config_sink, TEST_CONFIG_FIRST);
 }
 END_TEST
 
@@ -1688,6 +1755,7 @@ Suite *config_parser_suite(void) {
     tcase_add_test(tc_core, test_parse_multiple_load_files);
     tcase_add_test(tc_core, test_enumerate_all_configs);
     tcase_add_test(tc_core, test_validate_sdcard_config_yaml);
+    tcase_add_test(tc_core, test_parse_set_jiffy_source);
     tcase_add_test(tc_core, test_parse_set_tape);
     tcase_add_test(tc_core, test_parse_default_config);
     tcase_add_test(tc_core, test_parse_default_after_configs);
@@ -1735,6 +1803,7 @@ Suite *config_parser_fatal_suite(void) {
     tcase_add_test_raise_signal(tc, test_parser_rejects_missing_format_version, SIGABRT);
     tcase_add_test_raise_signal(tc, test_parser_rejects_late_format_version, SIGABRT);
     tcase_add_test_raise_signal(tc, test_parser_rejects_unknown_format_version, SIGABRT);
+    tcase_add_test_raise_signal(tc, test_parser_rejects_invalid_jiffy, SIGABRT);
     TCase* const loader = tcase_create("loader failure");
     tcase_add_checked_fixture(loader, configuration_loader_setup, configuration_loader_teardown);
     tcase_add_test_raise_signal(loader,

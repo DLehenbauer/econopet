@@ -927,11 +927,17 @@ TEST_F(SystemTest, RawCpuControlAllowsUnusualReadyAndResetSequences) {
 TEST_F(SystemTest, TypedConfigurationReachesProductionStatusBits) {
     for (auto display : {pet_video_type_crtc, pet_video_type_fixed}) {
         for (auto keyboard : {pet_keyboard_model_business, pet_keyboard_model_graphics}) {
-            system.set_display(display);
-            system.set_keyboard(keyboard);
-            const auto status = fpga::Status::from_bits(system.spi().read(fpga::Register::Status));
-            EXPECT_EQ(status.contains(fpga::StatusBit::FixedDisplay), display == pet_video_type_fixed);
-            EXPECT_EQ(status.contains(fpga::StatusBit::GraphicsKeyboard), keyboard == pet_keyboard_model_graphics);
+            for (auto refresh : {pet_video_refresh_60hz, pet_video_refresh_50hz}) {
+                system.set_display(display);
+                system.set_keyboard(keyboard);
+                system.set_refresh(refresh);
+                EXPECT_EQ(system.snapshot().config_hz_i, refresh == pet_video_refresh_50hz);
+                const auto status = fpga::Status::from_bits(system.spi().read(fpga::Register::Status));
+                EXPECT_EQ(status.contains(fpga::StatusBit::FixedDisplay), display == pet_video_type_fixed);
+                EXPECT_EQ(status.contains(fpga::StatusBit::GraphicsKeyboard),
+                          keyboard == pet_keyboard_model_graphics);
+                EXPECT_EQ(status.contains(fpga::StatusBit::Refresh50Hz), refresh == pet_video_refresh_50hz);
+            }
         }
     }
 }

@@ -13,8 +13,11 @@
 #include "ui/terminal.h"
 #include "window.h"
 
-/** Canonical 60 Hz 12" CRTC state for 40-column upper/graphics mode (R1 is 40 in both column modes). */
-static const uint8_t firmware_crtc[CRTC_REG_COUNT] = {
+/** Canonical 50 Hz 12" CRTC state for 40-column upper/graphics mode (edit-4-40-n-50Hz.901498-01). */
+static const uint8_t firmware_crtc_50hz[CRTC_REG_COUNT] = CRTC_DEFAULTS_50HZ_INIT;
+
+/** Canonical 60 Hz 12" CRTC state for 40-column upper/graphics mode (edit-4-40-n-60Hz.901499-01). */
+static const uint8_t firmware_crtc_60hz[CRTC_REG_COUNT] = {
     [CRTC_R0_H_TOTAL] = 0x31,
     [CRTC_R1_H_DISPLAYED] = DISPLAY_COLS_40,
     [CRTC_R2_H_SYNC_POS] = 0x29,
@@ -27,6 +30,14 @@ static const uint8_t firmware_crtc[CRTC_REG_COUNT] = {
     [CRTC_R12_START_ADDR_HI] = 0x10,
     [CRTC_R13_START_ADDR_LO] = 0,
 };
+
+/** Select the 40-column upper/graphics CRTC defaults matching the S3 refresh-rate DIP switch. */
+static const uint8_t* firmware_crtc_defaults(void) {
+    vet(system_state.pet_video_refresh == pet_video_refresh_50hz ||
+            system_state.pet_video_refresh == pet_video_refresh_60hz,
+        "invalid pet_video_refresh: %d", (int)system_state.pet_video_refresh);
+    return system_state.pet_video_refresh == pet_video_refresh_60hz ? firmware_crtc_60hz : firmware_crtc_50hz;
+}
 
 window_t display_window(void) {
     assert(system_state.pet_display_columns == pet_display_columns_40 ||
@@ -41,7 +52,7 @@ window_t display_init_local(pet_display_columns_t columns, uint8_t attr) {
         "invalid display columns: %d", (int)columns);
     // Reset the local renderer without relying on FPGA access.
     roms_use_builtin_char_rom();
-    memcpy(system_state.pet_crtc_registers, firmware_crtc, sizeof(firmware_crtc));
+    memcpy(system_state.pet_crtc_registers, firmware_crtc_defaults(), CRTC_REG_COUNT);
     system_state.pet_display_columns = columns;
     system_state.video_text_mode = video_text_mode_lower;
     memset(system_state.video_char_buffer, VROM_SPACE, VIDEO_PLANE_CAPACITY);
@@ -52,9 +63,10 @@ window_t display_init_local(pet_display_columns_t columns, uint8_t attr) {
 }
 
 void display_reset_crtc(void) {
-    // Synchronize local DVI geometry and FPGA CRTC registers to 60 Hz 40-column graphics defaults.
-    memcpy(system_state.pet_crtc_registers, firmware_crtc, sizeof(firmware_crtc));
-    spi_write(ECONOPET_WB_CRTC_BASE_ADDR, firmware_crtc, sizeof(firmware_crtc));
+    // Synchronize local DVI geometry and FPGA CRTC registers to the DIP-selected 50/60 Hz 40-column defaults.
+    const uint8_t* const defaults = firmware_crtc_defaults();
+    memcpy(system_state.pet_crtc_registers, defaults, CRTC_REG_COUNT);
+    spi_write(ECONOPET_WB_CRTC_BASE_ADDR, defaults, CRTC_REG_COUNT);
 }
 
 window_t display_init_firmware(pet_display_columns_t columns, uint8_t attr) {

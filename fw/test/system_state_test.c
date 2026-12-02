@@ -15,10 +15,14 @@ START_TEST(test_configuration_pin_levels) {
     ck_assert_uint_eq(ECONOPET_CONFIG_CRT_FIXED, 1u);
     ck_assert_uint_eq(ECONOPET_CONFIG_KEYBOARD_BUSINESS, 0u);
     ck_assert_uint_eq(ECONOPET_CONFIG_KEYBOARD_GRAPHICS, 1u);
+    ck_assert_uint_eq(ECONOPET_CONFIG_HZ_60, 0u);
+    ck_assert_uint_eq(ECONOPET_CONFIG_HZ_50, 1u);
     ck_assert_int_eq(pet_video_type_crtc, ECONOPET_CONFIG_CRT_CRTC);
     ck_assert_int_eq(pet_video_type_fixed, ECONOPET_CONFIG_CRT_FIXED);
     ck_assert_int_eq(pet_keyboard_model_business, ECONOPET_CONFIG_KEYBOARD_BUSINESS);
     ck_assert_int_eq(pet_keyboard_model_graphics, ECONOPET_CONFIG_KEYBOARD_GRAPHICS);
+    ck_assert_int_eq(pet_video_refresh_60hz, ECONOPET_CONFIG_HZ_60);
+    ck_assert_int_eq(pet_video_refresh_50hz, ECONOPET_CONFIG_HZ_50);
 }
 END_TEST
 
@@ -26,6 +30,10 @@ END_TEST
 START_TEST(test_default_models) {
     ck_assert_int_eq(system_state.pet_keyboard_model, pet_keyboard_model_graphics);
     ck_assert_int_eq(system_state.pet_video_type, pet_video_type_fixed);
+    ck_assert_int_eq(system_state.pet_video_refresh, pet_video_refresh_50hz);
+    ck_assert_uint_eq(system_state.pet_crtc_registers[CRTC_R4_V_TOTAL], 0x31u);
+    ck_assert_uint_eq(system_state.pet_crtc_registers[CRTC_R5_V_ADJUST], 0x00u);
+    ck_assert_uint_eq(system_state.pet_crtc_registers[CRTC_R7_V_SYNC_POS], 0x25u);
 }
 END_TEST
 

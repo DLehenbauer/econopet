@@ -105,6 +105,8 @@ void mock_clock_restore(void);
 void mock_sleep_set_handler(void (*handler)(uint64_t us));
 /** Select the physical model reported by real register-backed discovery. */
 void mock_set_pet_model(pet_keyboard_model_t keyboard, pet_video_type_t video);
+/** Select the physical refresh-rate DIP switch level reported by REG_STATUS. */
+void mock_set_pet_video_refresh(pet_video_refresh_t refresh);
 // Supplies component menu actions during USB servicing after the first render.
 void mock_input_set_reader(tui_action_t (*reader)(void));
 /** Queue bytes for the production UART adapter's SDK reads. */

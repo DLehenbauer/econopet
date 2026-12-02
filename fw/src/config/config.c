@@ -593,8 +593,10 @@ static void parse_action_set(parser_t* parser, void* context, size_t context_siz
         .tape = { 0 },
         .cpu = CPU_AUTO,        // Default: physical 6502 if populated, else soft
         .superpet_io = false,   // Default: stock PET machine
+        .jiffy_source = pet_jiffy_source_vert_drive,
     };
     char machine_str[16] = { 0 };
+    char jiffy_str[16] = { 0 };
 
     parse_mapping_continued(parser, (const map_dispatch_entry_t[]) {
         { "columns", parse_as_uint32, &options.columns, sizeof(options.columns) },
@@ -602,6 +604,7 @@ static void parse_action_set(parser_t* parser, void* context, size_t context_siz
         { "tape", parse_as_fixed_hex, &tape_hex, sizeof(tape_hex) },
         { "cpu", parse_as_string, &cpu_str, sizeof(cpu_str) },
         { "machine", parse_as_string, &machine_str, sizeof(machine_str) },
+        { "jiffy", parse_as_string, &jiffy_str, sizeof(jiffy_str) },
         { NULL, NULL, NULL, 0 }
     });
 
@@ -617,6 +620,12 @@ static void parse_action_set(parser_t* parser, void* context, size_t context_siz
         if      (strcmp(machine_str, "superpet") == 0) options.superpet_io = true;
         else if (strcmp(machine_str, "pet") == 0)      options.superpet_io = false;
         else fatal_parse_error(parser, "Invalid machine: '%s' (expected pet or superpet)", machine_str);
+    }
+
+    if (jiffy_str[0] != '\0') {
+        if      (strcmp(jiffy_str, "video-on") == 0)   options.jiffy_source = pet_jiffy_source_video_on;
+        else if (strcmp(jiffy_str, "vert-drive") == 0) options.jiffy_source = pet_jiffy_source_vert_drive;
+        else fatal_parse_error(parser, "Invalid jiffy: '%s' (expected vert-drive or video-on)", jiffy_str);
     }
 
     if (options.columns != 40 && options.columns != 80) {

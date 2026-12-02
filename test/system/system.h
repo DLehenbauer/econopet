@@ -616,7 +616,6 @@ class System {
         bool cpu_nmi_n_i = true;
         bool diag_i = true;
         bool audio_det_i = false;
-        bool config_hz_i = false;
         bool spi1_cs_ni = true;
         bool spi1_sck_i = false;
         bool spi1_sd_i = false;
@@ -636,7 +635,7 @@ class System {
         RawStimulus stimulus;
         bool text_mode_i, via_cb2_i;
         bool sys_clock_i, spi_cs_ni, spi_sck_i, spi_sdo_i;
-        bool config_crt_i, config_keyboard_i, io_irq_ni;
+        bool config_crt_i, config_keyboard_i, config_hz_i, io_irq_ni;
         uint8_t cpu_data_i;
         bool status_no;
         bool cpu_reset_n_o, cpu_reset_n_oe, cpu_be_o, cpu_clock_o, cpu_ready_o;
@@ -671,7 +670,8 @@ class System {
         explicit Snapshot(const Vsystem& p, const RawStimulus& inputs)
             : stimulus(inputs), text_mode_i(p.text_mode_i), via_cb2_i(p.via_cb2_i), sys_clock_i(p.sys_clock_i),
               spi_cs_ni(p.spi_cs_ni), spi_sck_i(p.spi_sck_i), spi_sdo_i(p.spi_sdo_i), config_crt_i(p.config_crt_i),
-              config_keyboard_i(p.config_keyboard_i), io_irq_ni(p.io_irq_ni), cpu_data_i(p.cpu_data_i),
+              config_keyboard_i(p.config_keyboard_i), config_hz_i(p.config_hz_i), io_irq_ni(p.io_irq_ni),
+              cpu_data_i(p.cpu_data_i),
               status_no(p.status_no), cpu_reset_n_o(p.cpu_reset_n_o), cpu_reset_n_oe(p.cpu_reset_n_oe),
               cpu_be_o(p.cpu_be_o), cpu_clock_o(p.cpu_clock_o), cpu_ready_o(p.cpu_ready_o), cpu_addr_o(p.cpu_addr_o),
               cpu_addr_oe(p.cpu_addr_oe), cpu_data_o(p.cpu_data_o), cpu_data_oe(p.cpu_data_oe),
@@ -718,6 +718,7 @@ class System {
         dut_->io_irq_ni = 1;
         set_display(pet_video_type_crtc);
         set_keyboard(pet_keyboard_model_business);
+        set_refresh(pet_video_refresh_50hz);
         dut_->text_mode_i = 0;
         dut_->via_cb2_i = 1;
         drive_spi(true, false, false);
@@ -1023,6 +1024,17 @@ class System {
             return;
         }
         throw failure<std::invalid_argument>("keyboard", "unsupported keyboard configuration");
+    }
+    // Set the refresh-rate DIP input using the production configuration enum.
+    void set_refresh(pet_video_refresh_t refresh) {
+        require_mutable_access();
+        switch (refresh) {
+        case pet_video_refresh_60hz:
+        case pet_video_refresh_50hz:
+            dut_->config_hz_i = std::to_underlying(refresh);
+            return;
+        }
+        throw failure<std::invalid_argument>("refresh", "unsupported refresh configuration");
     }
     // Copy fixture-owned levels without retaining their board.
     RawStimulus peek_stimulus() const { return stimulus_; }
@@ -1420,8 +1432,8 @@ class System {
         static constexpr std::pair<const char*, bool RawStimulus::*> boolean_fields[]{
             {"cpu_reset_n_i", &RawStimulus::cpu_reset_n_i}, {"cpu_irq_n_i", &RawStimulus::cpu_irq_n_i},
             {"cpu_nmi_n_i", &RawStimulus::cpu_nmi_n_i},     {"diag_i", &RawStimulus::diag_i},
-            {"audio_det_i", &RawStimulus::audio_det_i},     {"config_hz_i", &RawStimulus::config_hz_i},
-            {"spi1_cs_ni", &RawStimulus::spi1_cs_ni},       {"spi1_sck_i", &RawStimulus::spi1_sck_i},
+            {"audio_det_i", &RawStimulus::audio_det_i},     {"spi1_cs_ni", &RawStimulus::spi1_cs_ni},
+            {"spi1_sck_i", &RawStimulus::spi1_sck_i},
             {"spi1_sd_i", &RawStimulus::spi1_sd_i},         {"spi1_sdo_i", &RawStimulus::spi1_sdo_i},
             {"i2c0_scl_i", &RawStimulus::i2c0_scl_i},       {"i2c0_sda_i", &RawStimulus::i2c0_sda_i},
             {"i2c1_scl_i", &RawStimulus::i2c1_scl_i},       {"i2c1_sda_i", &RawStimulus::i2c1_sda_i},
@@ -1458,7 +1470,6 @@ class System {
         dut_->cpu_nmi_n_i = stimulus.cpu_nmi_n_i;
         dut_->diag_i = stimulus.diag_i;
         dut_->audio_det_i = stimulus.audio_det_i;
-        dut_->config_hz_i = stimulus.config_hz_i;
         dut_->spi1_cs_ni = stimulus.spi1_cs_ni;
         dut_->spi1_sck_i = stimulus.spi1_sck_i;
         dut_->spi1_sd_i = stimulus.spi1_sd_i;

@@ -125,11 +125,13 @@ static tui_action_t select_boot_configuration(void) {
 START_TEST(test_menu_init_discovers_model_and_embedded_keymap) {
     prepare_guest();
     mock_set_pet_model(pet_keyboard_model_business, pet_video_type_crtc);
+    mock_set_pet_video_refresh(pet_video_refresh_60hz);
     memset(system_state.usb_keymap_data, 0, sizeof(system_state.usb_keymap_data));
     menu_init();
 
     ck_assert_int_eq(system_state.pet_keyboard_model, pet_keyboard_model_business);
     ck_assert_int_eq(system_state.pet_video_type, pet_video_type_crtc);
+    ck_assert_int_eq(system_state.pet_video_refresh, pet_video_refresh_60hz);
     ck_assert_uint_eq(system_state.usb_keymap_data[0][0][0x2a].row, 7);
     ck_assert_uint_eq(system_state.usb_keymap_data[0][0][0x2a].col, 4);
 }
@@ -178,6 +180,10 @@ START_TEST(test_runtime_owner_distinguishes_back_reset_and_same_configuration_ac
                                        "        cpu: 6502\n");
     const menu_exit_t exits[] = {MENU_EXIT_RESUME, MENU_EXIT_RESET, MENU_EXIT_LOAD_CONFIG};
     desired_exit = exits[_i];
+    if (desired_exit == MENU_EXIT_LOAD_CONFIG) {
+        mock_set_pet_video_refresh(pet_video_refresh_60hz);
+        menu_init();
+    }
     exit_step = release_guard_services = reset_count = tape_init_count = tape_deinit_count = 0;
     exit_requests = 0;
     tape_change_expected = desired_exit == MENU_EXIT_LOAD_CONFIG;
@@ -230,15 +236,16 @@ START_TEST(test_runtime_owner_distinguishes_back_reset_and_same_configuration_ac
     } else {
         ck_assert_uint_gt(reset_count, 0);
         ck_assert_str_eq(ieee_drive_filename(0), "live.d64");
-        static const uint8_t expected_crtc[CRTC_REG_COUNT] = {
+        const bool use_60hz = desired_exit == MENU_EXIT_LOAD_CONFIG;
+        const uint8_t expected_crtc[CRTC_REG_COUNT] = {
             [CRTC_R0_H_TOTAL] = 0x31u,
             [CRTC_R1_H_DISPLAYED] = DISPLAY_COLS_40,
             [CRTC_R2_H_SYNC_POS] = 0x29u,
             [CRTC_R3_SYNC_WIDTH] = 0x0fu,
-            [CRTC_R4_V_TOTAL] = 0x28u,
-            [CRTC_R5_V_ADJUST] = 0x05u,
+            [CRTC_R4_V_TOTAL] = use_60hz ? 0x28u : 0x31u,
+            [CRTC_R5_V_ADJUST] = use_60hz ? 0x05u : 0x00u,
             [CRTC_R6_V_DISPLAYED] = DISPLAY_ROWS,
-            [CRTC_R7_V_SYNC_POS] = 0x21u,
+            [CRTC_R7_V_SYNC_POS] = use_60hz ? 0x21u : 0x25u,
             [CRTC_R9_MAX_SCAN_LINE] = 0x07u,
             [CRTC_R12_START_ADDR_HI] = 0x10u,
             [CRTC_R13_START_ADDR_LO] = 0x00u,

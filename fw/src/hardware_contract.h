@@ -84,6 +84,7 @@
 #define ECONOPET_REG_STATUS_CRT_MASK 0x02u
 #define ECONOPET_REG_STATUS_KEYBOARD_MASK 0x04u
 #define ECONOPET_REG_STATUS_BP_HALT_MASK 0x08u
+#define ECONOPET_REG_STATUS_HZ_MASK 0x10u
 
 // CPU control masks (See common_pkg.sv for more details)
 #define ECONOPET_REG_CPU_READY_MASK 0x01u
@@ -97,10 +98,11 @@
 #define ECONOPET_CPU_SEL_SOFT_6502 2u
 #define ECONOPET_CPU_SEL_SUPERPET_IO_MASK 0x04u
 
-// Video column mode and RAM size field (See common_pkg.sv for more details)
+// Video column mode, RAM size, and JIFFY source fields (See common_pkg.sv for more details)
 #define ECONOPET_REG_VIDEO_RAM_MASK_LO_BIT 1u
 #define ECONOPET_REG_VIDEO_RAM_MASK 0x06u
 #define ECONOPET_REG_VIDEO_COL_80_MASK 0x01u
+#define ECONOPET_REG_VIDEO_JIFFY_VIDEO_ON_MASK 0x08u
 
 // Breakpoint halt-clear control (See common_pkg.sv for more details)
 #define ECONOPET_REG_BP_CTL_CLEAR_MASK 0x01u
@@ -110,6 +112,8 @@
 #define ECONOPET_CONFIG_CRT_FIXED 1u
 #define ECONOPET_CONFIG_KEYBOARD_BUSINESS 0u
 #define ECONOPET_CONFIG_KEYBOARD_GRAPHICS 1u
+#define ECONOPET_CONFIG_HZ_60 0u
+#define ECONOPET_CONFIG_HZ_50 1u
 
 // SPI command masks and opcode encodings (See common_pkg.sv for more details)
 #define ECONOPET_SPI_CMD_OPCODE_MASK 0xe0u

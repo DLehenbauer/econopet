@@ -40,7 +40,8 @@ enum class StatusBit : uint8_t {
     FixedDisplay = ECONOPET_REG_STATUS_CRT_MASK,
     GraphicsKeyboard = ECONOPET_REG_STATUS_KEYBOARD_MASK,
     BreakpointHalt = ECONOPET_REG_STATUS_BP_HALT_MASK,
-    All = Text | FixedDisplay | GraphicsKeyboard | BreakpointHalt,
+    Refresh50Hz = ECONOPET_REG_STATUS_HZ_MASK,
+    All = Text | FixedDisplay | GraphicsKeyboard | BreakpointHalt | Refresh50Hz,
 };
 using Status = econopet::Flags<StatusBit>;
 using econopet::operator|;

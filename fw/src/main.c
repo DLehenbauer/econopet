@@ -233,6 +233,8 @@ int main() {
     system_init();
     input_init();       // Begin charging debounce capacitor for menu button (if any)
     fpga_init();        // Setup sys_clock, FPGA_SPI, and configure FPGA
+    read_pet_model(&system_state);
+    display_reset_crtc();
     bup_boot_check();   // Run bring-up diagnostics if PIA1 not detected
     sd_init();          // Mount the SD card for configuration, ROMs, and disk images
 

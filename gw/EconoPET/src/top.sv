@@ -109,7 +109,7 @@ module top #(
     input  logic text_mode_i,       // VIA CA2 pin 39 -> Character ROM A10 (0 = upper/graphics, 1 = upper/lower)
     output logic horiz_drive_o,     // Horizontal drive for native PET video
     output logic vert_drive_o,      // Vertical drive for native PET video
-    output logic jiffy_clock_o,     // Triggers IRQ on falling edge (VIA CB1 pin 37)
+    output logic jiffy_clock_o,     // Triggers IRQ on falling edge (PIA1 CB1 pin 18 / VIA PB5 pin 15)
     output logic video_o,
 
     // Audio

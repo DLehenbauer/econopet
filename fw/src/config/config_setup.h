@@ -24,6 +24,7 @@ typedef struct options_s {
                                     // 'cpu' key is absent.
     bool superpet_io;               // machine: superpet -- expansion I/O visible to
                                     // a 6502 too. Implied by cpu: 6809.
+    pet_jiffy_source_t jiffy_source; // jiffy: vert-drive (default) or video-on
 } options_t;
 
 typedef void (*on_load_fn_t)(void* user_data, const char* filename, uint32_t address);

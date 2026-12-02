@@ -59,6 +59,7 @@ package common_pkg;
     localparam int unsigned REG_STATUS_CRT_BIT           = 1;   // Diagonal CRT size (0 = 12", 1 = 9")
     localparam int unsigned REG_STATUS_KEYBOARD_BIT      = 2;   // Keyboard Type (0 = Business, 1 = Graphics)
     localparam int unsigned REG_STATUS_BP_HALT_BIT       = 3;   // Breakpoint halt (1 = CPU halted on STP fetch)
+    localparam int unsigned REG_STATUS_HZ_BIT            = 4;   // Refresh rate (0 = 60 Hz, 1 = 50 Hz)
 
     // Register 1: CPU control
     localparam int unsigned REG_CPU                 = 1;
@@ -71,6 +72,7 @@ package common_pkg;
     localparam int unsigned REG_VIDEO_COL_80_BIT        = 0;
     localparam int unsigned REG_VIDEO_RAM_MASK_LO_BIT   = 1;    // video_ram_mask[10]
     localparam int unsigned REG_VIDEO_RAM_MASK_HI_BIT   = 2;    // video_ram_mask[11]
+    localparam int unsigned REG_VIDEO_JIFFY_VIDEO_ON_BIT = 3;   // JIFFY source (0 = VERT DRIVE, 1 = VIDEO ON / SYNC)
 
     // Register 3: Breakpoint Control (Write) / Breakpoint Address Low (Read)
     //   Write: bit 0 clears the breakpoint halt
@@ -104,6 +106,7 @@ package common_pkg;
     localparam logic [DATA_WIDTH-1:0] REG_STATUS_CRT_MASK = 1 << REG_STATUS_CRT_BIT;
     localparam logic [DATA_WIDTH-1:0] REG_STATUS_KEYBOARD_MASK = 1 << REG_STATUS_KEYBOARD_BIT;
     localparam logic [DATA_WIDTH-1:0] REG_STATUS_BP_HALT_MASK = 1 << REG_STATUS_BP_HALT_BIT;
+    localparam logic [DATA_WIDTH-1:0] REG_STATUS_HZ_MASK = 1 << REG_STATUS_HZ_BIT;
     localparam logic [DATA_WIDTH-1:0] REG_CPU_READY_MASK = 1 << REG_CPU_READY_BIT;
     localparam logic [DATA_WIDTH-1:0] REG_CPU_RESET_MASK = 1 << REG_CPU_RESET_BIT;
     localparam logic [DATA_WIDTH-1:0] REG_CPU_NMI_MASK = 1 << REG_CPU_NMI_BIT;
@@ -114,6 +117,7 @@ package common_pkg;
     localparam logic [DATA_WIDTH-1:0] REG_VIDEO_RAM_MASK_HI_MASK = 1 << REG_VIDEO_RAM_MASK_HI_BIT;
     localparam logic [DATA_WIDTH-1:0] REG_VIDEO_RAM_MASK =
         ((1 << (REG_VIDEO_RAM_MASK_HI_BIT - REG_VIDEO_RAM_MASK_LO_BIT + 1)) - 1) << REG_VIDEO_RAM_MASK_LO_BIT;
+    localparam logic [DATA_WIDTH-1:0] REG_VIDEO_JIFFY_VIDEO_ON_MASK = 1 << REG_VIDEO_JIFFY_VIDEO_ON_BIT;
     localparam logic [DATA_WIDTH-1:0] REG_BP_CTL_CLEAR_MASK = 1 << REG_BP_CTL_CLEAR_BIT;
 
     // Active-low DIP configuration levels.
@@ -121,6 +125,8 @@ package common_pkg;
     localparam bit CONFIG_CRT_FIXED = 1'b1;
     localparam bit CONFIG_KEYBOARD_BUSINESS = 1'b0;
     localparam bit CONFIG_KEYBOARD_GRAPHICS = 1'b1;
+    localparam bit CONFIG_HZ_60 = 1'b0;
+    localparam bit CONFIG_HZ_50 = 1'b1;
 
     // SPI command byte: direction, address mode, reserved bit, address high nibble.
     localparam int unsigned SPI_CMD_WRITE_BIT = 7;

@@ -199,10 +199,8 @@ configs:
           # Upgrade ROMs for the graphics keyboard continued to delay screen updates until
           # the beam was outside the visible region to avoid "sparkle" artifacts.
           #
-          # On later CRTC models, the polling is unnecessary and results in extremely slow
-          # text output due to VIA/PB5 being connected to VERT instead of VIDEO_ON/SYNC.
-          #
-          # The patch below elides the polling loop.
+          # This is unnecessary on EconoPET, so the patch below removes the polling loop
+          # to speed up screen updates (without the VIA PB5 contention of the "killer poke").
           - action: "copy"
             source: 0xe6f2
             destination: 0xe6eb
@@ -212,9 +210,9 @@ configs:
           # identical except that:
           #
           #   - Starts up in lower case ($e220)
-          #   - Polling VIA/PB5 (VIDEO_ON/SYNC) has been removed.
+          #   - Polling VIA PB5 (VIDEO ON / SYNC) has been removed.
           #   - Minor rearrangements in the $e699-e768 range to make room for the business
-          #     keyboard keyscan routine.  Noteably:
+          #     keyboard keyscan routine.  Notably:
           #     - LDTB2 has moved from $e748 to $e74b
           #     - LOAD/RUN string moved from $e760 to $e763 and reduced from 9 to 6 chars
           #       ('lO' instead of 'load', etc.)
@@ -228,8 +226,11 @@ configs:
             hex: "0c"
       - action: "set"
         video-ram-kb: 1
+        # Non-CRTC 2001/2001N models wire PIA1 CB1 and VIA PB5 to VIDEO ON (SYNC)
+        # rather than VERT DRIVE.
+        jiffy: "video-on"
         tape: "eff3d6f3c9cad1d4da"
-        
+
   - id: pet-2001-rom1
     name: "PET 2001 (Original ROMs)"
     setup:
@@ -272,16 +273,17 @@ configs:
       # Original ROMs polled VIA ($E840) to delay screen updates until the beam was
       # outside the visible region to avoid "sparkle" artifacts.
       #
-      # On later CRTC models, the polling is unnecessary and results in extremely slow
-      # text output due to VIA/PB5 being connected to VERT instead of VIDEO_ON/SYNC.
-      #
-      # The patch below elides the polling loop.
+      # This is unnecessary on EconoPET, so the patch below removes the polling loop
+      # to speed up screen updates (without the VIA PB5 contention of the "killer poke").
       - action: "copy"
         source: 0xe7b4
         destination: 0xe7ad
         length: 0x06
       - action: "set"
         video-ram-kb: 1
+        # Non-CRTC 2001/2001N models wire PIA1 CB1 and VIA PB5 to VIDEO ON (SYNC)
+        # rather than VERT DRIVE.
+        jiffy: "video-on"
         tape: "e5f362f3e5e6eef1f9"
 
   - id: superpet-6809-60hz
