@@ -445,6 +445,32 @@ module video_crtc_timing_tb;
             );
             measure_video_on(h_sync_12in, de_12in, video_on_12in, EXPECTED_12IN_60HZ);
         join
+
+        // Regression: with R1=0 (horizontal blanking) and R5=0 (50 Hz defaults),
+        // video_on_edge_col is 0; VIDEO ON must still rise on the final scanline
+        // instead of sticking low and stopping JIFFY interrupts.
+        wb.reset;
+        wb.write(CRTC_R1_H_DISPLAYED, 8'h00);
+        wb.write(CRTC_R4_V_TOTAL, 8'h31);
+        wb.write(CRTC_R5_V_ADJUST, 8'h00);
+        wb.write(CRTC_R7_V_SYNC_POS, 8'h25);
+
+        reset = 1'b1;
+        repeat (2) @(posedge crtc_clk_en);
+        reset = 1'b0;
+
+        begin
+            time fall_time;
+            time rise_time;
+            @(negedge video_on_12in);
+            fall_time = $time;
+            @(posedge video_on_12in);
+            rise_time = $time;
+            `assert_equal(rise_time - fall_time, EXPECTED_12IN_50HZ.video_on_low_us * US);
+            @(negedge video_on_12in);
+            `assert_equal($time - rise_time, EXPECTED_12IN_50HZ.video_on_high_us * US);
+            `assert_equal($time - fall_time, EXPECTED_12IN_50HZ.v_sync_period_us * US);
+        end
     endtask
 
     `TB_INIT

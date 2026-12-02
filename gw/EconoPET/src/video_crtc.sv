@@ -274,7 +274,9 @@ module video_crtc(
     wire [7:0] video_on_edge_col = (config_crt_i == CONFIG_CRT_FIXED)
         ? (h_sync_pos - 8'd6)
         : ((h_displayed <= h_total) ? h_displayed : h_total);
-    wire last_frame_line  = frame_ending && (adjust_counter == v_adjust);
+    wire last_frame_line = (v_adjust == '0)
+        ? (last_row && last_line)
+        : (frame_ending && (adjust_counter == v_adjust));
     wire last_active_line = (v_displayed != '0) && (v_total_counter == (v_displayed - 7'd1)) && last_line;
 
     always_ff @(posedge wb_clock_i) begin
