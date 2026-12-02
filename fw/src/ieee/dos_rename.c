@@ -78,12 +78,10 @@ void dos_copy_named(dos_ctx_t* const ctx) {
     if (dos_lookup_sliced(ctx, DOS_SCAN_COPY_LOOKUP)) {
         return;
     }
-    if (ctx->sector_io_count != 0u) {
-        ctx->unit->bulk.kind = DOS_BULK_COPY;
-        ctx->unit->bulk.phase = 3u;
-        return;
-    }
-    dos_copy_named_after_lookup(ctx);
+    // `dos_lookup_sliced` always reads at least directory sector 1 (`SRCHST`) or unwinds via `CMDERR`.
+    vet(ctx->sector_io_count != 0u, "COPY LOOKUP completed without sector I/O");
+    ctx->unit->bulk.kind = DOS_BULK_COPY;
+    ctx->unit->bulk.phase = 3u;
 }
 
 /** Start `COPY` / `CPYDTD` byte transfer after `ADDFIL` completes. */
@@ -154,6 +152,8 @@ void dos_copy_work(dos_ctx_t* const ctx) {
                 const uint8_t before_act = dos_getact(unit);
                 (void)dos_gibyte(ctx);
                 if (dos_getact(unit) != before_act && ++unit->bulk.visited[0] > DOS_MAX_CHAIN_HOPS) {
+                    // Safety guard for corrupt cyclic REL chains; SEQ/PRG/USR fill D82 (4133 sectors < 4200) with 72
+                    // first.
                     dos_stall(ctx);
                 }
                 if (dos_tstflg(unit, DOS_LRF) != 0u) {
@@ -181,9 +181,8 @@ void dos_copy_work(dos_ctx_t* const ctx) {
             goto source_done;
         }
 
-        if (sub_phase == 2u) {
-            goto close_dest;
-        }
+        vet(sub_phase == 2u, "invalid COPY sub_phase %u", sub_phase);
+        goto close_dest;
 
     source_done:
         ++unit->f2ptr;
@@ -191,6 +190,7 @@ void dos_copy_work(dos_ctx_t* const ctx) {
             sub_phase = 0u;
             unit->bulk.phase = sub_phase;
             if (ctx->sector_io_count >= DOS_SLICE_SECTORS) {
+                // Exact boundary yield when a concat source finishes on the `DOS_SLICE_SECTORS`-th I/O.
                 return;
             }
             continue;
@@ -203,6 +203,7 @@ void dos_copy_work(dos_ctx_t* const ctx) {
 
         // Close `IWSA` output file (`CY30: LDA #IWSA / STA SA / JMP CLSCHN`), honoring
         // sliced `@:` `DELFIL` if a self-concat target entry carried replacement bit `$20`.
+        // Fallthrough with `sector_io_count == 0` occurs only when the final slice reads 0 sectors before `LRF`.
     close_dest:
         unit->sa = DOS_IWSA;
         if (dos_clschn(ctx, 8u)) {
@@ -326,9 +327,8 @@ bool dos_cyext(dos_ctx_t* const ctx) {
     if (!dos_addr1_preflight(ctx, &one_more)) {
         return false;
     }
-    if (!dos_addrel_loop(ctx, &one_more, &finish_tail)) {
-        return false;
-    }
+    // `dos_addr1_preflight` returned true, so `dos_addrel_loop` always writes at least one sector and yields.
+    vet(dos_addrel_loop(ctx, &one_more, &finish_tail), "CYEXT ADDREL loop completed without sector I/O");
 
     dos_park_addrel(unit, DOS_REL_CALLER_CYEXT, one_more, finish_tail, DOS_IWSA, 0u, DOS_EOISND);
     return true;

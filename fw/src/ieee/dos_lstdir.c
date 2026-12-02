@@ -14,7 +14,7 @@
 
 // Declare local helpers used before their ROM-ordered definitions.
 static uint8_t dir1(dos_ctx_t* const ctx);
-static void movbuf(dos_ctx_t* const ctx, bool* const last_wrap);
+static void movbuf(dos_ctx_t* const ctx);
 
 /** Start BASIC `$` directory stream on `SA 0` (`STDIR`). */
 void dos_stdir(dos_ctx_t* const ctx) {
@@ -38,7 +38,7 @@ void dos_stdir(dos_ctx_t* const ctx) {
     dos_putbyt(ctx, 1u, NULL);
     dos_putbyt(ctx, (uint8_t)unit->nbtemp, NULL);
     dos_putbyt(ctx, 0u, NULL);
-    movbuf(ctx, NULL);
+    movbuf(ctx);
     unit->buftab[act] = (uint8_t)(unit->buftab[act] - 2u);
     dos_putbyt(ctx, 0u, NULL);
     (void)dir1(ctx);
@@ -61,7 +61,7 @@ static uint8_t dir1(dos_ctx_t* const ctx) {
             // `DIR3`: final `BLOCKS FREE.` row followed by `0, 0, 0` BASIC end-of-program terminator.
             dos_putbyt(ctx, (uint8_t)unit->nbtemp, NULL);
             dos_putbyt(ctx, (uint8_t)(unit->nbtemp >> 8u), NULL);
-            movbuf(ctx, NULL);
+            movbuf(ctx);
             const uint8_t act = dos_getact(unit);
             unit->buftab[act] = (uint8_t)(unit->buftab[act] - 2u);
             dos_putbyt(ctx, 0u, NULL);
@@ -72,7 +72,7 @@ static uint8_t dir1(dos_ctx_t* const ctx) {
         }
         dos_putbyt(ctx, (uint8_t)unit->nbtemp, NULL);
         dos_putbyt(ctx, (uint8_t)(unit->nbtemp >> 8u), NULL);
-        movbuf(ctx, NULL);
+        movbuf(ctx);
         bool wrapped = false;
         dos_putbyt(ctx, 0u, &wrapped);
         if (wrapped) {
@@ -88,19 +88,15 @@ static uint8_t dir1(dos_ctx_t* const ctx) {
 }
 
 /** Copy 27 bytes of `NAMBUF` into `LINDX`'s active listing buffer (`MOVBUF`). */
-static void movbuf(dos_ctx_t* const ctx, bool* const last_wrap) {
+static void movbuf(dos_ctx_t* const ctx) {
     // ROM sources:
     // https://github.com/mist64/cbmsrc/blob/01bd60f162ef92212ef0cb67546ae8f42be34168/DOS_4040/lstdir#L93
     // https://github.com/mist64/cbmsrc/blob/01bd60f162ef92212ef0cb67546ae8f42be34168/DOS_8250/lstdir#L93
     //
     // `MOVBUF` appends all `27` bytes of `NAMBUF` into the active `SA 0` buffer via `PUTBYT`.
     const uint8_t* const nambuf = dos_nambuf(ctx->unit);
-    bool wrap = false;
     for (uint8_t y = 0u; y < DOS_NBSIZ; ++y) {
-        dos_putbyt(ctx, nambuf[y], &wrap);
-    }
-    if (last_wrap != NULL) {
-        *last_wrap = wrap;
+        dos_putbyt(ctx, nambuf[y], NULL);
     }
 }
 

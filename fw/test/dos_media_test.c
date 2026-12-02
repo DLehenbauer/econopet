@@ -399,6 +399,9 @@ START_TEST(test_invalid_api_inputs_preserve_outputs) {
     ck_assert_int_eq(dos_media_set_unit(&bank, DOS_MEDIA_UNIT_COUNT, empty), DOS_MEDIA_INVALID);
     ck_assert_int_eq(dos_media_set_unit(&bank, 0, NULL), DOS_MEDIA_INVALID);
     ck_assert_int_eq(dos_media_set_slot(&bank, 0, DOS_MEDIA_SLOTS_PER_UNIT, NULL), DOS_MEDIA_INVALID);
+    ck_assert_int_eq(dos_media_flush_unit(NULL, 0), DOS_MEDIA_INVALID);
+    ck_assert_int_eq(dos_media_flush_unit(&bank, DOS_MEDIA_UNIT_COUNT), DOS_MEDIA_INVALID);
+    ck_assert_int_eq(dos_media_unmount_all(NULL), DOS_MEDIA_INVALID);
     dos_media_ref_t reference = {.identity = 7, .unit = 3, .slot = 1};
     ck_assert_int_eq(dos_media_reference(&bank, DOS_MEDIA_UNIT_COUNT, 0, &reference), DOS_MEDIA_INVALID);
     ck_assert_int_eq(dos_media_reference(&bank, 0, 0, &reference), DOS_MEDIA_ABSENT);

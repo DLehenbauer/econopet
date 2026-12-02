@@ -77,17 +77,10 @@ void dos_validate_loop(dos_ctx_t* const ctx, bool has_entry, bool resume_vd17, b
             if (validate_chain_start(ctx, CHAIN_VALIDATE_DIR)) {
                 return;
             }
-            if (ctx->sector_io_count != 0u) {
-                unit->bulk.kind = DOS_BULK_CHAIN;
-                unit->bulk.phase = CHAIN_VALIDATE_WRITE_BAM;
-                return;
-            }
-            if (unit->model == DOS_MODEL_4040) {
-                dos_mo10(ctx, unit->drvnum);
-            } else {
-                dos_wtmaps_dos27(ctx);
-            }
-            dos_endcmd(ctx);
+            // OPNIRD primes the directory chain with a READ, or WATJOB unwinds on failure.
+            vet(ctx->sector_io_count != 0u, "VALIDATE directory chain completed without sector I/O");
+            unit->bulk.kind = DOS_BULK_CHAIN;
+            unit->bulk.phase = CHAIN_VALIDATE_WRITE_BAM;
             return;
         }
 

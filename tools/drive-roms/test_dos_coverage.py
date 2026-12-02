@@ -12,6 +12,7 @@ import json
 from pathlib import Path
 import tempfile
 import unittest
+from unittest import mock
 
 import dos_coverage as cov
 
@@ -19,14 +20,111 @@ import dos_coverage as cov
 class DosCoverageTest(unittest.TestCase):
     """Verify gcov JSON parsing, merging, and summary formatting."""
 
-    def test_load_dos_engine_filenames_matches_51_modules(self):
-        """Confirm DosSources.cmake lists all 51 DOS engine files and excludes dos_media.c."""
+    def test_load_dos_engine_filenames_includes_media(self):
+        """Measure the host media adapter as well as the DOS engine."""
         names = cov.load_dos_engine_filenames()
-        self.assertEqual(len(names), 51)
+        self.assertEqual(len(names), 52)
         self.assertIn("dos_addfil.c", names)
         self.assertIn("dos_romtbl.c", names)
         self.assertIn("dos_host.c", names)
-        self.assertNotIn("dos_media.c", names)
+        self.assertIn("dos_media.c", names)
+
+    def test_ignore_only_fatal_vet_branches_and_preserve_compound_predicates(self):
+        """Exclude only arcs entering the fatal() block on vet() lines."""
+        doc = {"files": [{
+            "file": "dos_schedule.c",
+            "lines": [
+                {
+                    "line_number": 10,
+                    "count": 7,
+                    "block_ids": [16, 17, 18],
+                    "branches": [
+                        {"count": 4, "throw": False, "source_block_id": 16, "destination_block_id": 17},
+                        {"count": 3, "throw": False, "source_block_id": 16, "destination_block_id": 19},
+                        {"count": 0, "throw": False, "source_block_id": 17, "destination_block_id": 18},
+                        {"count": 4, "throw": False, "source_block_id": 17, "destination_block_id": 19},
+                    ],
+                    "calls": [{"source_block_id": 18, "destination_block_id": 1, "returned": 0}],
+                },
+                {
+                    "line_number": 11,
+                    "count": 0,
+                    "block_ids": [20, 21],
+                    "branches": [
+                        {"count": 0, "throw": False, "source_block_id": 20, "destination_block_id": 21},
+                        {"count": 0, "throw": False, "source_block_id": 20, "destination_block_id": 22},
+                    ],
+                    "calls": [{"source_block_id": 21, "destination_block_id": 1, "returned": 0}],
+                },
+                {
+                    "line_number": 20,
+                    "count": 2,
+                    "branches": [
+                        {"count": 0, "throw": False, "source_block_id": 30, "destination_block_id": 31},
+                        {"count": 2, "throw": False, "source_block_id": 30, "destination_block_id": 32},
+                    ],
+                    "calls": [],
+                },
+            ],
+        }]}
+        raw = json.dumps(doc).encode()
+        fc = cov.parse_gcov_stdout(raw, ["dos_schedule.c"], {"dos_schedule.c": {10, 11}})["dos_schedule.c"]
+        self.assertEqual(fc.line_counts, {10: 7, 11: 0, 20: 2})
+        self.assertEqual(fc.branch_counts, {10: [4, 3, 4], 11: [0], 20: [0, 2]})
+
+    def test_preserve_unidentified_arcs_on_vet_line_without_call_metadata(self):
+        """Do not drop untaken arcs on vet() lines when fatal-call metadata is absent."""
+        doc = {"files": [{
+            "file": "dos_schedule.c",
+            "lines": [{
+                "line_number": 10,
+                "count": 7,
+                "branches": [
+                    {"count": 7, "throw": False},
+                    {"count": 0, "throw": False},
+                    {"count": 0, "throw": False},
+                    {"count": 7, "throw": False},
+                ],
+            }],
+        }]}
+        raw = json.dumps(doc).encode()
+        fc = cov.parse_gcov_stdout(raw, ["dos_schedule.c"], {"dos_schedule.c": {10}})["dos_schedule.c"]
+        self.assertEqual(fc.branch_counts, {10: [7, 0, 0, 7]})
+
+    def test_collect_gcno_files_rejects_missing_module(self):
+        """Fail explicitly when an expected module was not built with --coverage."""
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / "dos_addfil.c.gcno").write_bytes(b"gcno")
+            with self.assertRaisesRegex(RuntimeError, "dos_media.c"):
+                cov.collect_gcno_files(tmp, ["dos_addfil.c", "dos_media.c"])
+
+    def test_deterministic_selection_does_not_run_full_firmware_suite(self):
+        """Select only deterministic cases and their CTest fixture."""
+        with mock.patch.object(cov, "clear_gcda_files"), \
+             mock.patch.object(cov, "collect_gcno_files",
+                               return_value=[Path("dos-oracle-test.dir/dos_example.c.gcno")]), \
+             mock.patch.object(cov.subprocess, "run") as run:
+            run.return_value.stdout = b""
+            cov.run_suite_and_collect("/isolated", "deterministic", 2, ["dos_example.c"])
+        self.assertIn("-R", run.call_args_list[0].args[0])
+        self.assertIn("^dos_oracle_det_", run.call_args_list[0].args[0])
+        self.assertNotIn("-L", run.call_args_list[0].args[0])
+
+    def test_load_vet_lines_handles_multiline_calls_and_comments(self):
+        """Detect single- and multi-line vet()/vet_index() calls while ignoring comments."""
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "dos_example.c"
+            path.write_text(
+                "// vet(false, \"comment\");\n"
+                "vet(ok, \"bad\");\n"
+                "vet(\n"
+                "    a == b,\n"
+                "    \"mismatch\");\n"
+                "vet_index(i, n);\n"
+                "run();\n",
+                encoding="utf-8",
+            )
+            self.assertEqual(cov.load_vet_lines([path.name], tmp), {path.name: {2, 3, 4, 5, 6}})
 
     def test_merge_multiple_targets_and_const_tables(self):
         """Sum counts across firmware-test and dos-oracle-test while handling 0-line modules."""

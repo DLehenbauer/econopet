@@ -220,7 +220,82 @@ static void oracle_write_rel_record(rom_oracle_t* const oracle, const uint8_t sa
     ck_assert_int_eq(rom_oracle_unlisten(oracle), ROM_ORACLE_IDLE);
 }
 
-/** Build and cache all four `dos_corpus_kind_t` image pairs for `model` once per process. */
+/** Populate a full directory and mark its directory and data sectors allocated. */
+static void build_long_directory(const dos_model_t model, const diskimage_type_t type, uint8_t* const image,
+                                 const uint32_t size) {
+    enum {
+        DIRECTORY_SECTORS = 17,
+        ENTRIES_PER_SECTOR = 8,
+        DATA_SECTORS_PER_TRACK = 20,
+        LONG_FILE_SECTORS = 41,
+        LONG_FILE_TRACK = 8,
+    };
+    dos_sim_disk_t disk = {.bytes = image, .capacity = size, .size = size, .mounted = true};
+    dos_media_io_t pair[DOS_MEDIA_SLOTS_PER_UNIT] = {0};
+    ck_assert(diskimage_open(&pair[0].image, sim_disk_read, &disk, size));
+    pair[0].image.write = sim_disk_write;
+    pair[0].flush = sim_disk_flush;
+    dos_media_bank_t bank = {0};
+    ck_assert_int_eq(dos_media_set_unit(&bank, 0u, pair), DOS_MEDIA_OK);
+    dos_unit_t unit;
+    dos_init(&unit, model, 0u);
+    dos_ctx_t ctx = {.unit = &unit, .media = &bank, .unit_index = 0u, .trap_armed = true};
+    if (setjmp(ctx.cmderr_env) != 0) {
+        ck_abort_msg("unexpected CMDERR while building long directory");
+    }
+    dos_initdr(&ctx);
+
+    // Keep the 4040's last directory sector available for NXDRBK.
+    const uint8_t dir_track = unit.dirtrk;
+    for (unsigned int sector = 1u; sector <= DIRECTORY_SECTORS; ++sector) {
+        uint32_t offset;
+        ck_assert(diskimage_sector_offset(type, dir_track, sector, &offset));
+        uint8_t* const page = image + offset;
+        memset(page, 0, DISKIMAGE_SECTOR_SIZE);
+        page[0] = sector < DIRECTORY_SECTORS ? dir_track : 0u;
+        page[1] = sector < DIRECTORY_SECTORS ? (uint8_t)(sector + 1u) : 0xffu;
+        for (unsigned int slot = 0u; slot < ENTRIES_PER_SECTOR; ++slot) {
+            const unsigned int file = (sector - 1u) * ENTRIES_PER_SECTOR + slot;
+            uint8_t* const entry = page + 2u + slot * 32u;
+            entry[0] = 0x81u;
+            entry[1] = (uint8_t)(1u + file / DATA_SECTORS_PER_TRACK);
+            entry[2] = (uint8_t)(file % DATA_SECTORS_PER_TRACK);
+            memset(entry + 3u, DISKIMAGE_FILENAME_PADDING, 16u);
+            char name[5];
+            ck_assert_int_eq(snprintf(name, sizeof(name), "D%03u", file), 4);
+            memcpy(entry + 3u, name, 4u);
+            entry[28] = file == DIRECTORY_SECTORS * ENTRIES_PER_SECTOR - 1u ? LONG_FILE_SECTORS : 1u;
+            uint32_t data_offset;
+            ck_assert(diskimage_sector_offset(type, entry[1], entry[2], &data_offset));
+            const bool long_file = file == DIRECTORY_SECTORS * ENTRIES_PER_SECTOR - 1u;
+            image[data_offset] = long_file ? LONG_FILE_TRACK : 0u;
+            image[data_offset + 1u] = long_file ? 0u : 0xffu;
+            unit.track = entry[1];
+            unit.sector = entry[2];
+            dos_usedts(&ctx);
+        }
+        unit.track = dir_track;
+        unit.sector = (uint8_t)sector;
+        dos_usedts(&ctx);
+    }
+
+    // D135 spans multiple resumed deletion slices, including during host finalize.
+    for (unsigned int index = 0u; index < LONG_FILE_SECTORS - 1u; ++index) {
+        const uint8_t track = (uint8_t)(LONG_FILE_TRACK + index / DATA_SECTORS_PER_TRACK);
+        const uint8_t sector = (uint8_t)(index % DATA_SECTORS_PER_TRACK);
+        uint32_t offset;
+        ck_assert(diskimage_sector_offset(type, track, sector, &offset));
+        const bool has_next = index + 1u < LONG_FILE_SECTORS - 1u;
+        image[offset] = has_next ? (uint8_t)(LONG_FILE_TRACK + (index + 1u) / DATA_SECTORS_PER_TRACK) : 0u;
+        image[offset + 1u] = has_next ? (uint8_t)((index + 1u) % DATA_SECTORS_PER_TRACK) : 0xffu;
+        unit.track = track;
+        unit.sector = sector;
+        dos_usedts(&ctx);
+    }
+    dos_mo10(&ctx, 0u);
+}
+
+/** Build and cache all `dos_corpus_kind_t` image pairs for `model` once per process. */
 static void ensure_corpus_built(const dos_model_t model) {
     static bool atexit_registered = false;
     if (!atexit_registered) {
@@ -368,6 +443,53 @@ static void ensure_corpus_built(const dos_model_t model) {
     ck_assert_int_eq(rom_oracle_close(&builder, 2u), ROM_ORACLE_IDLE);
 
     oracle_write_seq_file(&builder, (const uint8_t*)"1:PEERSEQ,S,W", 13u, 80u, 0x42u);
+
+    // Build identical long directories for both slots from the ROM-formatted image.
+    for (unsigned int d = 0u; d < DOS_CLUSTER_DRIVES; ++d) {
+        memcpy(corpus_cache[m][DOS_CORPUS_LONG_DIR][d], corpus_cache[m][DOS_CORPUS_CLEAN][d], disk_size);
+        build_long_directory(model, type, corpus_cache[m][DOS_CORPUS_LONG_DIR][d], disk_size);
+    }
+
+    // A full directory ending on this boundary yields during COPY lookup.
+    const unsigned int copy_sectors = 14u;
+    for (unsigned int d = 0u; d < DOS_CLUSTER_DRIVES; ++d) {
+        uint8_t* const image = corpus_cache[m][DOS_CORPUS_COPY_DIR][d];
+        memcpy(image, corpus_cache[m][DOS_CORPUS_LONG_DIR][d], disk_size);
+        uint32_t offset;
+        ck_assert(diskimage_sector_offset(type, dir_trk, copy_sectors, &offset));
+        image[offset] = 0u;
+        image[offset + 1u] = 0xffu;
+    }
+
+    // Keep one file in a directory of previously scratched entries. The
+    // model-specific lengths put VALIDATE's directory walk on a slice boundary.
+    const unsigned int sparse_sectors = model == DOS_MODEL_4040 ? 5u : model == DOS_MODEL_8050 ? 3u : 9u;
+    for (unsigned int d = 0u; d < DOS_CLUSTER_DRIVES; ++d) {
+        uint8_t* const image = corpus_cache[m][DOS_CORPUS_SPARSE_DIR][d];
+        memcpy(image, corpus_cache[m][DOS_CORPUS_LONG_DIR][d], disk_size);
+        for (unsigned int sector = 1u; sector <= sparse_sectors; ++sector) {
+            uint32_t offset;
+            ck_assert(diskimage_sector_offset(type, dir_trk, sector, &offset));
+            uint8_t* const page = image + offset;
+            const unsigned int entries_start = sector == 1u ? 34u : 2u;
+            memset(page + entries_start, 0, DISKIMAGE_SECTOR_SIZE - entries_start);
+            if (sector == sparse_sectors) {
+                page[0] = 0u;
+                page[1] = 0xffu;
+            }
+        }
+    }
+
+    // Rebuild the BAMs with the ROM so both shortened directories have no
+    // orphaned allocations from the removed files and directory sectors.
+    const dos_corpus_kind_t rebuilt[] = {DOS_CORPUS_COPY_DIR, DOS_CORPUS_SPARSE_DIR};
+    for (size_t i = 0u; i < count_of(rebuilt); ++i) {
+        rom_oracle_mount(&builder, 0u, corpus_cache[m][rebuilt[i]][0], disk_size, false);
+        rom_oracle_mount(&builder, 1u, corpus_cache[m][rebuilt[i]][1], disk_size, false);
+        ck_assert_int_eq(rom_oracle_boot(&builder), ROM_ORACLE_IDLE);
+        ck_assert_int_eq(rom_oracle_command(&builder, 15u, false, (const uint8_t*)"V0", 2u), ROM_ORACLE_IDLE);
+        ck_assert_int_eq(rom_oracle_command(&builder, 15u, false, (const uint8_t*)"V1", 2u), ROM_ORACLE_IDLE);
+    }
 
     corpus_ready[m] = true;
 }
@@ -1375,6 +1497,78 @@ void dos_cluster_cmd_bytes(dos_cluster_t* const cluster, const uint8_t unit, con
 /** Convenience helper: send a full ASCII/PETSCII command on channel 15 of `unit`, drain, and assert parity. */
 void dos_cluster_cmd(dos_cluster_t* const cluster, const uint8_t unit, const char* const cmd_str) {
     dos_cluster_cmd_bytes(cluster, unit, (const uint8_t*)cmd_str, strlen(cmd_str));
+}
+
+/** Verify SSEND rejects a missing side-sector table or a nonterminal last side sector. */
+void dos_cluster_bad_rel_side(dos_cluster_t* const cluster, const uint8_t unit, const bool bad_link) {
+    const dos_model_t model = cluster->models[unit];
+    const diskimage_type_t type = cluster->bank.units[unit].slots[0].io.image.type;
+    uint8_t* const image = cluster->c_disks[unit][0].bytes;
+    uint8_t* const oracle_image = cluster->r_disks[unit][0];
+    const uint8_t* const entry = find_dir_entry(image, type, model == DOS_MODEL_4040 ? 18u : 39u, "REL1");
+    uint32_t side_off = 0u;
+    ck_assert(diskimage_sector_offset(type, entry[19], entry[20], &side_off));
+    if (model == DOS_MODEL_8250) {
+        const uint8_t* const super = &image[side_off];
+        ck_assert(diskimage_sector_offset(type, super[3], super[4], &side_off));
+    }
+
+    uint8_t saved[DISKIMAGE_SECTOR_SIZE];
+    memcpy(saved, &image[side_off], sizeof(saved));
+    if (bad_link) {
+        image[side_off] = 1u;
+        oracle_image[side_off] = 1u;
+    } else {
+        for (unsigned int off = 4u; off < 16u; off += 2u) {
+            image[side_off + off] = 0u;
+            oracle_image[side_off + off] = 0u;
+        }
+    }
+    dos_cluster_open(cluster, unit, 2u, "0:REL1,L");
+    dos_cluster_expect_status_code(cluster, unit, 0u);
+    dos_cluster_close(cluster, unit, 2u);
+    dos_cluster_expect_status_code(cluster, unit, 67u);
+
+    memcpy(&image[side_off], saved, sizeof(saved));
+    memcpy(&oracle_image[side_off], saved, sizeof(saved));
+    const dos_step_t reset = {.op = DOS_STEP_CONFIG_UNIT, .unit = unit, .model = model};
+    dos_cluster_step(cluster, &reset, "reset_after_bad_rel_side");
+}
+
+/** Verify DUPLCT rejects an invalid BAM version before changing the destination. */
+void dos_cluster_bad_version_duplicate(dos_cluster_t* const cluster, const uint8_t unit) {
+    dos_sim_disk_t* const src = &cluster->c_disks[unit][0];
+    dos_sim_disk_t* const dst = &cluster->c_disks[unit][1];
+    ck_assert(src->mounted && dst->mounted);
+    ck_assert_uint_eq(dst->fail_write_count, 0u);
+    ck_assert_uint_eq(cluster->oracles[unit].disk[1].fail_write_count, 0u);
+    dst->fail_write_after = 0u;
+    dst->fail_write_count = 1u;
+    cluster->oracles[unit].disk[1].fail_write_after = 0u;
+    cluster->oracles[unit].disk[1].fail_write_count = 1u;
+
+    const diskimage_type_t type = cluster->bank.units[unit].slots[0].io.image.type;
+    // INITDR's free-block scan leaves the last BAM page resident on DOS 2.7.
+    const unsigned int bam_track = type == diskimage_type_d64 ? 18u : 38u;
+    const unsigned int bam_sector = type == diskimage_type_d64 ? 0u : type == diskimage_type_d80 ? 3u : 9u;
+    uint32_t offset;
+    ck_assert(diskimage_sector_offset(type, bam_track, bam_sector, &offset));
+    const uint8_t saved_version = src->bytes[offset + 2u];
+    ck_assert_uint_eq(cluster->r_disks[unit][0][offset + 2u], saved_version);
+    src->bytes[offset + 2u] = (uint8_t)(saved_version ^ 0x80u);
+    cluster->r_disks[unit][0][offset + 2u] = src->bytes[offset + 2u];
+
+    dos_cluster_cmd(cluster, unit, "D1=0");
+    dos_cluster_expect_status_code(cluster, unit, 73u);
+    ck_assert_uint_eq(dst->fail_write_count, 1u);
+    ck_assert_uint_eq(cluster->oracles[unit].disk[1].fail_write_count, 1u);
+    dst->fail_write_count = 0u;
+    cluster->oracles[unit].disk[1].fail_write_count = 0u;
+
+    src->bytes[offset + 2u] = saved_version;
+    cluster->r_disks[unit][0][offset + 2u] = saved_version;
+    dos_cluster_cmd(cluster, unit, "I0");
+    dos_cluster_expect_status_code(cluster, unit, 0u);
 }
 
 /** Convenience helper: execute `OPEN sa` with raw bytes `name[0..len)` on `unit`, drain, and assert parity. */

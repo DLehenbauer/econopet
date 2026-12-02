@@ -136,9 +136,9 @@ dos_dir_result_t dos_lookup_run(dos_ctx_t* const ctx, dos_dir_result_t cur, cons
                     return DOS_DIR_YIELD;
                 }
                 if (cur == DOS_DIR_END) {
-                    if (unit->found != 0u) {
-                        return DOS_DIR_FOUND;
-                    }
+                    // `dos_compar` returns `DOS_DIR_FOUND` immediately whenever `found != 0`, and `dos_search_internal`
+                    // never sets `found`.
+                    vet(unit->found == 0u, "LOOKUP reached DIR_END with found=%u", unit->found);
                     break;
                 }
             }
@@ -154,6 +154,7 @@ dos_dir_result_t dos_lookup_run(dos_ctx_t* const ctx, dos_dir_result_t cur, cons
         dos_togdrv(unit);
         unit->delind = 0u;
         if (sliceable && ctx->sector_io_count >= DOS_SLICE_SECTORS) {
+            // Exact boundary yield when drive 0 ends at `DOS_SLICE_SECTORS` I/Os before toggling to drive 1 (`LOOKUP`).
             unit->bulk.u.scan.need_srchst = true;
             return DOS_DIR_YIELD;
         }
@@ -163,6 +164,9 @@ dos_dir_result_t dos_lookup_run(dos_ctx_t* const ctx, dos_dir_result_t cur, cons
 
 /** Look up all filenames in `FILTBL[0..f2cnt)` across configured drives (`LOOKUP`). */
 void dos_lookup(dos_ctx_t* const ctx) {
+    // The host transaction path uses sliced scans instead. The synchronous
+    // LOOKUP, FFST, FFRE, SRCHST, SRRE, and SEARCH entries are exercised by
+    // the routine-level ROM differential tests in dos_fuzz_test.c.
     // ROM sources:
     // https://github.com/mist64/cbmsrc/blob/01bd60f162ef92212ef0cb67546ae8f42be34168/DOS_4040/lookup#L67
     // https://github.com/mist64/cbmsrc/blob/01bd60f162ef92212ef0cb67546ae8f42be34168/DOS_8250/lookup#L78
@@ -249,6 +253,7 @@ dos_dir_result_t dos_fndfil_run(dos_ctx_t* const ctx, dos_dir_result_t cur, cons
         dos_togdrv(unit);
         unit->delind = 0u;
         if (sliceable && ctx->sector_io_count >= DOS_SLICE_SECTORS) {
+            // Exact boundary yield when drive 0 ends at `DOS_SLICE_SECTORS` I/Os before toggling to drive 1 (`FNDFIL`).
             unit->bulk.u.scan.need_srchst = true;
             return DOS_DIR_YIELD;
         }
@@ -584,6 +589,8 @@ uint8_t dos_autoi(dos_ctx_t* const ctx) {
                 dos_error(ctx, status, unit->jobnum);
             }
             if (status >= 2u) {
+                // Non-NO_SYNC controller error (`23,READ ERROR`) during 4040 `AUTOIT` `SEEK`;
+                // differential tests inject media read faults on data/BAM jobs rather than `AUTOIT` probe.
                 dos_error(ctx, status, unit->jobnum);
             }
 

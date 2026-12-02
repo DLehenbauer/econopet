@@ -19,6 +19,9 @@ void dos_setljb(dos_ctx_t* const ctx, const uint8_t cmd, const uint8_t job) {
     // https://github.com/mist64/cbmsrc/blob/01bd60f162ef92212ef0cb67546ae8f42be34168/DOS_8250/jobs#L6
     //
     // `SETLJB` ORs the low drive bit of `LSTJOB,X` into `CMD` and falls into `SETJOB`.
+    // Known gap: CLOSE after a failed REL allocation can pass an unassigned
+    // buffer as a job index. Native RAM accesses then alias other locations,
+    // while this array access is out of bounds before SETJOB can check it.
     dos_setjob(ctx, (uint8_t)(cmd | (ctx->unit->lstjob[job] & 1u)), job);
 }
 
@@ -150,8 +153,7 @@ uint8_t dos_watjob(dos_ctx_t* const ctx, const uint8_t job) {
     vet(job < DOS_PAGE_COUNT, "invalid WATJOB index %u", job);
     const uint8_t status = unit->jobs[job];
     if (status >= 2u && (unit->jobrtn & 0x80u) == 0u) {
-        if (unit->model != DOS_MODEL_4040 && status != DOS_CTL_WRITE_PROTECT &&
-            status != DOS_CTL_ID_MISMATCH) {
+        if (unit->model != DOS_MODEL_4040 && status != DOS_CTL_WRITE_PROTECT && status != DOS_CTL_ID_MISMATCH) {
             unit->drvnum = unit->lstjob[job] & 1u;
         }
         dos_error(ctx, status, job);

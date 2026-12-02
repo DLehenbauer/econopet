@@ -187,19 +187,13 @@ static void rdnbam(dos_ctx_t* const ctx) {
 uint8_t dos_mbam(dos_ctx_t* const ctx, const uint8_t track, bool* const overflow) {
     // ROM sources:
     // https://github.com/mist64/cbmsrc/blob/01bd60f162ef92212ef0cb67546ae8f42be34168/DOS_8250/frets#L185
-    // https://github.com/mist64/cbmsrc/blob/01bd60f162ef92212ef0cb67546ae8f42be34168/DOS_4040/tst2#L20
     //
-    // 4040 indexes `4 * track` directly (`FREUSE`), whereas DOS 2.7 `MBAM` (`MBAM2`)
-    // multiplies `(track - BMPNT[LOTRK]) * BAMSIZ` by shift-and-add (unwinding with
+    // DOS 2.7 `MBAM` (`MBAM2`) multiplies `(track - BMPNT[LOTRK]) * BAMSIZ` by shift-and-add (unwinding with
     // `67,ILLEGAL TRACK OR SECTOR` if an intermediate sum carries) and adds `MAPOFF`,
     // returning carry in `*overflow` for `NEWMPV`'s page-split check (`NM40`).
     dos_unit_t* const unit = ctx->unit;
-    if (unit->model == DOS_MODEL_4040) {
-        if (overflow != NULL) {
-            *overflow = false;
-        }
-        return (uint8_t)(track << 2u);
-    }
+    // SETMAP and NEWMPV handle 4040 before MBAM; VUSED and BAMOUT are DOS 2.7-only.
+    vet(unit->model != DOS_MODEL_4040, "4040 cannot call MBAM");
 
     const uint8_t low_trk = unit->bufs[unit->bmpnt_buf][unit->lotrk];
     uint8_t accum = (uint8_t)(track - low_trk);

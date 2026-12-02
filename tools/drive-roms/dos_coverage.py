@@ -4,8 +4,9 @@
 """Measure independent gcov C line and branch coverage for DOS engine modules.
 
 Builds the host firmware test targets with ECONOPET_DOS_COVERAGE=ON, clears
-.gcda execution counters before each requested CTest suite (fw, soak, or both),
-collects gcov JSON branch reports across all 51 DOS engine translation units,
+.gcda execution counters before each requested CTest suite (deterministic, fw,
+soak, or both),
+collects gcov JSON branch reports across the DOS engine and media adapter,
 and prints per-module and aggregate coverage tables paired with their Commodore
 cbmsrc assembly counterparts.
 """
@@ -25,10 +26,10 @@ import time
 # Repository root used to resolve CMake presets and fw/src/ieee sources.
 ROOT = Path(__file__).resolve().parents[2]
 
-# Directory containing the 52 DOS engine C translation units.
+# Directory containing the DOS engine C translation units and media adapter.
 IEEE_DIR = ROOT / "fw" / "src" / "ieee"
 
-# Shared CMake source manifest listing the 52 DOS engine files.
+# Shared CMake source manifest listing the DOS engine files.
 DOS_SOURCES_CMAKE = ROOT / "fw" / "cmake" / "DosSources.cmake"
 
 # Explicit assembly-unit labels for host adapters and merged ROM modules.
@@ -36,6 +37,7 @@ ASM_UNIT_OVERRIDES = {
     "dos_controller.c": "(job controller)",
     "dos_host.c": "(host adapter)",
     "dos_lookup.c": "lookup / autoit",
+    "dos_media.c": "(host media)",
     "dos_new.c": "new / fmt40",
     "dos_schedule.c": "(host scheduler)",
     "dos_system.c": "system / sss",
@@ -101,12 +103,41 @@ def asm_unit_for_source(filename):
 
 
 def load_dos_engine_filenames(cmake_path=DOS_SOURCES_CMAKE):
-    """Parse canonical DOS engine filenames from fw/cmake/DosSources.cmake."""
+    """Parse canonical DOS engine filenames and include the host media adapter."""
     text = Path(cmake_path).read_text(encoding="ascii")
     names = sorted(set(re.findall(r"\$\{IEEE_DIR\}/(dos_[a-z0-9_]+\.c)", text)))
     if not names:
         raise ValueError(f"no DOS engine sources found in {cmake_path}")
-    return names
+    return sorted(names + ["dos_media.c"])
+
+
+VET_CALL_RE = re.compile(r"\b(?:vet|vet_index)\s*\(")
+
+
+def load_vet_lines(engine_filenames, source_dir=IEEE_DIR):
+    """Find 1-based line numbers belonging to vet()/vet_index() invariant checks."""
+    vet_lines = {}
+    for name in engine_filenames:
+        lines = (Path(source_dir) / name).read_text(encoding="utf-8").splitlines()
+        matched = set()
+        depth = 0
+        for index, raw_line in enumerate(lines, 1):
+            code = raw_line.split("//", 1)[0]
+            if depth == 0:
+                m = VET_CALL_RE.search(code)
+                if not m:
+                    continue
+                code = code[m.end() - 1:]
+            matched.add(index)
+            for ch in code:
+                if ch == "(":
+                    depth += 1
+                elif ch == ")":
+                    depth -= 1
+                    if depth == 0:
+                        break
+        vet_lines[name] = matched
+    return vet_lines
 
 
 def format_line_ranges(lines):
@@ -128,7 +159,7 @@ def format_line_ranges(lines):
     return ", ".join(ranges)
 
 
-def merge_gcov_json_payload(files_by_name, payload):
+def merge_gcov_json_payload(files_by_name, payload, vet_lines=None):
     """Merge one decoded gcov JSON object into the FileCoverage map in place."""
     for file_entry in payload.get("files", ()):
         source_name = Path(file_entry.get("file", "")).name
@@ -136,17 +167,37 @@ def merge_gcov_json_payload(files_by_name, payload):
         if target is None:
             continue
 
+        file_vet_lines = (vet_lines or {}).get(source_name, set())
+
         # Sum execution counts per line and per non-throw branch index across targets.
+        # On vet()/vet_index() lines, exclude only arcs entering the noreturn fatal()
+        # call block so compound-predicate short-circuit branches remain measured.
         for line_entry in file_entry.get("lines", ()):
             line_no = int(line_entry["line_number"])
             count = int(line_entry.get("count", 0))
             target.line_counts[line_no] = target.line_counts.get(line_no, 0) + count
 
-            non_throw = [
-                int(branch.get("count", 0))
+            branches = [
+                branch
                 for branch in line_entry.get("branches", ())
                 if not branch.get("throw", False)
             ]
+            if line_no in file_vet_lines and branches:
+                branch_sources = {branch.get("source_block_id") for branch in branches}
+                fatal_blocks = {
+                    call.get("source_block_id")
+                    for call in line_entry.get("calls", ())
+                    if int(call.get("returned", 0)) == 0
+                    and call.get("source_block_id") not in branch_sources
+                }
+                if fatal_blocks:
+                    branches = [
+                        branch
+                        for branch in branches
+                        if branch.get("destination_block_id") not in fatal_blocks
+                    ]
+
+            non_throw = [int(branch.get("count", 0)) for branch in branches]
             if not non_throw:
                 continue
             existing = target.branch_counts.get(line_no)
@@ -159,7 +210,7 @@ def merge_gcov_json_payload(files_by_name, payload):
                     existing[idx] += branch_count
 
 
-def parse_gcov_stdout(raw_bytes, engine_filenames):
+def parse_gcov_stdout(raw_bytes, engine_filenames, vet_lines=None):
     """Decode gcov --json-format --stdout output into a FileCoverage mapping."""
     files_by_name = {
         name: FileCoverage(filename=name, asm_unit=asm_unit_for_source(name))
@@ -179,7 +230,7 @@ def parse_gcov_stdout(raw_bytes, engine_filenames):
         stripped = raw_line.strip()
         if not stripped or not stripped.startswith("{"):
             continue
-        merge_gcov_json_payload(files_by_name, json.loads(stripped))
+        merge_gcov_json_payload(files_by_name, json.loads(stripped), vet_lines)
     return files_by_name
 
 
@@ -207,8 +258,8 @@ def cache_has_dos_coverage(build_dir):
     return True
 
 
-def ensure_coverage_build(build_dir):
-    """Configure (if needed) and build fw-test with ECONOPET_DOS_COVERAGE=ON."""
+def ensure_coverage_build(build_dir, deterministic_only=False):
+    """Configure and build the requested instrumented host test targets."""
     if not cache_has_dos_coverage(build_dir):
         subprocess.run(
             [
@@ -223,48 +274,68 @@ def ensure_coverage_build(build_dir):
             check=True,
         )
 
-    # Rebuild fw-test so binaries and .gcno notes match current sources.
-    subprocess.run(
-        ["cmake", "--build", str(build_dir), "--target", "test_project"],
-        cwd=ROOT,
-        check=True,
-    )
+    if deterministic_only:
+        # Configure the host subproject without building unrelated firmware tests.
+        subprocess.run(
+            ["cmake", "--build", str(build_dir), "--target",
+             "test_project-prefix/src/test_project-stamp/test_project-configure"],
+            cwd=ROOT, check=True,
+        )
+        subprocess.run(
+            ["cmake", "--build", str(Path(build_dir) / "test"), "--target", "dos-oracle-test"],
+            cwd=ROOT, check=True,
+        )
+    else:
+        subprocess.run(
+            ["cmake", "--build", str(build_dir), "--target", "test_project"],
+            cwd=ROOT, check=True,
+        )
 
 
 def collect_gcno_files(test_build_dir, engine_filenames):
     """Locate .gcno note files for DOS engine units under test_build_dir."""
     wanted = {f"{name}.gcno" for name in engine_filenames}
-    return sorted(
+    found = sorted(
         path
         for path in Path(test_build_dir).rglob("dos_*.c.gcno")
         if path.name in wanted
     )
+    found_names = {path.name[:-len(".gcno")] for path in found}
+    missing = sorted(set(engine_filenames) - found_names)
+    if missing:
+        raise RuntimeError(
+            f"missing .gcno coverage notes under {test_build_dir}: {', '.join(missing)}"
+        )
+    return found
 
 
-def run_suite_and_collect(build_dir, suite_name, jobs, engine_filenames):
+def run_suite_and_collect(build_dir, suite_name, jobs, engine_filenames, vet_lines=None):
     """Zero .gcda counters, run one CTest preset, and collect gcov metrics."""
     test_build_dir = Path(build_dir) / "test"
     clear_gcda_files(test_build_dir)
 
     # Run deterministic fw or manual fw-soak directly in build_dir (without --preset,
     # whose configurePreset binaryDir would point back to default build/).
-    label_regex = "^fw$" if suite_name == "fw" else "^soak$"
     cmd = [
         "ctest",
         "--test-dir",
         str(build_dir),
-        "-L",
-        label_regex,
         "--parallel",
         str(jobs),
         "--output-on-failure",
     ]
+    if suite_name == "deterministic":
+        cmd += ["-R", "^dos_oracle_det_"]
+    else:
+        cmd += ["-L", "^fw$" if suite_name == "fw" else "^soak$"]
     start = time.monotonic()
     subprocess.run(cmd, cwd=ROOT, check=True)
     elapsed = time.monotonic() - start
 
     # Invoke gcov in JSON stdout mode across all DOS engine .gcno files.
     gcno_files = collect_gcno_files(test_build_dir, engine_filenames)
+    if suite_name == "deterministic":
+        gcno_files = [path for path in gcno_files if "dos-oracle-test.dir" in path.parts]
     if not gcno_files:
         raise RuntimeError(f"no DOS .gcno files found under {test_build_dir}")
 
@@ -275,7 +346,7 @@ def run_suite_and_collect(build_dir, suite_name, jobs, engine_filenames):
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
     )
-    files = parse_gcov_stdout(proc.stdout, engine_filenames)
+    files = parse_gcov_stdout(proc.stdout, engine_filenames, vet_lines)
     return SuiteCoverageReport(suite=suite_name, elapsed_seconds=elapsed, files=files)
 
 
@@ -300,7 +371,11 @@ def format_pct_ratio(covered, total):
 def format_suite_report(report, show_uncovered=False):
     """Render an ASCII coverage summary table for a single suite run."""
     lines = []
-    preset_label = "ctest --preset fw" if report.suite == "fw" else "ctest --preset fw-soak"
+    preset_label = {
+        "deterministic": "ctest -R ^dos_oracle_det_",
+        "fw": "ctest --preset fw",
+        "soak": "ctest --preset fw-soak",
+    }[report.suite]
     lines.append(
         f"=== DOS C Coverage: {report.suite} ({preset_label}, {report.elapsed_seconds:.2f}s) ==="
     )
@@ -407,7 +482,7 @@ def parse_args(argv=None):
     )
     parser.add_argument(
         "--suite",
-        choices=("fw", "soak", "both"),
+        choices=("deterministic", "fw", "soak", "both"),
         default="both",
         help="Suite(s) to measure with clean .gcda counters (default: both)",
     )
@@ -430,13 +505,14 @@ def main(argv=None):
     args = parse_args(argv)
     build_dir = args.build_dir.resolve()
     engine_filenames = load_dos_engine_filenames()
+    vet_lines = load_vet_lines(engine_filenames)
 
-    ensure_coverage_build(build_dir)
+    ensure_coverage_build(build_dir, deterministic_only=args.suite == "deterministic")
 
     suites = ("fw", "soak") if args.suite == "both" else (args.suite,)
     reports = {}
     for suite_name in suites:
-        report = run_suite_and_collect(build_dir, suite_name, args.jobs, engine_filenames)
+        report = run_suite_and_collect(build_dir, suite_name, args.jobs, engine_filenames, vet_lines)
         reports[suite_name] = report
         print(format_suite_report(report, show_uncovered=args.show_uncovered))
         print()

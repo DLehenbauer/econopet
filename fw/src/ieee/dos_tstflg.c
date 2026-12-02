@@ -54,7 +54,7 @@ bool dos_tstwrt(const dos_unit_t* const unit) {
 }
 
 /** Return true when directory entry `ent_fnd` matches an open channel (`TSTCHN`). */
-bool dos_tstchn(dos_unit_t* const unit, uint8_t* const matched_lindx) {
+bool dos_tstchn(dos_unit_t* const unit) {
     // ROM sources:
     // https://github.com/mist64/cbmsrc/blob/01bd60f162ef92212ef0cb67546ae8f42be34168/DOS_4040/tstflg#L58
     // https://github.com/mist64/cbmsrc/blob/01bd60f162ef92212ef0cb67546ae8f42be34168/DOS_8250/tstflg#L58
@@ -63,9 +63,7 @@ bool dos_tstchn(dos_unit_t* const unit, uint8_t* const matched_lindx) {
     // drive whose directory entry coordinates match `ENTFND` (comparing packed `DIRENT`
     // vs. `FILENT` on 4040, or full `(DSEC, DIND)` vs. `(ENTSEC, ENTIND)` on DOS 2.7).
     const uint8_t ef = unit->ent_fnd;
-    if ((ef & 0x80u) != 0u || ef >= DOS_MXFILS) {
-        return false;
-    }
+    vet((ef & 0x80u) == 0u && ef < DOS_MXFILS, "TSTCHN without matched FILTBL slot (%u)", ef);
     const uint8_t target_drv = (unit->model == DOS_MODEL_4040 ? unit->fildat[ef] : unit->fildrv[ef]) & 1u;
 
     for (uint8_t sa = 0u; sa < DOS_MAXSA - 2u; ++sa) {
@@ -86,9 +84,6 @@ bool dos_tstchn(dos_unit_t* const unit, uint8_t* const matched_lindx) {
             }
         } else if (unit->dsec[lx] != unit->entsec[ef] || unit->dind[lx] != unit->entind[ef]) {
             continue;
-        }
-        if (matched_lindx != NULL) {
-            *matched_lindx = lx;
         }
         return true;
     }

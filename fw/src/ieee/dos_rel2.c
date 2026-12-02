@@ -92,6 +92,7 @@ void dos_wrtrel(dos_ctx_t* const ctx) {
         return;
     }
 
+    // On 8250, `WR60` can enter with `LRF` set when the target block already sits at `SSEND` (0 new blocks).
     unit->data = saved_data;
     unit->eoiflg = saved_eoiflg;
     dos_clrflg(unit, DOS_LRF);
@@ -171,6 +172,9 @@ void dos_cdirty(dos_unit_t* const unit) {
     // https://github.com/mist64/cbmsrc/blob/01bd60f162ef92212ef0cb67546ae8f42be34168/DOS_8250/rel2#L147
     //
     // `CDIRTY` clears bit 6 (`AND #$BF`) on the active `BUF0`/`BUF1` slot selected by `GAFLGS`.
+    // Known gap: for an unassigned slot, ROM stores $1F, but this preserves bit 7.
+    // Correcting that byte requires modeling job 31's RAM aliases through SETLJB,
+    // SETJOB and WATJOB (a failed REL allocation can reach this during CLOSE).
     bool unassigned = false;
     const uint8_t act = dos_gaflgs(unit, &unassigned, NULL);
     const uint8_t cleared = unassigned ? (uint8_t)((act | 0x80u) & 0xbfu) : (uint8_t)(act & 0xbfu);

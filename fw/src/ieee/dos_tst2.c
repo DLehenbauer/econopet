@@ -54,16 +54,9 @@ void dos_pibyte(dos_ctx_t* const ctx) {
     dos_unit_t* const unit = ctx->unit;
     unit->sa = DOS_IWSA;
     (void)dos_fndwch(unit);
-    if (unit->sa == DOS_CMDSA) {
-        unit->lindx = DOS_CMDCHN;
-        if (dos_getpnt(unit) != DOS_CMD_CAPACITY) {
-            dos_putbyt(ctx, unit->data, NULL);
-        }
-        if (unit->eoiflg == 0u) {
-            unit->cmdwat = true;
-        }
-        return;
-    }
+    // FNDWCH only masks a local copy of SA. PIBYTE always selected IWSA,
+    // so the ROM's separate PBYTE command-channel entry is not reachable here.
+    vet(unit->sa != DOS_CMDSA, "PIBYTE selected command channel");
     put_data_channel(ctx);
 }
 
@@ -318,6 +311,7 @@ bool dos_fndrch(dos_unit_t* const unit) {
     //
     // `FNDRCH` masks `SA > MAXSA` with `$0F`, redirects `CMDSA` (`15`) to `ERRSA` (`16`),
     // rejects write-only (`$80`) or closed (`$FF`) `LINTAB` entries (`BMI`), and stores `LINDX`.
+    // Note: `dos_record` (`P <sa> ...`) supplies an unmasked user byte in `unit->sa`!
     uint8_t sa = unit->sa;
     if (sa > DOS_MAXSA) {
         sa &= 0x0fu;

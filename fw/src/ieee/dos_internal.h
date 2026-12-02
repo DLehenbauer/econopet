@@ -1389,7 +1389,7 @@ uint8_t dos_tstflg(const dos_unit_t* unit, uint8_t mask);
 bool dos_tstwrt(const dos_unit_t* unit);
 
 /** Return true when directory entry `ent_fnd` matches an open file channel (`TSTCHN`). */
-bool dos_tstchn(dos_unit_t* unit, uint8_t* matched_lindx);
+bool dos_tstchn(dos_unit_t* unit);
 
 /* --- dos_tstfnd.c --- */
 

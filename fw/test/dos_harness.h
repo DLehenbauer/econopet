@@ -29,6 +29,12 @@ typedef enum {
     DOS_CORPUS_RICH_DIR,
     /** Pre-built REL files (`RS = 1`, `RS = 17`, `RS = 254` multi-SS, and 8250 multi-group super-side). */
     DOS_CORPUS_REL_COMPLEX,
+    /** Full 17-sector directory with distinct closed files and a free extension sector. */
+    DOS_CORPUS_LONG_DIR,
+    /** Sparse multi-sector directory with one closed file and a validated BAM. */
+    DOS_CORPUS_SPARSE_DIR,
+    /** Full 14-sector directory with closed files and a validated BAM. */
+    DOS_CORPUS_COPY_DIR,
     /** Number of cached seed corpus templates per model. */
     DOS_CORPUS_COUNT,
 } dos_corpus_kind_t;
@@ -205,6 +211,12 @@ void dos_cluster_run_steps(dos_cluster_t* cluster, const dos_step_t* steps, size
 
 /** Convenience helper: send a full ASCII/PETSCII command on channel 15 of `unit`, drain, and assert parity. */
 void dos_cluster_cmd(dos_cluster_t* cluster, uint8_t unit, const char* cmd_str);
+
+/** Reject DUPLICATE with an invalid source BAM version, then restore and reinitialize the source. */
+void dos_cluster_bad_version_duplicate(dos_cluster_t* cluster, uint8_t unit);
+
+/** Check SSEND on a damaged REL1 side sector, then restore the image and reset the unit. */
+void dos_cluster_bad_rel_side(dos_cluster_t* cluster, uint8_t unit, bool bad_link);
 
 /** Convenience helper: send raw binary command bytes on channel 15 of `unit`, drain, and assert parity. */
 void dos_cluster_cmd_bytes(dos_cluster_t* cluster, uint8_t unit, const uint8_t* bytes, size_t len);

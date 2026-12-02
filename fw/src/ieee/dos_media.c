@@ -4,6 +4,8 @@
 #include "pch.h"
 #include "dos_media.h"
 
+#include "fatal.h"
+
 /*
  * Bounded backing-storage boundary for the native DOS implementation.
  *
@@ -79,6 +81,8 @@ static dos_media_result_t validate_media(const dos_media_io_t* const media) {
  */
 dos_media_result_t dos_media_validate_pair(const dos_media_io_t pair[DOS_MEDIA_SLOTS_PER_UNIT],
                                            dos_model_t* const model) {
+    // The transaction oracle mounts valid corpus descriptors. Invalid host
+    // descriptors and mixed pairs are covered directly by dos_media_test.c.
     // Pair compatibility is a host mount policy, not ROM media autodetection.
     // One device runs one model, so reject mixed nonempty formats rather than
     // selecting a model from only the slot being changed.
@@ -118,11 +122,11 @@ dos_media_result_t dos_media_validate_pair(const dos_media_io_t pair[DOS_MEDIA_S
     case diskimage_type_d80:
         *model = DOS_MODEL_8050;
         break;
-    case diskimage_type_d82:
+    default:
+        // validate_media accepts only NONE or the exact types returned by diskimage_open.
+        vet(type == diskimage_type_d82, "invalid validated DOS media type %u", (unsigned int)type);
         *model = DOS_MODEL_8250;
         break;
-    default:
-        return DOS_MEDIA_UNSUPPORTED;
     }
     return DOS_MEDIA_OK;
 }
@@ -165,6 +169,9 @@ dos_media_result_t dos_media_set_unit(dos_media_bank_t* const bank, const unsign
     // The facade must serialize access and quiesce the affected DOS/transport
     // work. This function only validates descriptors, retires buffered storage
     // writes, and publishes media state. It does not close files or DOS channels.
+    // The transaction oracle models physical swaps by binding individual slots
+    // directly, not the facade's whole-pair publication and reset. Publication
+    // is covered in ieee_drive_test.c and flush failures in dos_media_test.c.
     if (bank == NULL || unit >= DOS_MEDIA_UNIT_COUNT) {
         return DOS_MEDIA_INVALID;
     }
@@ -178,6 +185,9 @@ dos_media_result_t dos_media_set_unit(dos_media_bank_t* const bank, const unsign
     // flushing as well, so a rejected mount cannot reuse a past job's identity.
     // An all-empty replacement needs no new identity and is still permitted
     // after exhaustion, allowing existing media to be removed safely.
+    // Reaching UINT32_MAX takes billions of successful rebindings, so the
+    // exhaustion boundary is tested directly in dos_media_test.c rather than
+    // waiting for deterministic transactions or randomized soak to reach it.
     if (model != DOS_MODEL_NONE && bank->generation == UINT32_MAX) {
         return DOS_MEDIA_ID_EXHAUSTED;
     }
@@ -226,6 +236,8 @@ dos_media_result_t dos_media_set_slot(dos_media_bank_t* const bank, const unsign
     // A single-slot host request still affects a dual-drive unit's shared
     // model. Copy the current pair and substitute only the requested slot,
     // rather than bypassing pair compatibility or partner flush requirements.
+    // The production facade publishes complete pairs via dos_media_set_unit.
+    // This convenience API and its failures are exercised in dos_media_test.c.
     if (bank == NULL || unit >= DOS_MEDIA_UNIT_COUNT || slot >= DOS_MEDIA_SLOTS_PER_UNIT) {
         return DOS_MEDIA_INVALID;
     }
@@ -329,8 +341,8 @@ dos_media_result_t dos_media_read(dos_media_bank_t* const bank, const dos_media_
  * Resolve `model`'s zero-based BAM `part` to its physical `(track, sector)`,
  * leaving `*track` and `*sector` unchanged if `model` or `part` is unsupported.
  */
-static dos_media_result_t bam_sector(const dos_model_t model, const unsigned int part,
-                                     unsigned int* const track, unsigned int* const sector) {
+static dos_media_result_t bam_sector(const dos_model_t model, const unsigned int part, unsigned int* const track,
+                                     unsigned int* const sector) {
     // ROM sources:
     // https://github.com/mist64/cbmsrc/blob/01bd60f162ef92212ef0cb67546ae8f42be34168/DOS_4040/tst2#L218
     // https://github.com/mist64/cbmsrc/blob/01bd60f162ef92212ef0cb67546ae8f42be34168/DOS_8250/begin#L116
@@ -383,6 +395,8 @@ static dos_media_result_t bam_sector(const dos_model_t model, const unsigned int
  */
 dos_media_result_t dos_media_read_bam(dos_media_bank_t* const bank, const dos_media_ref_t reference,
                                       const unsigned int part, uint8_t output[DISKIMAGE_SECTOR_SIZE]) {
+    // This host API has no production callers today. Its geometry and error
+    // cases are exercised directly in dos_media_test.c, not by ROM transactions.
     // bam_sector encapsulates the ROM-derived BAM locations, with source
     // references beside the shared table. Validate the unit before selecting its
     // model. An unconfigured model or invalid part returns RANGE before media
@@ -443,6 +457,8 @@ dos_media_result_t dos_media_write(dos_media_bank_t* const bank, const dos_media
  * The facade must first quiesce DOS work and later close its retired handles.
  */
 dos_media_result_t dos_media_unmount_all(dos_media_bank_t* const bank) {
+    // The facade uses this during shutdown, outside the transaction oracle's
+    // per-slot unmount model. dos_media_test.c covers success and flush failure.
     // Bulk teardown is a host lifecycle operation, not a native reset command.
     // First flush all units without withdrawing any binding. A late failure
     // retains every descriptor/identity and any still-dirty state, while
