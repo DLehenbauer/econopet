@@ -114,6 +114,7 @@ static void (*system_reset_handler)(void);
 static void (*sleep_handler)(uint64_t);
 static pet_keyboard_model_t physical_keyboard_model;
 static pet_video_type_t physical_video_type;
+static pet_video_refresh_t physical_video_refresh = pet_video_refresh_50hz;
 
 uint64_t __real_time_us_64(void);
 
@@ -144,6 +145,10 @@ void mock_set_pet_model(
     const pet_keyboard_model_t keyboard, const pet_video_type_t video) {
     physical_keyboard_model = keyboard;
     physical_video_type = video;
+}
+
+void mock_set_pet_video_refresh(const pet_video_refresh_t refresh) {
+    physical_video_refresh = refresh;
 }
 
 // Model the probe's minimum reset pulse without delaying host tests.
@@ -419,7 +424,8 @@ static uint8_t spi_read_at_raw(uint32_t addr) {
         if (mock_cpu_state == CPU_READY && !system_state.bp_halted && cpu_run_callback != NULL) {
             cpu_run_callback();
         }
-        return (system_state.bp_halted ? ECONOPET_REG_STATUS_BP_HALT_MASK : 0)
+        return (physical_video_refresh == pet_video_refresh_50hz ? ECONOPET_REG_STATUS_HZ_MASK : 0)
+            | (system_state.bp_halted ? ECONOPET_REG_STATUS_BP_HALT_MASK : 0)
             | (physical_video_type == pet_video_type_fixed ? ECONOPET_REG_STATUS_CRT_MASK : 0)
             | (physical_keyboard_model == pet_keyboard_model_graphics ? ECONOPET_REG_STATUS_KEYBOARD_MASK : 0)
             | (text_mode_lower ? ECONOPET_REG_STATUS_TEXT_MODE_MASK : 0);
@@ -1381,6 +1387,10 @@ void mock_reset(void) {
     clock_us = 0;
     physical_keyboard_model = pet_keyboard_model_graphics;
     physical_video_type = pet_video_type_fixed;
+    physical_video_refresh = pet_video_refresh_50hz;
+    system_state.pet_keyboard_model = physical_keyboard_model;
+    system_state.pet_video_type = physical_video_type;
+    system_state.pet_video_refresh = physical_video_refresh;
 }
 
 // Configures the address observed by breakpoint handling.

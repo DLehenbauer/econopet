@@ -51,7 +51,7 @@ window_t display_init_local(pet_display_columns_t columns, uint8_t attr);
 /** Initialize local and FPGA video state for a firmware-owned display. */
 window_t display_init_firmware(pet_display_columns_t columns, uint8_t attr);
 
-/** Reset local and FPGA CRTC state to 60 Hz 12" 40-column upper/graphics defaults. */
+/** Reset local and FPGA CRTC state to the DIP-selected 50/60 Hz 12" 40-column upper/graphics defaults. */
 void display_reset_crtc(void);
 
 /** Synchronize the active video planes and terminal mirror. */

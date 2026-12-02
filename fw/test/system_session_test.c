@@ -111,6 +111,8 @@ START_TEST(test_suspend_restores_borrowed_resources_and_control) {
     system_state.video_source = video_source_pet;
     system_state.pet_display_columns = pet_display_columns_80;
     system_state_set_video_ram_mask(&system_state, pet_video_ram_mask_4kb);
+    system_state.pet_jiffy_source = pet_jiffy_source_video_on;
+    write_pet_model(&system_state);
     set_cpu(_i & 1 ? CPU_HALT : CPU_READY);
     system_state.bp_halted = _i == 2;
     const cpu_state_t cpu = get_cpu();
@@ -122,12 +124,18 @@ START_TEST(test_suspend_restores_borrowed_resources_and_control) {
     ck_assert(!system_suspend());
     ck_assert_uint_eq(get_cpu(), cpu & ~CPU_READY);
     ck_assert_uint_eq(spi_read_at(ECONOPET_WB_AUDIO_ADDR), 0);
+    ck_assert_int_eq(system_state.pet_jiffy_source, pet_jiffy_source_video_on);
+    ck_assert_uint_eq(spi_read_at(ECONOPET_WB_VIDEO_ADDR) & ECONOPET_REG_VIDEO_JIFFY_VIDEO_ON_MASK,
+                      ECONOPET_REG_VIDEO_JIFFY_VIDEO_ON_MASK);
     __real_display_task();
     system_restore(true);
 
     ck_assert_int_eq(system_mode(), system_operation_guest);
     ck_assert_uint_eq(get_cpu(), cpu);
     ck_assert_uint_eq(spi_read_at(ECONOPET_WB_AUDIO_ADDR), audio);
+    ck_assert_int_eq(system_state.pet_jiffy_source, pet_jiffy_source_video_on);
+    ck_assert_uint_eq(spi_read_at(ECONOPET_WB_VIDEO_ADDR) & ECONOPET_REG_VIDEO_JIFFY_VIDEO_ON_MASK,
+                      ECONOPET_REG_VIDEO_JIFFY_VIDEO_ON_MASK);
     ck_assert_uint_eq(system_state.bp_halted, _i == 2);
     for (size_t i = 0; i < sizeof(screen); ++i) {
         ck_assert_uint_eq(spi_read_at(VIDEO_RAM_ADDRESS + i), screen[i]);

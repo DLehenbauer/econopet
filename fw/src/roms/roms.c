@@ -81,6 +81,7 @@ void start_menu_rom(menu_rom_boot_reason_t reason) {
     system_state.pet_display_columns = pet_display_columns_40;
     system_state.video_text_mode = video_text_mode_graphics;
     system_state_set_video_ram_mask(&system_state, pet_video_ram_mask_1kb);
+    system_state.pet_jiffy_source = pet_jiffy_source_vert_drive;
     write_pet_model(&system_state);
 
     spi_write(/* dest: */ MENU_ROM_START_ADDRESS, /* pSrc: */ rom_menu_ff00,  sizeof(rom_menu_ff00));   // Load menu ROM

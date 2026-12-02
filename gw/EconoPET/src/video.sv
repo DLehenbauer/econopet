@@ -49,6 +49,7 @@ module video (
     input  logic text_mode_i,                     // Selects character set via A10 of VROM. (0 = upper/gfx, 1 = lower/upper)
     output logic h_sync_o,                        // Horizontal sync
     output logic v_sync_o,                        // Vertical sync
+    output logic video_on_o,                      // Vertical display-active envelope (legacy VIDEO ON / SYNC)
     output logic video_o                          // Video output
 );
     initial begin
@@ -66,6 +67,7 @@ module video (
     logic [ 4:0] ra;
     logic        crtc_h_sync;
     logic        crtc_v_sync;
+    logic        crtc_video_on;
 
     video_crtc video_crtc (
         .wb_clock_i(wb_clock_i),
@@ -91,6 +93,7 @@ module video (
         .h_sync_o(crtc_h_sync),       // Horizontal sync (active high)
         .v_sync_o(crtc_v_sync),       // Vertical sync (active high)
         .de_o(de),                    // Display enable
+        .video_on_o(crtc_video_on),   // Vertical display-active envelope (legacy VIDEO ON / SYNC)
         .ma_o(ma),                    // Refresh RAM address lines
         .ra_o(ra)                     // Raster address lines
     );
@@ -261,6 +264,17 @@ module video (
         .data_i(!crtc_v_sync),                  // Vertical sync is always active low
         .data_o(v_sync_o)
     );
+
+    // Sample crtc_video_on mid-PHI2=0 (SPI_1 slot, ~656 ns before PHI2 falls)
+    // so PIA1 CB1 -> /IRQ settles well ahead of the same-cycle PHI2 falling edge,
+    // matching 2001N B02H / NEXT timing.
+    always_ff @(posedge wb_clock_i) begin
+        if (cpu_reset_i) begin
+            video_on_o <= 1'b1;
+        end else if (load_sr2_i && !load_sr1_i) begin
+            video_on_o <= crtc_video_on;
+        end
+    end
 
     always_ff @(posedge wb_clock_i) begin
         video_o <= dotgen_video ^ fixed_crt;

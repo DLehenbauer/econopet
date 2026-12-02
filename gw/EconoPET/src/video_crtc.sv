@@ -33,6 +33,7 @@ module video_crtc(
     output logic h_sync_o,                  // Horizontal sync
     output logic v_sync_o,                  // Vertical sync
     output logic de_o,                      // Display enable
+    output logic video_on_o,                // Vertical display-active envelope (legacy PET VIDEO ON / SYNC)
 
     output logic [13:0] ma_o,               // Refresh RAM address lines
     output logic [ 4:0] ra_o                // Raster address lines
@@ -261,9 +262,34 @@ module video_crtc(
         end
     end
 
+    // Legacy PET VIDEO ON / SYNC vertical display-active envelope.
+    // In 9" fixed mode, transition at column 42 (h_sync_pos - 6), and video.sv
+    // registers the edge mid-PHI2=0 (~656 ns before PHI2 falls, ~5.70 us before
+    // h_sync_o rises) so PIA1 CB1 -> /IRQ settles ahead of the same-cycle PHI2
+    // falling edge and Row 0 Col 0 VRAM fetch lands at exact cycle 3,862 (matching
+    // 2001N hardware). In 12" CRTC mode, transition at horizontal blank start
+    // (h_displayed) so the envelope stays frame-locked.
+    logic video_on = 1'b1;
+
+    wire [7:0] video_on_edge_col = (config_crt_i == CONFIG_CRT_FIXED)
+        ? (h_sync_pos - 8'd6)
+        : ((h_displayed <= h_total) ? h_displayed : h_total);
+    wire last_frame_line  = frame_ending && (adjust_counter == v_adjust);
+    wire last_active_line = (v_displayed != '0) && (v_total_counter == (v_displayed - 7'd1)) && last_line;
+
+    always_ff @(posedge wb_clock_i) begin
+        if (reset_i) video_on <= 1'b1;
+        else if (v_displayed == '0) video_on <= 1'b0;
+        else if (h_total_counter == video_on_edge_col) begin
+            if (last_frame_line) video_on <= 1'b1;
+            else if (last_active_line) video_on <= 1'b0;
+        end
+    end
+
     assign h_sync_o    = h_sync;
-    assign v_sync_o    = v_sync; 
+    assign v_sync_o    = v_sync;
     assign de_o        = h_display && v_display;
+    assign video_on_o  = video_on;
     assign ra_o        = line_counter;
 
     //

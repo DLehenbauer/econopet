@@ -70,9 +70,11 @@ The `set` action can configure these firmware options:
 | Option | Values | Meaning |
 | --- | --- | --- |
 | `columns` | `80` or `40` | Selects the screen width. |
-| `video-ram-kb` | `1`, `2`, `3`[^vram-3], `4`, or `8`[^vram-8] | Selects the amount of video RAM. |
+| `video-ram-kb` | `1`, `2`, `3`[^vram-3], or `4` | Selects the amount of video RAM. |
 | `tape` | ROM-specific bytes | Tells the firmware how to intercept `LOAD` commands for the virtual tape drive. |
 | `cpu` | `physical`, `6502`, `6809`, or `auto` | Selects which CPU drives the bus: the socketed 6502, the soft 6502, the soft 6809 (SuperPET), or auto-detect (physical if populated, else soft 6502). Defaults to `auto`. |
+| `machine` | `pet` or `superpet` | Selects machine I/O decoding: stock PET (default) or SuperPET expansion I/O (also implied by `cpu: "6809"`). |
+| `jiffy` | `vert-drive` or `video-on` | Selects the JIFFY clock source routed to PIA1 CB1 and VIA PB5: CRTC `VERT DRIVE` (default, for 40xx/80xx/SuperPET) or legacy 2001/2001N `VIDEO ON` / `SYNC` (for Original and Upgrade ROMs). |
 
 ### Mounting disk images
 
@@ -101,8 +103,6 @@ connected to the physical IEEE-488 port. Eject all images to re-enable the port.
 See [disk/README.md](disk/README.md) for menu instructions.
 
 [^vram-3]: `video-ram-kb: 3` activates the experimental ColourPET 40-column mode.
-
-[^vram-8]: On models with more than 4 KB of video RAM, the upper 4 KB is "write only": CPU writes and CRTC reads to `$9000-$9FFF` target video RAM, while CPU reads in this range return the option ROM.
 
 ## Example: *Attack of the PETSCII Robots*
 

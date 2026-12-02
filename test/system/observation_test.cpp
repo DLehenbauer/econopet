@@ -382,6 +382,7 @@ TEST_F(SystemTest, ObserverDispatchRejectsActiveWorkAndRegistration) {
         EXPECT_THROW(system.drive_physical_cpu({CpuAddress{1}, Marker}), std::logic_error);
         EXPECT_THROW(system.set_display(pet_video_type_fixed), std::logic_error);
         EXPECT_THROW(system.set_keyboard(pet_keyboard_model_graphics), std::logic_error);
+        EXPECT_THROW(system.set_refresh(pet_video_refresh_60hz), std::logic_error);
         EXPECT_THROW(system.poke(ProbeAddress, Marker), std::logic_error);
         EXPECT_THROW(system.io(), std::logic_error);
         EXPECT_THROW(system.raw_stimulus([](auto&) {}), std::logic_error);

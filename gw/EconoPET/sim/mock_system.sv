@@ -74,6 +74,7 @@ module mock_system (
     // Config
     logic config_crt = 1'b0;
     logic config_keyboard = 1'b0;
+    logic config_hz = CONFIG_HZ_50;
     logic audio_det_n = 1'b1;
 
     top top (
@@ -119,7 +120,8 @@ module mock_system (
         .audio_det_n_i(audio_det_n),
 
         .config_crt_i(config_crt),
-        .config_keyboard_i(config_keyboard)
+        .config_keyboard_i(config_keyboard),
+        .config_hz_i(config_hz)
     );
 
     logic [CPU_ADDR_WIDTH-1:0] cpu_addr;
@@ -290,10 +292,12 @@ module mock_system (
 
     task static set_config(
         input logic crt,
-        input logic keyboard
+        input logic keyboard,
+        input logic hz = CONFIG_HZ_50
     );
         config_crt = crt;
         config_keyboard = keyboard;
+        config_hz = hz;
     endtask
 
     task static init;

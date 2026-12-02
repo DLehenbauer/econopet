@@ -332,25 +332,29 @@ module top_tb;
 
         $display("[%t] Begin RegisterFile Test", $time);
 
-        mock_system.set_config(/* crt */ 0, /* keyboard */ 0);
+        mock_system.set_config(/* crt */ 0, /* keyboard */ 0, /* hz */ CONFIG_HZ_50);
         mock_system.spi_read_at(common_pkg::wb_reg_addr(REG_STATUS), dout);
         `assert_equal(dout[REG_STATUS_CRT_BIT], 1'b0);
         `assert_equal(dout[REG_STATUS_KEYBOARD_BIT], 1'b0);
+        `assert_equal(dout[REG_STATUS_HZ_BIT], CONFIG_HZ_50);
 
-        mock_system.set_config(/* crt */ 1, /* keyboard */ 0);
+        mock_system.set_config(/* crt */ 1, /* keyboard */ 0, /* hz */ CONFIG_HZ_60);
         mock_system.spi_read_at(common_pkg::wb_reg_addr(REG_STATUS), dout);
         `assert_equal(dout[REG_STATUS_CRT_BIT], 1'b1);
         `assert_equal(dout[REG_STATUS_KEYBOARD_BIT], 1'b0);
+        `assert_equal(dout[REG_STATUS_HZ_BIT], CONFIG_HZ_60);
 
-        mock_system.set_config(/* crt */ 0, /* keyboard */ 1);
+        mock_system.set_config(/* crt */ 0, /* keyboard */ 1, /* hz */ CONFIG_HZ_60);
         mock_system.spi_read_at(common_pkg::wb_reg_addr(REG_STATUS), dout);
         `assert_equal(dout[REG_STATUS_CRT_BIT], 1'b0);
         `assert_equal(dout[REG_STATUS_KEYBOARD_BIT], 1'b1);
+        `assert_equal(dout[REG_STATUS_HZ_BIT], CONFIG_HZ_60);
 
-        mock_system.set_config(/* crt */ 1, /* keyboard */ 1);
+        mock_system.set_config(/* crt */ 1, /* keyboard */ 1, /* hz */ CONFIG_HZ_50);
         mock_system.spi_read_at(common_pkg::wb_reg_addr(REG_STATUS), dout);
         `assert_equal(dout[REG_STATUS_CRT_BIT], 1'b1);
         `assert_equal(dout[REG_STATUS_KEYBOARD_BIT], 1'b1);
+        `assert_equal(dout[REG_STATUS_HZ_BIT], CONFIG_HZ_50);
 
         $display("[%t] End RegisterFile Test", $time);
     endtask

@@ -23,13 +23,15 @@ void sync_state(void) {
     system_state.bp_halted = (status & ECONOPET_REG_STATUS_BP_HALT_MASK) != 0;
 }
 
-/** Read the physical PET display and keyboard model from the status register. */
+/** Read the physical PET display, keyboard, and refresh-rate DIP switches from the status register. */
 void read_pet_model(system_state_t* const state) {
     const uint8_t status = spi_read_at(ECONOPET_WB_STATUS_ADDR);
     state->pet_video_type =
         (pet_video_type_t)((status & ECONOPET_REG_STATUS_CRT_MASK) != 0);
     state->pet_keyboard_model =
         (pet_keyboard_model_t)((status & ECONOPET_REG_STATUS_KEYBOARD_MASK) != 0);
+    state->pet_video_refresh =
+        (pet_video_refresh_t)((status & ECONOPET_REG_STATUS_HZ_MASK) != 0);
 }
 
 /** Write validated display columns and video RAM geometry to the FPGA. */
@@ -46,6 +48,9 @@ void write_pet_model(const system_state_t* const state) {
     uint8_t value = (uint8_t)(state->video_ram_mask << ECONOPET_REG_VIDEO_RAM_MASK_LO_BIT);
     if (state->pet_display_columns == pet_display_columns_80) {
         value |= ECONOPET_REG_VIDEO_COL_80_MASK;
+    }
+    if (state->pet_jiffy_source == pet_jiffy_source_video_on) {
+        value |= ECONOPET_REG_VIDEO_JIFFY_VIDEO_ON_MASK;
     }
     spi_write_at(ECONOPET_WB_VIDEO_ADDR, value);
 }

@@ -37,6 +37,22 @@
 #define CRTC_R12_START_ADDR_HI      12  // [5:0] High 6 bits of display start address.
 #define CRTC_R13_START_ADDR_LO      13  // [7:0] Low 8 bits of display start address.
 
+/** Canonical 50 Hz 12" CRTC state for 40-column upper/graphics mode (edit-4-40-n-50Hz.901498-01). */
+#define CRTC_DEFAULTS_50HZ_INIT { \
+    [CRTC_R0_H_TOTAL]        = 0x31, /* Horizontal total (minus one) */ \
+    [CRTC_R1_H_DISPLAYED]    = 0x28, /* Displayed (40 chars) */ \
+    [CRTC_R2_H_SYNC_POS]     = 0x29, /* HSYNC position */ \
+    [CRTC_R3_SYNC_WIDTH]     = 0x0f, /* Sync widths */ \
+    [CRTC_R4_V_TOTAL]        = 0x31, /* Vertical total (minus one, 50 Hz) */ \
+    [CRTC_R5_V_ADJUST]       = 0x00, /* Vertical adjust (50 Hz) */ \
+    [CRTC_R6_V_DISPLAYED]    = 0x19, /* Vertical displayed (25 rows) */ \
+    [CRTC_R7_V_SYNC_POS]     = 0x25, /* VSYNC position (50 Hz) */ \
+    [CRTC_R8_MODE_CONTROL]   = 0x00, /* Mode control (unused) */ \
+    [CRTC_R9_MAX_SCAN_LINE]  = 0x07, /* Num scan lines per row (minus one) */ \
+    [CRTC_R12_START_ADDR_HI] = 0x10, /* Display start high (ma[13]=0: no option ROM, ma[12]=1: normal video) */ \
+    [CRTC_R13_START_ADDR_LO] = 0x00, /* Display start low */ \
+}
+
 typedef enum pet_keyboard_model_e {
     pet_keyboard_model_business = ECONOPET_CONFIG_KEYBOARD_BUSINESS,
     pet_keyboard_model_graphics = ECONOPET_CONFIG_KEYBOARD_GRAPHICS,
@@ -46,6 +62,11 @@ typedef enum pet_video_type_e {
     pet_video_type_crtc = ECONOPET_CONFIG_CRT_CRTC,   // CRTC (12"/20kHz display)
     pet_video_type_fixed = ECONOPET_CONFIG_CRT_FIXED, // non-CRTC (9"/15kHz display)
 } pet_video_type_t;
+
+typedef enum pet_video_refresh_e {
+    pet_video_refresh_60hz = ECONOPET_CONFIG_HZ_60, // S3 closed (60 Hz CRTC defaults)
+    pet_video_refresh_50hz = ECONOPET_CONFIG_HZ_50, // S3 open or Rev-A pull-up (50 Hz CRTC defaults)
+} pet_video_refresh_t;
 
 typedef enum pet_display_columns_e {
     pet_display_columns_40 = 40,
@@ -59,6 +80,11 @@ typedef enum pet_video_ram_mask_e {
     pet_video_ram_mask_colourpet = 2,
     pet_video_ram_mask_4kb = 3,
 } pet_video_ram_mask_t;
+
+typedef enum pet_jiffy_source_e {
+    pet_jiffy_source_vert_drive = 0, // CRTC VERT DRIVE (40xx/80xx/SuperPET)
+    pet_jiffy_source_video_on   = 1, // Legacy 2001/2001N VIDEO ON / SYNC
+} pet_jiffy_source_t;
 
 typedef enum video_source_e {
     video_source_pet,       // $8000 mirrored to `video_char_buffer`
@@ -106,6 +132,10 @@ typedef struct system_state_s {
     // switch on the board.
     pet_video_type_t pet_video_type;
 
+    // Reflects the default CRTC vertical refresh rate (60 Hz or 50 Hz) as
+    // determined by the S3 config DIP switch on the board.
+    pet_video_refresh_t pet_video_refresh;
+
     // Reflects the number of displayed columns (40 or 80).  This is configured by
     // the firmware and and sent to the FPGA via SPI.
     pet_display_columns_t pet_display_columns;
@@ -120,6 +150,10 @@ typedef struct system_state_s {
 
     // Precomputed size of video RAM in bytes. Updated whenever video_ram_mask changes.
     size_t video_ram_bytes;
+
+    // Selects whether the FPGA drives JIFFY (PIA1 CB1 / VIA PB5) from CRTC VERT DRIVE
+    // or the legacy 2001/2001N VIDEO ON / SYNC vertical display-active envelope.
+    pet_jiffy_source_t pet_jiffy_source;
 
     // I/O routing configuration
     video_source_t video_source;        // Where HDMI gets its video data

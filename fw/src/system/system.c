@@ -49,6 +49,7 @@ static struct {
     video_text_mode_t text;
     pet_display_columns_t columns;
     uint8_t video_mask;
+    pet_jiffy_source_t jiffy_source;
 } console_borrow;
 
 /** Capture DDRs through their selected registers without driving input pins to inspect latches. */
@@ -396,6 +397,7 @@ bool system_suspend(void) {
     console_borrow.text = system_state.video_text_mode;
     console_borrow.columns = system_state.pet_display_columns;
     console_borrow.video_mask = system_state.video_ram_mask;
+    console_borrow.jiffy_source = system_state.pet_jiffy_source;
     if (console_borrow.video_mask == pet_video_ram_mask_colourpet) {
         spi_read(VIDEO_COLOR_ADDRESS,
                  sizeof(console_borrow.physical_colors), console_borrow.physical_colors);
@@ -450,6 +452,7 @@ void system_restore(const bool resume) {
            console_borrow.host_crtc, sizeof(console_borrow.host_crtc));
     system_state.pet_display_columns = console_borrow.columns;
     system_state_set_video_ram_mask(&system_state, console_borrow.video_mask);
+    system_state.pet_jiffy_source = console_borrow.jiffy_source;
     system_state.video_text_mode = console_borrow.text;
     system_state.video_source = console_borrow.source;
     vet(get_cpu() == (cpu_state_t)(console_borrow.cpu & ~CPU_READY) &&

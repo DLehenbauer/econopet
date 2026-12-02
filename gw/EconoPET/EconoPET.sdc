@@ -286,7 +286,7 @@ set_multicycle_path -hold 3 -start \
 # the fabric and soft-core clocks. Sampling or synchronization is documented
 # for each input group below.
 
-set_false_path -from [get_ports {config_crt_i config_keyboard_i}]
+set_false_path -from [get_ports {config_crt_i config_hz_i config_keyboard_i}]
 set_false_path -from [get_ports {text_mode_i}]
 set_false_path -from [get_ports {diag_i via_cb2_i}]
 set_false_path -from [get_ports {cpu_reset_n_i}]

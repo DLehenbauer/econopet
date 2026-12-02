@@ -208,6 +208,7 @@ void action_set_options(void* context, options_t* options) {
     vet(options->video_ram_mask <= pet_video_ram_mask_4kb,
         "Invalid video RAM mask in config (got %" PRIu32 ", expected 0-3)", options->video_ram_mask);
     system_state_set_video_ram_mask(ctx->system_state, (uint8_t) options->video_ram_mask);
+    ctx->system_state->pet_jiffy_source = options->jiffy_source;
 
     write_pet_model(ctx->system_state);
 
