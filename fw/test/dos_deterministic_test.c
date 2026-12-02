@@ -2634,17 +2634,24 @@ START_TEST(det_sliced_scans) {
                 dos_cluster_open(&c, 0u, 3u, "0:PHANTOM2,S,W");
                 dos_cluster_expect_status_code(&c, 0u, 71u);
             } else if (upper == 0u) {
-                // On 4040, `FNDNXT -> AVAIL -> AVCK` rejects a track whose free count (`2`) disagrees
-                // with its bitmap popcount (`3` free bits `0x07`) with `71,DIR ERROR` instead of allocating.
+                // On 4040, keep `keep_trk` (`17`) valid (`1` free sector) so `OPEN` succeeds (`00, OK`),
+                // and put a mismatched BAM (`count = 2`, `3` free bits `0x07`) on track `16` so `WRITE`
+                // steps `NXTTS -> FNDNXT -> AVAIL -> AVCK` and rejects with `71,DIR ERROR` instead of allocating.
                 uint32_t bam_off = 0u;
                 ck_assert(diskimage_sector_offset(img_type, 18u, 0u, &bam_off));
-                c.c_disks[0][0].bytes[bam_off + keep_trk * 4u] = 2u;
-                c.c_disks[0][0].bytes[bam_off + keep_trk * 4u + 1u] = 0x07u;
+                c.c_disks[0][0].bytes[bam_off + keep_trk * 4u] = 1u;
+                c.c_disks[0][0].bytes[bam_off + keep_trk * 4u + 1u] = 0x01u;
                 c.c_disks[0][0].bytes[bam_off + keep_trk * 4u + 2u] = 0x00u;
                 c.c_disks[0][0].bytes[bam_off + keep_trk * 4u + 3u] = 0x00u;
+                const uint8_t bad_trk = (uint8_t)(keep_trk - 1u);
+                c.c_disks[0][0].bytes[bam_off + bad_trk * 4u] = 2u;
+                c.c_disks[0][0].bytes[bam_off + bad_trk * 4u + 1u] = 0x07u;
+                c.c_disks[0][0].bytes[bam_off + bad_trk * 4u + 2u] = 0x00u;
+                c.c_disks[0][0].bytes[bam_off + bad_trk * 4u + 3u] = 0x00u;
                 memcpy(c.r_disks[0][0], c.c_disks[0][0].bytes, c.c_disks[0][0].size);
                 dos_cluster_cmd(&c, 0u, "I0");
                 dos_cluster_open(&c, 0u, 3u, "0:MISMATCH,S,W");
+                dos_cluster_expect_status_code(&c, 0u, 0u);
                 dos_cluster_write(&c, 0u, 3u, b520, 260u, true);
                 dos_cluster_expect_status_code(&c, 0u, 71u);
             }
