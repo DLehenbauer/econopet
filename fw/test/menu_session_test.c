@@ -183,6 +183,23 @@ START_TEST(test_runtime_owner_distinguishes_back_reset_and_same_configuration_ac
     tape_change_expected = desired_exit == MENU_EXIT_LOAD_CONFIG;
     system_state.video_source = video_source_pet;
     system_state.pet_display_columns = pet_display_columns_80;
+    const uint8_t guest_crtc[CRTC_REG_COUNT] = {
+        [CRTC_R0_H_TOTAL] = 0x31u,
+        [CRTC_R1_H_DISPLAYED] = 0x28u,
+        [CRTC_R2_H_SYNC_POS] = 0x29u,
+        [CRTC_R3_SYNC_WIDTH] = 0x0fu,
+        [CRTC_R4_V_TOTAL] = 0x20u,
+        [CRTC_R5_V_ADJUST] = 0x03u,
+        [CRTC_R6_V_DISPLAYED] = 0x19u,
+        [CRTC_R7_V_SYNC_POS] = 0x1du,
+        [CRTC_R8_MODE_CONTROL] = 0x03u,
+        [CRTC_R9_MAX_SCAN_LINE] = 0x09u,
+        [CRTC_R10_CURSOR_START_LINE] = 0x20u,
+        [CRTC_R11_CURSOR_END_LINE] = 0x07u,
+        [CRTC_R12_START_ADDR_HI] = 0x30u,
+        [CRTC_R13_START_ADDR_LO] = 0x55u,
+    };
+    mock_input_crtc_snapshot(guest_crtc);
     set_cpu(CPU_READY);
     spi_write_at(ECONOPET_WB_AUDIO_ADDR, 0);
     mock_cpu_set_state_observer(observe_reset);
@@ -206,9 +223,30 @@ START_TEST(test_runtime_owner_distinguishes_back_reset_and_same_configuration_ac
         ck_assert_uint_eq(reset_count, 0);
         ck_assert_uint_eq(system_state.pet_display_columns, pet_display_columns_80);
         ck_assert_str_eq(ieee_drive_filename(0), "live.d64");
+        ck_assert_mem_eq(system_state.pet_crtc_registers, guest_crtc, sizeof(guest_crtc));
+        for (size_t reg = 0; reg < CRTC_REG_COUNT; ++reg) {
+            ck_assert_uint_eq(spi_read_at(ECONOPET_WB_CRTC_BASE_ADDR + reg), guest_crtc[reg]);
+        }
     } else {
         ck_assert_uint_gt(reset_count, 0);
         ck_assert_str_eq(ieee_drive_filename(0), "live.d64");
+        static const uint8_t expected_crtc[CRTC_REG_COUNT] = {
+            [CRTC_R0_H_TOTAL] = 0x31u,
+            [CRTC_R1_H_DISPLAYED] = DISPLAY_COLS_40,
+            [CRTC_R2_H_SYNC_POS] = 0x29u,
+            [CRTC_R3_SYNC_WIDTH] = 0x0fu,
+            [CRTC_R4_V_TOTAL] = 0x28u,
+            [CRTC_R5_V_ADJUST] = 0x05u,
+            [CRTC_R6_V_DISPLAYED] = DISPLAY_ROWS,
+            [CRTC_R7_V_SYNC_POS] = 0x21u,
+            [CRTC_R9_MAX_SCAN_LINE] = 0x07u,
+            [CRTC_R12_START_ADDR_HI] = 0x10u,
+            [CRTC_R13_START_ADDR_LO] = 0x00u,
+        };
+        ck_assert_mem_eq(system_state.pet_crtc_registers, expected_crtc, sizeof(expected_crtc));
+        for (size_t reg = 0; reg < CRTC_REG_COUNT; ++reg) {
+            ck_assert_uint_eq(spi_read_at(ECONOPET_WB_CRTC_BASE_ADDR + reg), expected_crtc[reg]);
+        }
     }
     ck_assert_uint_eq(tape_init_count, tape_change_expected ? 1 : 0);
     ck_assert_uint_eq(tape_deinit_count, tape_change_expected ? 1 : 0);
