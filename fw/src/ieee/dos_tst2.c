@@ -118,7 +118,7 @@ void dos_putbyt(dos_ctx_t* const ctx, const uint8_t byte, bool* const at_end) {
     dos_unit_t* const unit = ctx->unit;
     const uint8_t slot = dos_getact(unit);
     if ((slot & 0x80u) != 0u) {
-        dos_cmderr(ctx, DOS_ERR_NOFILE);
+        dos_cmderr(ctx, DOS_ERR_FILNOP);
     }
     const uint8_t page = unit->bufpage[slot];
     const uint8_t off = unit->buftab[slot];
