@@ -3017,6 +3017,39 @@ START_TEST(det_corrupt_media_and_edges) {
             dos_cluster_close(&c, 0u, 2u);
             dos_cluster_cleanup(&c);
 
+            // 8250 cross-drive buffer pressure during `V0`: 4 raw `$1` readers on drive 1 hold `bufs[11..4]`,
+            // forcing `V0`'s directory read into `bufs[3]` and overwriting `VBAMS[3][5]` (`HITRK`) with `'A'` (`65`).
+            // On hardware (`901888-01.bin` `$F51F..$F52A`), `VUSED` increments `BMPNT+1` past `$2000` into `$2100`
+            // (`bufs[4]`); C bounds `VBAMS` to `bufs[0..3]` and must return recoverable `67` rather than halting.
+            setup_single_unit(&c, model, DOS_CORPUS_CLEAN);
+            {
+                dos_cluster_open(&c, 0u, 2u, "0:A,S,W");
+                dos_cluster_write(&c, 0u, 2u, (const uint8_t*)"X", 1u, true);
+                dos_cluster_close(&c, 0u, 2u);
+                uint32_t d1_off = 0u;
+                ck_assert(diskimage_sector_offset(img_type, 39u, 1u, &d1_off));
+                c.c_disks[0][0].bytes[d1_off + 2u + 1u] = 154u;
+                c.c_disks[0][0].bytes[d1_off + 2u + 2u] = 0u;
+                uint32_t t154_off = 0u;
+                ck_assert(diskimage_sector_offset(img_type, 154u, 0u, &t154_off));
+                c.c_disks[0][0].bytes[t154_off] = 0u;
+                c.c_disks[0][0].bytes[t154_off + 1u] = 3u;
+                dos_open(&c.units[0], &c.bank, 0u, 15u, (const uint8_t*)"I", 1u);
+                dos_open(&c.units[0], &c.bank, 0u, 2u, (const uint8_t*)"$1", 2u);
+                dos_open(&c.units[0], &c.bank, 0u, 3u, (const uint8_t*)"$1", 2u);
+                dos_open(&c.units[0], &c.bank, 0u, 4u, (const uint8_t*)"$1", 2u);
+                dos_open(&c.units[0], &c.bank, 0u, 5u, (const uint8_t*)"$1", 2u);
+                dos_open(&c.units[0], &c.bank, 0u, 15u, (const uint8_t*)"V0", 2u);
+                while (dos_work_pending(&c.units[0])) {
+                    dos_work(&c.units[0], &c.bank);
+                }
+                uint8_t v_st[64] = {0};
+                bool v_eoi = false;
+                (void)dos_status_stage(&c.units[0], v_st, sizeof(v_st) - 1u, &v_eoi);
+                ck_assert_mem_eq(v_st, "67,", 3u);
+            }
+            dos_cluster_cleanup(&c);
+
             // 8250 1-block `REL` `COPY` (`C1:REL1CP=0:REL1`): `dos_cyext` enters `dos_addr1_preflight` with
             // `src == dst == (0, 0, 16)` (`res_lo == 0`, `dos_addrel.c:62`)!
             setup_single_unit(&c, model, DOS_CORPUS_CLEAN);

@@ -72,6 +72,25 @@ class DosCoverageTest(unittest.TestCase):
         self.assertEqual(fc.line_counts, {10: 7, 11: 0, 20: 2})
         self.assertEqual(fc.branch_counts, {10: [4, 3, 4], 11: [0], 20: [0, 2]})
 
+    def test_preserve_unidentified_arcs_on_vet_line_without_call_metadata(self):
+        """Do not drop untaken arcs on vet() lines when fatal-call metadata is absent."""
+        doc = {"files": [{
+            "file": "dos_schedule.c",
+            "lines": [{
+                "line_number": 10,
+                "count": 7,
+                "branches": [
+                    {"count": 7, "throw": False},
+                    {"count": 0, "throw": False},
+                    {"count": 0, "throw": False},
+                    {"count": 7, "throw": False},
+                ],
+            }],
+        }]}
+        raw = json.dumps(doc).encode()
+        fc = cov.parse_gcov_stdout(raw, ["dos_schedule.c"], {"dos_schedule.c": {10}})["dos_schedule.c"]
+        self.assertEqual(fc.branch_counts, {10: [7, 0, 0, 7]})
+
     def test_collect_gcno_files_rejects_missing_module(self):
         """Fail explicitly when an expected module was not built with --coverage."""
         with tempfile.TemporaryDirectory() as tmp:

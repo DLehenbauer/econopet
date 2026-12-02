@@ -196,8 +196,6 @@ def merge_gcov_json_payload(files_by_name, payload, vet_lines=None):
                         for branch in branches
                         if branch.get("destination_block_id") not in fatal_blocks
                     ]
-                else:
-                    branches = [branch for branch in branches if int(branch.get("count", 0)) > 0]
 
             non_throw = [int(branch.get("count", 0)) for branch in branches]
             if not non_throw:

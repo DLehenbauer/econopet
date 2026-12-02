@@ -180,8 +180,9 @@ static void vused_dos27(dos_ctx_t* const ctx) {
     uint8_t buf_idx = 0u;
     while (unit->track >= unit->bufs[buf_idx][5]) {
         ++buf_idx;
-        // `dos_tschk` guarantees `1 <= track < maxtrk` and `dos_newmpv` covers `1..maxtrk - 1` in `bufs[0..3]`.
-        vet(buf_idx < 4u, "VUSED track %u exceeded VBAMS pages", unit->track);
+        if (buf_idx >= 4u) {
+            dos_cmder2(ctx, DOS_ERR_SYSTS);
+        }
     }
     unit->bmpnt_buf = buf_idx;
     unit->bmpnt_off = 0u;
