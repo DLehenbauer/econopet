@@ -2438,13 +2438,21 @@ START_TEST(det_sliced_scans) {
         dos_cluster_cmd(&c, 0u, "B-P 5 10");
         dos_cluster_expect_status_code(&c, 0u, 0u);
         dos_cluster_close(&c, 0u, 5u);
-        // Allocate every sector on track 1, then request `B-A:0,1,0` so `B-A` advances to track 2 (`65,NO BLOCK`):
-        for (uint8_t s = 0u; s < 25u; ++s) {
+        // Allocate every sector on track 1 (`21` on 4040, `29` on 8050/8250), then request `B-A:0,1,0`
+        // so `B-A` wraps to track 2 (`65,NO BLOCK,02,00`):
+        const uint8_t trk1_secs = dos_maxsec(&c.units[0], 1u);
+        for (uint8_t s = 0u; s < trk1_secs; ++s) {
             char ba_cmd[24];
             snprintf(ba_cmd, sizeof(ba_cmd), "B-A:0,1,%u", s);
             dos_cluster_cmd(&c, 0u, ba_cmd);
         }
         dos_cluster_cmd(&c, 0u, "B-A:0,1,0");
+        {
+            uint8_t ba_st[64] = {0};
+            bool ba_eoi = false;
+            (void)dos_status_stage(&c.units[0], ba_st, sizeof(ba_st) - 1u, &ba_eoi);
+            ck_assert_ptr_nonnull(strstr((const char*)ba_st, ",02,"));
+        }
         dos_cluster_expect_status_code(&c, 0u, 65u);
 
         // `dos_jobs`: `VNERR` (`73,CBM DOS`) and `MAXSEC` (`66,ILLEGAL TRACK AND SECTOR`) on `WRITE`:

@@ -170,19 +170,36 @@ def merge_gcov_json_payload(files_by_name, payload, vet_lines=None):
         file_vet_lines = (vet_lines or {}).get(source_name, set())
 
         # Sum execution counts per line and per non-throw branch index across targets.
-        # vet()/vet_index() failure branches call noreturn fatal() and are globally ignored.
+        # On vet()/vet_index() lines, exclude only arcs entering the noreturn fatal()
+        # call block so compound-predicate short-circuit branches remain measured.
         for line_entry in file_entry.get("lines", ()):
             line_no = int(line_entry["line_number"])
             count = int(line_entry.get("count", 0))
             target.line_counts[line_no] = target.line_counts.get(line_no, 0) + count
 
-            if line_no in file_vet_lines:
-                continue
-            non_throw = [
-                int(branch.get("count", 0))
+            branches = [
+                branch
                 for branch in line_entry.get("branches", ())
                 if not branch.get("throw", False)
             ]
+            if line_no in file_vet_lines and branches:
+                branch_sources = {branch.get("source_block_id") for branch in branches}
+                fatal_blocks = {
+                    call.get("source_block_id")
+                    for call in line_entry.get("calls", ())
+                    if int(call.get("returned", 0)) == 0
+                    and call.get("source_block_id") not in branch_sources
+                }
+                if fatal_blocks:
+                    branches = [
+                        branch
+                        for branch in branches
+                        if branch.get("destination_block_id") not in fatal_blocks
+                    ]
+                else:
+                    branches = [branch for branch in branches if int(branch.get("count", 0)) > 0]
+
+            non_throw = [int(branch.get("count", 0)) for branch in branches]
             if not non_throw:
                 continue
             existing = target.branch_counts.get(line_no)
@@ -280,11 +297,18 @@ def ensure_coverage_build(build_dir, deterministic_only=False):
 def collect_gcno_files(test_build_dir, engine_filenames):
     """Locate .gcno note files for DOS engine units under test_build_dir."""
     wanted = {f"{name}.gcno" for name in engine_filenames}
-    return sorted(
+    found = sorted(
         path
         for path in Path(test_build_dir).rglob("dos_*.c.gcno")
         if path.name in wanted
     )
+    found_names = {path.name[:-len(".gcno")] for path in found}
+    missing = sorted(set(engine_filenames) - found_names)
+    if missing:
+        raise RuntimeError(
+            f"missing .gcno coverage notes under {test_build_dir}: {', '.join(missing)}"
+        )
+    return found
 
 
 def run_suite_and_collect(build_dir, suite_name, jobs, engine_filenames, vet_lines=None):

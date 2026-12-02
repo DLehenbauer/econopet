@@ -399,7 +399,7 @@ target_compile_options(dos-oracle-test PRIVATE -fno-omit-frame-pointer)
 if(ECONOPET_DOS_COVERAGE)
     # Instrument DOS engine C units with gcov without sanitizer trap arcs so
     # branch graphs reflect source-level branches identically across targets.
-    set_source_files_properties(${DOS_ENGINE_SOURCES} PROPERTIES
+    set_source_files_properties(${DOS_ENGINE_SOURCES} "${SRC_DIR}/ieee/dos_media.c" PROPERTIES
         COMPILE_OPTIONS "-O0;-g;--coverage")
     target_link_options(${PROJECT_NAME} PRIVATE --coverage)
     target_link_options(dos-oracle-test PRIVATE --coverage)

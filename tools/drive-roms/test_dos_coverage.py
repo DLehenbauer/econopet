@@ -29,23 +29,55 @@ class DosCoverageTest(unittest.TestCase):
         self.assertIn("dos_host.c", names)
         self.assertIn("dos_media.c", names)
 
-    def test_ignore_vet_branches_while_keeping_line_counts(self):
-        """Ignore vet() failure branches while still tracking vet() line execution."""
+    def test_ignore_only_fatal_vet_branches_and_preserve_compound_predicates(self):
+        """Exclude only arcs entering the fatal() block on vet() lines."""
         doc = {"files": [{
-            "file": "dos_controller.c",
+            "file": "dos_schedule.c",
             "lines": [
-                {"line_number": 10, "count": 5,
-                 "branches": [{"count": 5, "throw": False}, {"count": 0, "throw": False}]},
-                {"line_number": 11, "count": 0,
-                 "branches": [{"count": 0, "throw": False}, {"count": 0, "throw": False}]},
-                {"line_number": 20, "count": 2,
-                 "branches": [{"count": 0, "throw": False}, {"count": 2, "throw": False}]},
+                {
+                    "line_number": 10,
+                    "count": 7,
+                    "block_ids": [16, 17, 18],
+                    "branches": [
+                        {"count": 4, "throw": False, "source_block_id": 16, "destination_block_id": 17},
+                        {"count": 3, "throw": False, "source_block_id": 16, "destination_block_id": 19},
+                        {"count": 0, "throw": False, "source_block_id": 17, "destination_block_id": 18},
+                        {"count": 4, "throw": False, "source_block_id": 17, "destination_block_id": 19},
+                    ],
+                    "calls": [{"source_block_id": 18, "destination_block_id": 1, "returned": 0}],
+                },
+                {
+                    "line_number": 11,
+                    "count": 0,
+                    "block_ids": [20, 21],
+                    "branches": [
+                        {"count": 0, "throw": False, "source_block_id": 20, "destination_block_id": 21},
+                        {"count": 0, "throw": False, "source_block_id": 20, "destination_block_id": 22},
+                    ],
+                    "calls": [{"source_block_id": 21, "destination_block_id": 1, "returned": 0}],
+                },
+                {
+                    "line_number": 20,
+                    "count": 2,
+                    "branches": [
+                        {"count": 0, "throw": False, "source_block_id": 30, "destination_block_id": 31},
+                        {"count": 2, "throw": False, "source_block_id": 30, "destination_block_id": 32},
+                    ],
+                    "calls": [],
+                },
             ],
         }]}
         raw = json.dumps(doc).encode()
-        fc = cov.parse_gcov_stdout(raw, ["dos_controller.c"], {"dos_controller.c": {10, 11}})["dos_controller.c"]
-        self.assertEqual(fc.line_counts, {10: 5, 11: 0, 20: 2})
-        self.assertEqual(fc.branch_counts, {20: [0, 2]})
+        fc = cov.parse_gcov_stdout(raw, ["dos_schedule.c"], {"dos_schedule.c": {10, 11}})["dos_schedule.c"]
+        self.assertEqual(fc.line_counts, {10: 7, 11: 0, 20: 2})
+        self.assertEqual(fc.branch_counts, {10: [4, 3, 4], 11: [0], 20: [0, 2]})
+
+    def test_collect_gcno_files_rejects_missing_module(self):
+        """Fail explicitly when an expected module was not built with --coverage."""
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / "dos_addfil.c.gcno").write_bytes(b"gcno")
+            with self.assertRaisesRegex(RuntimeError, "dos_media.c"):
+                cov.collect_gcno_files(tmp, ["dos_addfil.c", "dos_media.c"])
 
     def test_deterministic_selection_does_not_run_full_firmware_suite(self):
         """Select only deterministic cases and their CTest fixture."""
