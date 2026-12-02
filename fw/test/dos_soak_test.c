@@ -161,6 +161,16 @@ static void tracker_seed_corpus(soak_drive_tracker_t* const dt, const dos_corpus
             tracker_record_file(dt, "PEER1", 'S', 0u, 0u, false);
             tracker_record_file(dt, "PEER2", 'P', 0u, 0u, false);
         }
+    } else if (corpus == DOS_CORPUS_LONG_DIR) {
+        tracker_record_file(dt, "D000", 'S', 0u, 0u, false);
+        tracker_record_file(dt, "D063", 'S', 0u, 0u, false);
+        tracker_record_file(dt, "D135", 'S', 0u, 0u, false);
+    } else if (corpus == DOS_CORPUS_SPARSE_DIR) {
+        tracker_record_file(dt, "D000", 'S', 0u, 0u, false);
+    } else if (corpus == DOS_CORPUS_COPY_DIR) {
+        tracker_record_file(dt, "D000", 'S', 0u, 0u, false);
+        tracker_record_file(dt, "D063", 'S', 0u, 0u, false);
+        tracker_record_file(dt, "D111", 'S', 0u, 0u, false);
     } else if (corpus == DOS_CORPUS_REL_COMPLEX) {
         if (drive == 0u) {
             tracker_record_file(dt, "REL1", 'L', 1u, 12u, false);
@@ -233,8 +243,8 @@ static void quiesce_unit(dos_cluster_t* const cluster, const uint8_t u, soak_uni
 
 /** Exercise standalone host-policy exclusions (`'M'`, `'&'`, `B-E`, `U3..U8`) and `dos.h` helpers once per shard. */
 static void soak_smoke_host_policy(void) {
-    static const char* const cmds[] = {"M-R\x00\x10\x01", "M-W\x00\x10\x01\x55", "M-E\x00\x10", "&0:U", "B-E:2,0,1,0",
-                                       "U3", "UL"};
+    static const char* const cmds[] = {
+        "M-R\x00\x10\x01", "M-W\x00\x10\x01\x55", "M-E\x00\x10", "&0:U", "B-E:2,0,1,0", "U3", "UL"};
     for (unsigned int m = 0u; m < 3u; ++m) {
         const dos_model_t model = (dos_model_t)(DOS_MODEL_4040 + m);
         dos_unit_t unit;
@@ -266,8 +276,10 @@ START_TEST(dos_soak_run) {
     const unsigned int shard = (unsigned int)env_u64("ECONOPET_SOAK_SHARD", 0u, 0u, 1024u);
     const unsigned int shard_count = (unsigned int)env_u64("ECONOPET_SOAK_SHARD_COUNT", 1u, 1u, 1024u);
     const uint64_t base_seed = env_u64("ECONOPET_SOAK_SEED", SOAK_DEFAULT_SEED, 1u, UINT64_MAX);
-    const unsigned int num_sessions = (unsigned int)env_u64("ECONOPET_SOAK_SESSIONS", SOAK_DEFAULT_SESSIONS, 1u, 1000000u);
-    const unsigned int steps_per_session = (unsigned int)env_u64("ECONOPET_SOAK_STEPS", SOAK_DEFAULT_STEPS, 1u, 100000u);
+    const unsigned int num_sessions =
+        (unsigned int)env_u64("ECONOPET_SOAK_SESSIONS", SOAK_DEFAULT_SESSIONS, 1u, 1000000u);
+    const unsigned int steps_per_session =
+        (unsigned int)env_u64("ECONOPET_SOAK_STEPS", SOAK_DEFAULT_STEPS, 1u, 100000u);
     const char* const trace_sess_env = getenv("ECONOPET_SOAK_TRACE_SESS");
     const int trace_sess = trace_sess_env != NULL ? atoi(trace_sess_env) : -1;
 
@@ -300,8 +312,8 @@ START_TEST(dos_soak_run) {
             for (uint8_t d = 0u; d < DOS_CLUSTER_DRIVES; ++d) {
                 const uint64_t cr = soak_rand(&rng);
                 static const dos_corpus_kind_t weighted_corpora[8] = {
-                    DOS_CORPUS_CLEAN,     DOS_CORPUS_RICH_DIR,    DOS_CORPUS_RICH_DIR,    DOS_CORPUS_REL_COMPLEX,
-                    DOS_CORPUS_REL_COMPLEX, DOS_CORPUS_NEAR_FULL, DOS_CORPUS_CLEAN,       DOS_CORPUS_RICH_DIR,
+                    DOS_CORPUS_CLEAN,       DOS_CORPUS_RICH_DIR,  DOS_CORPUS_COPY_DIR, DOS_CORPUS_REL_COMPLEX,
+                    DOS_CORPUS_REL_COMPLEX, DOS_CORPUS_NEAR_FULL, DOS_CORPUS_LONG_DIR, DOS_CORPUS_SPARSE_DIR,
                 };
                 const dos_corpus_kind_t corp = weighted_corpora[cr & 7u];
                 const bool wp = ((cr >> 8u) % 16u) == 0u;
@@ -330,7 +342,33 @@ START_TEST(dos_soak_run) {
             if (dos_stalled(&soak_cluster.units[u])) {
                 snprintf(ctx, sizeof(ctx), "shard=%u seed=0x%" PRIx64 " sess=%u step=%u u=%u recover_stall", shard,
                          shard_seed, sess, step_idx, u);
-                if ((r >> 4u) & 1u) {
+                dos_unit_t* const stalled = &soak_cluster.units[u];
+                uint8_t open_sa = DOS_UNUSED;
+                unsigned int open_count = 0u;
+                for (uint8_t sa = 0u; sa < DOS_CMDSA; ++sa) {
+                    if (stalled->lintab[sa] != DOS_UNUSED) {
+                        open_sa = sa;
+                        ++open_count;
+                    }
+                }
+                const uint8_t lx = open_count == 1u ? stalled->lintab[open_sa] & 0x0fu : DOS_UNUSED;
+                const uint8_t drv = lx != DOS_UNUSED ? stalled->filtyp[lx] & 1u : 0u;
+                const bool fail_unpublished_flush =
+                    lx != DOS_UNUSED && ((stalled->filtyp[lx] >> 1u) & 7u) == DOS_RELTYP &&
+                    (stalled->dir_published & (1u << lx)) == 0u && soak_cluster.bank.units[u].slots[drv].dirty;
+                if (fail_unpublished_flush) {
+                    // Fail persistence while releasing the only stalled unpublished REL channel.
+                    soak_cluster.c_disks[u][drv].flush_fail = true;
+                    const dos_step_t failed = {.op = DOS_STEP_HOST_FINALIZE, .unit = u, .flag = true};
+                    dos_cluster_step(&soak_cluster, &failed, ctx);
+                    ck_assert(dos_stalled(stalled));
+                    ck_assert_uint_eq(dos_find_channel(stalled, open_sa), lx);
+                    ck_assert(soak_cluster.bank.units[u].slots[drv].dirty);
+                    ck_assert_mem_eq(&stalled->bufs[DOS_CMD_BUF][DOS_ERRBUF_OFFSET], "25,", 3u);
+                    soak_cluster.c_disks[u][drv].flush_fail = false;
+                    const dos_step_t retry = {.op = DOS_STEP_HOST_FINALIZE, .unit = u, .flag = false};
+                    dos_cluster_step(&soak_cluster, &retry, ctx);
+                } else if ((r >> 4u) & 1u) {
                     const dos_step_t fin = {.op = DOS_STEP_HOST_FINALIZE, .unit = u, .flag = false};
                     dos_cluster_step(&soak_cluster, &fin, ctx);
                 } else {
@@ -369,8 +407,11 @@ START_TEST(dos_soak_run) {
                 !(bucket >= 38u && bucket < 56u)) {
                 snprintf(ctx, sizeof(ctx), "shard=%u seed=0x%" PRIx64 " sess=%u step=%u u=%u close_dir0", shard,
                          shard_seed, sess, step_idx, u);
-                const dos_step_t cd0 = {
-                    .op = DOS_STEP_CLOSE, .unit = u, .unit_mask = (uint8_t)(1u << u), .sa = 0u, .drain_immediately = true};
+                const dos_step_t cd0 = {.op = DOS_STEP_CLOSE,
+                                        .unit = u,
+                                        .unit_mask = (uint8_t)(1u << u),
+                                        .sa = 0u,
+                                        .drain_immediately = true};
                 dos_cluster_step(&soak_cluster, &cd0, ctx);
                 tracker_sync_unit(&soak_cluster, u, ut);
             }
@@ -402,9 +443,11 @@ START_TEST(dos_soak_run) {
                         } else if (rmode == 1u) {
                             // Mismatched RS (`50`) or append on REL (`64`).
                             if ((r >> 44u) & 1u) {
-                                spec_len = (size_t)snprintf((char*)raw_spec, sizeof(raw_spec), "%u:%s,A", drv, fe->name);
+                                spec_len =
+                                    (size_t)snprintf((char*)raw_spec, sizeof(raw_spec), "%u:%s,A", drv, fe->name);
                             } else {
-                                spec_len = (size_t)snprintf((char*)raw_spec, sizeof(raw_spec), "%u:%s,L,", drv, fe->name);
+                                spec_len =
+                                    (size_t)snprintf((char*)raw_spec, sizeof(raw_spec), "%u:%s,L,", drv, fe->name);
                                 raw_spec[spec_len++] = (uint8_t)(fe->rel_rs ^ 3u);
                             }
                         } else {
@@ -447,8 +490,8 @@ START_TEST(dos_soak_run) {
                     } else if (dkind == 3u) {
                         sa = 0u;
                         static const char fts[3] = {'S', 'P', 'U'};
-                        spec_len = (size_t)snprintf((char*)raw_spec, sizeof(raw_spec), "$%u:*=%c", drv,
-                                                    fts[(r >> 40u) % 3u]);
+                        spec_len =
+                            (size_t)snprintf((char*)raw_spec, sizeof(raw_spec), "$%u:*=%c", drv, fts[(r >> 40u) % 3u]);
                     } else if (dkind == 4u) {
                         sa = 0u;
                         spec_len = (size_t)snprintf((char*)raw_spec, sizeof(raw_spec), "$%u:F*", drv);
@@ -540,12 +583,22 @@ START_TEST(dos_soak_run) {
                             rec_num = 128u; // Side-sector 1 boundary!
                         } else if (jump_kind == 2u && model == DOS_MODEL_8250) {
                             rec_num = 724u; // 8250 super-side-sector group 1!
+                        } else if (jump_kind == 3u && rs == 17u) {
+                            rec_num = 1793u; // Record spanning a side-sector boundary.
+                        } else if (jump_kind == 4u && rs == 17u && model == DOS_MODEL_8250) {
+                            rec_num = 10758u; // Record spanning a super-side-group boundary.
+                        } else if (jump_kind == 5u && rs == 254u) {
+                            rec_num = model == DOS_MODEL_8250 ? 841u : 241u; // Next REL254 side sector.
                         }
                         const uint8_t pos_off =
                             ((r >> 48u) % 10u) == 0u ? (uint8_t)(rs + 2u) : (uint8_t)(1u + ((r >> 50u) % rs));
-                        const uint8_t p_cmd[6] = {'P', sa, (uint8_t)rec_num, (uint8_t)(rec_num >> 8u), pos_off, DOS_CR};
-                        const size_t p_len = ((r >> 54u) % 8u) == 0u ? (2u + (size_t)((r >> 57u) % 3u))
-                                                                     : (((r >> 57u) & 1u) ? 6u : 5u);
+                        const uint8_t p_sa = ((r >> 52u) % 16u) == 0u   ? 15u
+                                             : ((r >> 52u) % 16u) == 1u ? (uint8_t)(sa | 0x20u)
+                                                                        : sa;
+                        const uint8_t p_cmd[6] = {'P',     p_sa,  (uint8_t)rec_num, (uint8_t)(rec_num >> 8u),
+                                                  pos_off, DOS_CR};
+                        const size_t p_len =
+                            ((r >> 54u) % 8u) == 0u ? (2u + (size_t)((r >> 57u) % 3u)) : (((r >> 57u) & 1u) ? 6u : 5u);
                         snprintf(ctx, sizeof(ctx), "shard=%u seed=0x%" PRIx64 " sess=%u step=%u u=%u P sa=%u rec=%u",
                                  shard, shard_seed, sess, step_idx, u, sa, rec_num);
                         dos_cluster_cmd_bytes(&soak_cluster, u, p_cmd, p_len);
@@ -631,9 +684,8 @@ START_TEST(dos_soak_run) {
                     ((r >> 42u) % 3u) == 0u ? (uint8_t)((u + 1u + ((r >> 45u) % 3u)) & 3u) : DOS_UNUSED;
                 const unsigned int max_b = 1u + (unsigned int)((r >> 48u) % 320u);
 
-                snprintf(ctx, sizeof(ctx),
-                         "shard=%u seed=0x%" PRIx64 " sess=%u step=%u u=%u TALK sa=%u cap=%u lim=%u", shard, shard_seed,
-                         sess, step_idx, u, sa, cap, clim);
+                snprintf(ctx, sizeof(ctx), "shard=%u seed=0x%" PRIx64 " sess=%u step=%u u=%u TALK sa=%u cap=%u lim=%u",
+                         shard, shard_seed, sess, step_idx, u, sa, cap, clim);
                 const dos_step_t tk = {
                     .op = DOS_STEP_TALK_BURST,
                     .unit = u,
@@ -690,11 +742,15 @@ START_TEST(dos_soak_run) {
                 const unsigned int ckind = (unsigned int)((r >> 20u) % 12u);
 
                 if (ckind <= 1u && dt->file_count > 0u) {
-                    // `RENAME` an existing file!
+                    // `RENAME` an existing file (occasionally omitting the left drive digit `R:DST=d:SRC`).
                     const soak_file_entry_t* const src = &dt->files[(r >> 26u) % dt->file_count];
                     char dst_nm[16];
                     snprintf(dst_nm, sizeof(dst_nm), "RN%u_%02u", u, ++fresh_counter);
-                    snprintf(cmd, sizeof(cmd), "R%u:%s=%u:%s", drv, dst_nm, drv, src->name);
+                    if (((r >> 34u) & 7u) == 0u) {
+                        snprintf(cmd, sizeof(cmd), "R:%s=%u:%s", dst_nm, drv, src->name);
+                    } else {
+                        snprintf(cmd, sizeof(cmd), "R%u:%s=%u:%s", drv, dst_nm, drv, src->name);
+                    }
                     if (dt->mounted && !dt->write_protected) {
                         const soak_file_entry_t copy_ent = *src;
                         tracker_remove_file(dt, src->name);
@@ -709,10 +765,10 @@ START_TEST(dos_soak_run) {
                     if (sub <= 1u) {
                         char dst_nm[16];
                         snprintf(dst_nm, sizeof(dst_nm), "CP%u_%02u", u, ++fresh_counter);
-                        snprintf(cmd, sizeof(cmd), "C%u:%s=%u:%s", drv ^ 1u, dst_nm, drv, f1->name);
-                        if (ut->drv[drv ^ 1u].mounted && !ut->drv[drv ^ 1u].write_protected) {
-                            tracker_record_file(&ut->drv[drv ^ 1u], dst_nm, f1->type_ch, f1->rel_rs, f1->max_rec,
-                                                false);
+                        const uint8_t dst_drv = ((r >> 46u) & 1u) != 0u ? drv : (uint8_t)(drv ^ 1u);
+                        snprintf(cmd, sizeof(cmd), "C%u:%s=%u:%s", dst_drv, dst_nm, drv, f1->name);
+                        if (ut->drv[dst_drv].mounted && !ut->drv[dst_drv].write_protected) {
+                            tracker_record_file(&ut->drv[dst_drv], dst_nm, f1->type_ch, f1->rel_rs, f1->max_rec, false);
                         }
                     } else if (sub == 2u) {
                         // Self-concat `C:A=A,B`!
@@ -747,6 +803,8 @@ START_TEST(dos_soak_run) {
                         snprintf(cmd, sizeof(cmd), "V%u", drv);
                     } else if (((r >> 28u) & 3u) == 0u) {
                         strcpy(cmd, "I");
+                    } else if (((r >> 28u) & 3u) == 1u) {
+                        snprintf(cmd, sizeof(cmd), "I%u:", drv);
                     } else {
                         snprintf(cmd, sizeof(cmd), "I%u", drv);
                     }
@@ -781,9 +839,15 @@ START_TEST(dos_soak_run) {
                     if (bsub == 0u) {
                         snprintf(cmd, sizeof(cmd), "B-R:%u,%u,%u,%u", bsa, drv, trk, sec);
                     } else if (bsub == 1u) {
-                        snprintf(cmd, sizeof(cmd), "B-W:%u,%u,%u,%u", bsa, drv, trk, sec);
+                        const unsigned int wsec = ((r >> 44u) & 7u) == 0u ? 99u : sec;
+                        snprintf(cmd, sizeof(cmd), "B-W:%u,%u,%u,%u", bsa, drv, trk, wsec);
                     } else if (bsub == 2u) {
-                        snprintf(cmd, sizeof(cmd), "B-P:%u,%u", bsa, (unsigned int)((r >> 44u) & 0xffu));
+                        const unsigned int bpos = (unsigned int)((r >> 44u) & 0xffu);
+                        if (((r >> 52u) & 3u) == 0u) {
+                            snprintf(cmd, sizeof(cmd), "B-P %u %u", bsa, bpos);
+                        } else {
+                            snprintf(cmd, sizeof(cmd), "B-P:%u,%u", bsa, bpos);
+                        }
                     } else if (bsub == 3u) {
                         snprintf(cmd, sizeof(cmd), "B-A:%u,%u,%u", drv, trk, sec);
                     } else if (bsub == 4u) {
@@ -887,7 +951,8 @@ START_TEST(dos_soak_run) {
                             tracker_sync_unit(&soak_cluster, k, &tracker[k]);
                         }
                     }
-                    const dos_step_t ml1 = {.op = DOS_STEP_LISTEN_BEGIN, .unit_mask = mask, .sa = 15u, .is_open = false};
+                    const dos_step_t ml1 = {
+                        .op = DOS_STEP_LISTEN_BEGIN, .unit_mask = mask, .sa = 15u, .is_open = false};
                     const dos_step_t ml2 = {.op = DOS_STEP_LISTEN_BYTES, .end_eoi = true, .len = 2u, .bytes = "I0"};
                     const dos_step_t ml3 = {.op = DOS_STEP_UNLISTEN, .drain_immediately = false};
                     dos_cluster_step(&soak_cluster, &ml1, ctx);
@@ -915,13 +980,17 @@ START_TEST(dos_soak_run) {
                              .max_bytes = 64u,
                              .stage_cap = 64u,
                              .stop_on_eoi = true},
-                            {.op = DOS_STEP_CLOSE, .unit = u, .unit_mask = (uint8_t)(1u << u), .sa = 4u, .drain_immediately = true},
+                            {.op = DOS_STEP_CLOSE,
+                             .unit = u,
+                             .unit_mask = (uint8_t)(1u << u),
+                             .sa = 4u,
+                             .drain_immediately = true},
                         };
                         dos_cluster_run_steps(&soak_cluster, rs, count_of(rs), ctx);
                     }
                 } else if (ekind == 7u) {
-                    // 58/59-byte `LONGLN`, `$8D` shifted CR, `> 5` commas (`FILTBL+6`), or `\r` / `CR+X`!
-                    const unsigned int psub = (unsigned int)((r >> 28u) % 4u);
+                    // Long commands, shifted CR, filename overflow, and invalid COPY or BLOCK commands.
+                    const unsigned int psub = (unsigned int)((r >> 28u) % 14u);
                     if (psub <= 1u) {
                         uint8_t long_cmd[60];
                         memset(long_cmd, 'Q', sizeof(long_cmd));
@@ -930,8 +999,16 @@ START_TEST(dos_soak_run) {
                     } else if (psub == 2u) {
                         const uint8_t scr[] = {'I', '0', 0x8du, 'J', 'U', 'N', 'K'};
                         dos_cluster_cmd_bytes(&soak_cluster, u, scr, sizeof(scr));
-                    } else {
+                    } else if (psub == 3u) {
                         dos_cluster_cmd(&soak_cluster, u, "C0:A,B,C,D=E,F\rX");
+                    } else if (psub == 9u) {
+                        dos_cluster_cmd(&soak_cluster, u, model == DOS_MODEL_4040 ? "C0=0" : "C0:*=0:*");
+                    } else if (psub < 9u) {
+                        static const char* const invalid_copy_pairs[] = {"C0", "C0=2", "C2=0", "C0=0", "C1=1"};
+                        dos_cluster_cmd(&soak_cluster, u, invalid_copy_pairs[psub - 4u]);
+                    } else {
+                        static const char* const invalid_block[] = {"B", "B,X-R", "B-Q", "B-P:1,2,3,4,5"};
+                        dos_cluster_cmd(&soak_cluster, u, invalid_block[psub - 10u]);
                     }
                 } else if (ekind == 8u) {
                     // Raw `$A0` / `$00` filename bytes or `::` / `:::` prefixes!
@@ -943,7 +1020,7 @@ START_TEST(dos_soak_run) {
                         dos_cluster_cmd(&soak_cluster, u, "S:::NOPE");
                     }
                 } else {
-                    // `HOST_FINALIZE` (including transient `flush_fail` rollback + clean recovery)!
+                    // `HOST_FINALIZE` (including transient close or flush failure and retry)!
                     quiesce_unit(&soak_cluster, u, ut, ctx);
                     bool can_finalize_clean = true;
                     for (uint8_t d = 0u; d < 2u; ++d) {
@@ -956,26 +1033,72 @@ START_TEST(dos_soak_run) {
                             dos_cluster_step(&soak_cluster, &unw, ctx);
                             ut->drv[d].write_protected = false;
                         }
-                        if (!soak_cluster.c_disks[u][d].mounted ||
-                            (soak_cluster.units[u].slot_ref[d].identity != 0u &&
-                             soak_cluster.units[u].slot_ref[d].identity !=
-                                 soak_cluster.bank.units[u].slots[d].identity)) {
+                        if (!soak_cluster.c_disks[u][d].mounted || (soak_cluster.units[u].slot_ref[d].identity != 0u &&
+                                                                    soak_cluster.units[u].slot_ref[d].identity !=
+                                                                        soak_cluster.bank.units[u].slots[d].identity)) {
                             can_finalize_clean = false;
                         }
                     }
                     if (can_finalize_clean) {
-                        if ((r >> 28u) & 1u) {
+                        bool rel_bam_only = soak_cluster.units[u].rel_dir_bam_dirty == 1u &&
+                                            soak_cluster.units[u].mdirty[0] != 0u &&
+                                            soak_cluster.bank.units[u].slots[0].dirty;
+                        for (uint8_t sa = 0u; sa < 15u; ++sa) {
+                            if (dos_find_channel(&soak_cluster.units[u], sa) != DOS_UNUSED) {
+                                rel_bam_only = false;
+                            }
+                        }
+                        if (rel_bam_only && ((r >> 31u) & 1u) != 0u) {
+                            if (((r >> 32u) & 1u) != 0u) {
+                                soak_cluster.c_disks[u][0].fail_write_after = 0u;
+                                soak_cluster.c_disks[u][0].fail_write_count = 1u;
+                            } else {
+                                soak_cluster.c_disks[u][0].flush_fail = true;
+                            }
+                            const dos_step_t ff = {.op = DOS_STEP_HOST_FINALIZE, .unit = u, .flag = true};
+                            dos_cluster_step(&soak_cluster, &ff, ctx);
+                            ck_assert_uint_ne(soak_cluster.units[u].rel_dir_bam_dirty & 1u, 0u);
+                            soak_cluster.c_disks[u][0].fail_write_count = 0u;
+                            soak_cluster.c_disks[u][0].flush_fail = false;
+                        } else if ((r >> 28u) & 1u) {
                             // Open a fresh non-`@:` writer (`0:FT<u_step>,S,W`), trigger `flush_fail` rollback,
                             // and verify direct retry against retained sector writes (`ieee_drive.c` contract).
                             char fin_spec[32];
                             snprintf(fin_spec, sizeof(fin_spec), "0:FT%u_%02u,S,W", u, ++fresh_counter);
                             dos_cluster_open(&soak_cluster, u, 2u, fin_spec);
-                            if (dos_find_channel(&soak_cluster.units[u], 2u) != DOS_UNUSED) {
+                            const uint8_t writer = dos_find_channel(&soak_cluster.units[u], 2u);
+                            if (writer != DOS_UNUSED) {
                                 dos_cluster_write(&soak_cluster, u, 2u, (const uint8_t*)"FIN", 3u, true);
-                                soak_cluster.c_disks[u][0].flush_fail = true;
+                                const bool add_direct = ((r >> 29u) & 1u) != 0u &&
+                                                        dos_find_channel(&soak_cluster.units[u], 3u) == DOS_UNUSED &&
+                                                        soak_cluster.units[u].mdirty[0] == 0u;
+                                if (add_direct) {
+                                    dos_cluster_open(&soak_cluster, u, 3u, "#0");
+                                }
+                                const uint8_t direct = dos_find_channel(&soak_cluster.units[u], 3u);
+                                const uint8_t filtyp = soak_cluster.units[u].filtyp[writer];
+                                bool fail_close = !add_direct && ((r >> 30u) & 1u) != 0u &&
+                                                  (soak_cluster.units[u].lintab[2] & 0x80u) != 0u &&
+                                                  (soak_cluster.units[u].dir_published & (1u << writer)) != 0u &&
+                                                  (filtyp & 1u) == 0u && ((filtyp >> 1u) & 0x07u) < DOS_RELTYP;
+                                for (uint8_t sa = 3u; sa < 15u; ++sa) {
+                                    if (dos_find_channel(&soak_cluster.units[u], sa) != DOS_UNUSED) {
+                                        fail_close = false;
+                                    }
+                                }
+                                if (fail_close) {
+                                    soak_cluster.c_disks[u][0].fail_write_after = 0u;
+                                    soak_cluster.c_disks[u][0].fail_write_count = 1u;
+                                } else {
+                                    soak_cluster.c_disks[u][0].flush_fail = true;
+                                }
                                 const dos_step_t ff = {.op = DOS_STEP_HOST_FINALIZE, .unit = u, .flag = true};
                                 dos_cluster_step(&soak_cluster, &ff, ctx);
                                 ck_assert_uint_ne(dos_find_channel(&soak_cluster.units[u], 2u), DOS_UNUSED);
+                                if (add_direct && direct != DOS_UNUSED) {
+                                    ck_assert_uint_eq(dos_find_channel(&soak_cluster.units[u], 3u), direct);
+                                }
+                                soak_cluster.c_disks[u][0].fail_write_count = 0u;
                                 soak_cluster.c_disks[u][0].flush_fail = false;
                             }
                         }

@@ -21,17 +21,16 @@ void dos_new(dos_ctx_t* const ctx) {
     // https://github.com/mist64/cbmsrc/blob/01bd60f162ef92212ef0cb67546ae8f42be34168/DOS_4040/new#L6
     // https://github.com/mist64/cbmsrc/blob/01bd60f162ef92212ef0cb67546ae8f42be34168/DOS_8250/new#L7
     //
-    // `NEW` requires an explicit drive prefix (`33,SYNTAX ERROR` if defaulted). Without
-    // a `,ID` argument (`N108`), it runs `INITDR`, verifies `BAM[2] == VERNUM` (`73` via
+    // Without a `,ID` argument (`N108`), `NEW` runs `INITDR`, verifies `BAM[2] == VERNUM` (`73` via
     // `VNERR` on mismatch, including `0`), and rewrites BAM/directory metadata (`N110`).
     // With `,ID`, it updates `DSKID` (calling `CLRCHN` on DOS 2.7 so `SA 1..14` buffers
     // are released before `FORMAT` clobbers `VBAMS`) and starts full `FORMAT`.
     dos_unit_t* const unit = ctx->unit;
     dos_onedrv(unit);
     const uint8_t fd = unit->model == DOS_MODEL_4040 ? unit->fildat[0] : unit->fildrv[0];
-    if ((fd & 0x80u) != 0u) {
-        dos_cmderr(ctx, DOS_ERR_BADFN);
-    }
+    // TAGCMD requires a colon and points FILTBL[0] immediately before it, so
+    // ONEDRV's SETDRV always clears the default-drive flag before dispatch.
+    vet((fd & 0x80u) == 0u, "NEW drive unexpectedly defaulted");
     const uint8_t drv = fd & 1u;
     unit->drvnum = drv;
     dos_setbmp(unit);

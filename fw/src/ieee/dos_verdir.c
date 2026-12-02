@@ -77,17 +77,10 @@ void dos_validate_loop(dos_ctx_t* const ctx, bool has_entry, bool resume_vd17, b
             if (validate_chain_start(ctx, CHAIN_VALIDATE_DIR)) {
                 return;
             }
-            if (ctx->sector_io_count != 0u) {
-                unit->bulk.kind = DOS_BULK_CHAIN;
-                unit->bulk.phase = CHAIN_VALIDATE_WRITE_BAM;
-                return;
-            }
-            if (unit->model == DOS_MODEL_4040) {
-                dos_mo10(ctx, unit->drvnum);
-            } else {
-                dos_wtmaps_dos27(ctx);
-            }
-            dos_endcmd(ctx);
+            // OPNIRD primes the directory chain with a READ, or WATJOB unwinds on failure.
+            vet(ctx->sector_io_count != 0u, "VALIDATE directory chain completed without sector I/O");
+            unit->bulk.kind = DOS_BULK_CHAIN;
+            unit->bulk.phase = CHAIN_VALIDATE_WRITE_BAM;
             return;
         }
 
@@ -187,9 +180,8 @@ static void vused_dos27(dos_ctx_t* const ctx) {
     uint8_t buf_idx = 0u;
     while (unit->track >= unit->bufs[buf_idx][5]) {
         ++buf_idx;
-        if (buf_idx >= 4u) {
-            dos_cmder2(ctx, DOS_ERR_SYSTS);
-        }
+        // `dos_tschk` guarantees `1 <= track < maxtrk` and `dos_newmpv` covers `1..maxtrk - 1` in `bufs[0..3]`.
+        vet(buf_idx < 4u, "VUSED track %u exceeded VBAMS pages", unit->track);
     }
     unit->bmpnt_buf = buf_idx;
     unit->bmpnt_off = 0u;

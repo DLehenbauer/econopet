@@ -474,6 +474,8 @@ if(BUILD_TESTS)
         det_bulk_commands
         det_rel_matrix
         det_edge_and_recovery_paths
+        det_sliced_scans
+        det_corrupt_media_and_edges
         det_media_faults_and_4unit)
         add_test(
             NAME "dos_oracle_${det_case}"

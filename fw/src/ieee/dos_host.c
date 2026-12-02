@@ -208,6 +208,8 @@ void dos_open(dos_unit_t* const unit, dos_media_bank_t* const media, const unsig
     // Addresses `unit` with `LISTEN` + `OPEN secondary` via `dos_ieee_atn_byte`, streams
     // `name[0..length)` via `dos_input_put` with EOI on the final byte (or latches empty
     // `CMDWAT`), and dispatches `UNLISTEN` + `IDLE` via `dos_input_dispatch`.
+    // The production facade routes bus bytes through dos_input_address and
+    // dos_listen_put instead. Direct helper callers are covered in dos_test.c.
     vet(!dos_busy(unit), "dos_open requires idle unit");
     if (media != NULL && index < DOS_MEDIA_UNIT_COUNT && media->units[index].model != DOS_MODEL_NONE &&
         unit->model == DOS_MODEL_NONE) {
@@ -244,6 +246,8 @@ bool dos_close(dos_unit_t* const unit, dos_media_bank_t* const media, const dos_
     //
     // Addresses `unit` with `LISTEN` + `$E0 | secondary` via `dos_ieee_atn_byte` followed by
     // `UNLISTEN` + `IDLE` when synchronous, returning `false` on error unwind or pending slices.
+    // The production facade routes CLOSE through dos_input_address instead.
+    // Direct helper callers are covered in dos_test.c.
     (void)model;
     if (dos_busy(unit)) {
         return false;

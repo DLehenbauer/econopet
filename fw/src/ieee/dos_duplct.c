@@ -266,18 +266,12 @@ void dos_start_format(dos_ctx_t* const ctx, const bool for_duplicate) {
     dos_media_ref_t ref;
     const dos_media_result_t ref_res = dos_media_reference(ctx->media, ctx->unit_index, drv, &ref);
     if (ref_res != DOS_MEDIA_OK) {
-        if (ref_res == DOS_MEDIA_ABSENT) {
-            if (unit->model != DOS_MODEL_4040) {
-                unit->jobs[0] = (uint8_t)(DOS_JOB_EXEC | drv);
-                dos_stall(ctx);
-            }
-            format_error(ctx, DOS_CTL_NO_SYNC);
-        }
+        vet(ref_res == DOS_MEDIA_ABSENT, "invalid DOS format media reference (%d)", (int)ref_res);
         if (unit->model != DOS_MODEL_4040) {
-            unit->hdr_ts[0][0] = 1u;
-            unit->hdr_ts[0][1] = 0u;
+            unit->jobs[0] = (uint8_t)(DOS_JOB_EXEC | drv);
+            dos_stall(ctx);
         }
-        format_error(ctx, DOS_CTL_CHECKSUM);
+        format_error(ctx, DOS_CTL_NO_SYNC);
     }
 
     // Test write permission on `(1, 0)` immediately so write-protected media fails before slicing.

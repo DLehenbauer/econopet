@@ -622,6 +622,8 @@ _Noreturn void dos_error(dos_ctx_t* const ctx, const uint8_t ctl_err, const uint
     // when `CMDNUM == VAL` before entering `CMDER3`.
     dos_unit_t* const unit = ctx->unit;
     if (unit->model != DOS_MODEL_4040 && ctl_err == DOS_CTL_FORMAT_SPEED) {
+        // Pragmatically unreachable on sector-level disk images: `dos_controller.c` does not model
+        // analog spindle-speed faults (`12`), kept for ROM `erproc:ERROR` table fidelity.
         dos_cmder2(ctx, DOS_ERR_FMTERR);
     }
 
@@ -631,7 +633,9 @@ _Noreturn void dos_error(dos_ctx_t* const ctx, const uint8_t ctl_err, const uint
     unit->sector = unit->hdr_ts[job][1];
     uint8_t low = ctl_err & 0x0fu;
     if (low == 0u) {
-        low = 6u; // Controller 16 maps to $26 - 2 = $24 (`READ ERROR`).
+        // Pragmatically unreachable on sector-level disk images: `dos_controller.c` does not model
+        // GCR data-block sync loss (`16`), which maps to `$26 - 2 = $24` (`READ ERROR`) on hardware.
+        low = 6u;
     }
     const uint8_t bcd_code = (uint8_t)((low | 0x20u) - 2u);
 
@@ -858,9 +862,7 @@ static void moverr_4040(const uint8_t code, size_t x, uint8_t* const errbuf, uin
     do {
         ++x;
     } while (x < count_of(errtab_4040) && (errtab_4040[x] & 0x80u) == 0u);
-    if (x >= count_of(errtab_4040)) {
-        return;
-    }
+    vet(x < count_of(errtab_4040), "unterminated ERRTAB header at %zu", x);
 
     // Emit message body and recursively expand `< $10` keyword tokens.
     uint8_t ch = errtab_4040[x] & 0x7fu;
@@ -872,9 +874,7 @@ static void moverr_4040(const uint8_t code, size_t x, uint8_t* const errbuf, uin
             errbuf[(*y)++] = ch;
         }
         ++x;
-        if (x >= count_of(errtab_4040)) {
-            return;
-        }
+        vet(x < count_of(errtab_4040), "unterminated ERRTAB body at %zu", x);
         const uint8_t raw = errtab_4040[x];
         ch = raw & 0x7fu;
         if ((raw & 0x80u) != 0u) {

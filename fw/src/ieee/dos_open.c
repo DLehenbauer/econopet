@@ -353,9 +353,9 @@ bool dos_append_start(dos_ctx_t* const ctx, const bool from_concat) {
         }
         const uint8_t before_act = dos_getact(unit);
         (void)dos_gcbyte(ctx);
-        if (dos_getact(unit) != before_act && ++unit->bulk.visited[0] > DOS_MAX_CHAIN_HOPS) {
-            dos_stall(ctx);
-        }
+        // `DOS_MAX_CHAIN_HOPS` (`4200`) exceeds `DOS_SLICE_SECTORS` (`16`), so slice 0 always yields first.
+        vet(dos_getact(unit) == before_act || ++unit->bulk.visited[0] <= DOS_MAX_CHAIN_HOPS,
+            "APPEND start exceeded chain-hop limit in initial slice");
     } while (dos_tstflg(unit, DOS_LRF) == 0u);
 
     append_finish(ctx);

@@ -47,10 +47,9 @@ void dos_rom_get(dos_ctx_t* const ctx) {
         dos_rdrel(ctx);
         return;
     }
-    if (unit->sa == DOS_CMDSA) {
-        dos_geterc(unit);
-        return;
-    }
+    // Channel-15 status reads route directly through `dos_geterc`, so `dos_rom_get`
+    // is invoked only on file channels (`0..14`) and `IRSA` (`17`).
+    vet(unit->sa != DOS_CMDSA, "dos_rom_get called on CMDSA");
 
     // Handle post-EOI transition (`GET0` vs. `DIRTYP` wraparound).
     const uint8_t lx = unit->lindx;

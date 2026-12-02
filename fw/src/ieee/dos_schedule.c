@@ -22,7 +22,8 @@ void dos_commands_work(dos_ctx_t* const ctx) {
     case DOS_BULK_COPY:
         dos_copy_work(ctx);
         return;
-    case DOS_BULK_CHAIN: {
+    default: {
+        vet(unit->bulk.kind == DOS_BULK_CHAIN, "unexpected dos_commands_work kind %u", unit->bulk.kind);
         const uint8_t phase = unit->bulk.phase;
         if (phase == CHAIN_SCRATCH_SIDE || phase == CHAIN_SCRATCH_DATA) {
             if (dos_delfil_step(ctx)) {
@@ -54,21 +55,16 @@ void dos_commands_work(dos_ctx_t* const ctx) {
             }
             return;
         }
-        if (phase == CHAIN_VALIDATE_WRITE_BAM) {
-            unit->bulk.kind = DOS_BULK_NONE;
-            if (unit->model == DOS_MODEL_4040) {
-                dos_mo10(ctx, unit->drvnum);
-            } else {
-                dos_wtmaps_dos27(ctx);
-            }
-            dos_endcmd(ctx);
-            return;
+        vet(phase == CHAIN_VALIDATE_WRITE_BAM, "unexpected DOS_BULK_CHAIN phase %u", phase);
+        unit->bulk.kind = DOS_BULK_NONE;
+        if (unit->model == DOS_MODEL_4040) {
+            dos_mo10(ctx, unit->drvnum);
+        } else {
+            dos_wtmaps_dos27(ctx);
         }
-        vet(false, "unexpected DOS_BULK_CHAIN phase %u", phase);
+        dos_endcmd(ctx);
         return;
     }
-    default:
-        vet(false, "unexpected dos_commands_work kind %u", unit->bulk.kind);
     }
 }
 
@@ -102,12 +98,11 @@ void dos_commands_after_scan(dos_ctx_t* const ctx, const dos_scan_phase_t phase,
         dos_cpydtd_after_lookup(ctx, saved_scan);
         return;
     }
-    case DOS_SCAN_VALIDATE_SRCHST:
-    case DOS_SCAN_VALIDATE_SRRE:
+    default:
+        vet(phase == DOS_SCAN_VALIDATE_SRCHST || phase == DOS_SCAN_VALIDATE_SRRE, "unexpected scan completion phase %u",
+            phase);
         dos_validate_loop(ctx, scan_res == DOS_DIR_FOUND, false, false);
         return;
-    default:
-        vet(false, "unexpected scan completion phase %u", phase);
     }
 }
 
@@ -152,11 +147,11 @@ bool dos_srchst_sliced(dos_ctx_t* const ctx, const dos_scan_phase_t phase, bool*
     //
     // Runs `SRCHST`, yielding into `DOS_BULK_GROW_OR_SCAN` when `DOS_SLICE_SECTORS` is reached.
     dos_unit_t* const unit = ctx->unit;
-    unit->bulk.u.scan.need_srchst = false;
     if (ctx->sector_io_count >= DOS_SLICE_SECTORS) {
         unit->bulk.u.scan.need_srchst = true;
         return arm_scan_yield(unit, phase, DOS_DIR_YIELD);
     }
+    unit->bulk.u.scan.need_srchst = false;
     const dos_dir_result_t res = dos_srchst_internal(ctx, true);
     if (arm_scan_yield(unit, phase, res)) {
         return true;
@@ -265,9 +260,10 @@ dos_dir_result_t dos_scan_step(dos_ctx_t* const ctx) {
     if (phase == DOS_SCAN_RENAME_LOOKUP || phase == DOS_SCAN_COPY_LOOKUP || phase == DOS_SCAN_CPYDTD_LOOKUP) {
         return dos_lookup_run(ctx, cur, true);
     }
-    if (start_fresh && cur == DOS_DIR_END) {
-        unit->found = 0u;
-    }
+    // `FFST` starts on an empty `sector_io_count` budget, so an empty first directory
+    // completes synchronously in `dos_ffst_sliced` and `start_fresh` here is only reached
+    // when `LOOKUP`/`FNDFIL` toggles to the second drive (`DRVCNT > 0`, where `cur == DOS_DIR_END`
+    // immediately exits `dos_fndfil_run` without consulting `unit->found`).
     return dos_fndfil_run(ctx, cur, true);
 }
 

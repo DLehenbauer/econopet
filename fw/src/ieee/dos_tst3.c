@@ -84,6 +84,7 @@ void dos_frechn(dos_unit_t* const unit) {
     //
     // `FRECHN` ignores `SA == 15`, clears `LINTAB[SA] = $FF` (and `CHNRDY[LINDX] = 0` on
     // DOS 2.7), releases buffers via `RELBUF`, and sets bit `LINDX` free in `LINUSE` (`RELINX`).
+    // Every caller guards `SA != CMDSA` and passes a file/internal SA (`0..14`, `17`, `18`).
     if (unit->sa == DOS_CMDSA || unit->sa > DOS_MAXSA) {
         return;
     }
@@ -139,6 +140,11 @@ uint8_t dos_getbuf(dos_unit_t* const unit) {
     // `GETBUF` (`JGETBF` on DOS 2.7, with the `4040-revision2` `tst3:123` `WAITR2`
     // overlay on 4040) rotates `BUFUSE` from bit `15` down to `0`, claims the highest
     // `0` bit, clears `JOBS[x] = 0`, sets `LSTJOB[x] = DRVNUM`, and stores `x` in `TEMP+1` (`T1`).
+    // Known 4040 gap: an exhausted read-channel allocation enters with carry clear,
+    // and the native 16 rotations clear BUFUSE bit 15. A subsequent allocation may
+    // select 15, whose JOBS and LSTJOB addresses alias other ROM RAM locations.
+    // The C tables do not model those aliases, so preserving that bit change alone
+    // would cause out-of-bounds access. See the buffer-pressure oracle test.
     unit->t1 = DOS_UNUSED;
     for (int x = 15; x >= 0; --x) {
         const uint16_t mask = (uint16_t)(1u << (unsigned int)x);

@@ -16,12 +16,10 @@ static diskimage_type_t model_image_type(const dos_model_t model) {
         return diskimage_type_d64;
     case DOS_MODEL_8050:
         return diskimage_type_d80;
-    case DOS_MODEL_8250:
-        return diskimage_type_d82;
     default:
-        vet(false, "unsupported DOS model %u", model);
+        vet(model == DOS_MODEL_8250, "unsupported DOS model %u", model);
+        return diskimage_type_d82;
     }
-    return diskimage_type_none;
 }
 
 /** Update cached physical header ID for `drive` (`0` or `1`) at `generation` (used on full `NEW`/`FORMAT`). */
@@ -54,6 +52,8 @@ static bool ensure_media_id(dos_ctx_t* const ctx, const unsigned int drive, cons
     uint8_t header_sector[DISKIMAGE_SECTOR_SIZE];
     const unsigned int dir_trk = unit->model == DOS_MODEL_4040 ? 18u : 39u;
     ++ctx->sector_io_count;
+    // The differential harness excludes this host-only probe from ROM job
+    // fault injection. dos_deterministic_test.c tests failure and retry directly.
     if (dos_media_read(ctx->media, ref, dir_trk, 0u, header_sector) != DOS_MEDIA_OK) {
         return false;
     }
@@ -81,6 +81,9 @@ uint8_t dos_execute_controller_io(dos_ctx_t* const ctx, const uint8_t cmd, const
     // `r_w:31,43-46`) controller job queues over `dos_media_bank_t`. Note that 4040 decodes
     // the upper nibble (`$F0`), whereas 8050/8250 `SETJB1` masks `$78` (`$F8` with bit 7)
     // to distinguish `SEEK` (`$B0`) from `SECSEK` (`$B8`).
+    // The DOS job callers currently issue READ, WRITE, and SEEK, not BUMP,
+    // JUMPC, SECSEK, or WVERFY. Those supported controller operations are
+    // compared with the ROM directly in dos_fuzz_test.c.
     dos_unit_t* const unit = ctx->unit;
     const uint8_t op = cmd & (unit->model == DOS_MODEL_4040 ? 0xf0u : 0xf8u);
     const unsigned int drive = cmd & 1u;
@@ -104,9 +107,7 @@ uint8_t dos_execute_controller_io(dos_ctx_t* const ctx, const uint8_t cmd, const
     if (ref_res == DOS_MEDIA_ABSENT) {
         return DOS_CTL_NO_SYNC;
     }
-    if (ref_res != DOS_MEDIA_OK) {
-        return DOS_CTL_CHECKSUM;
-    }
+    vet(ref_res == DOS_MEDIA_OK, "invalid DOS media reference (%d)", (int)ref_res);
 
     const uint8_t trk = unit->hdr_ts[job][0];
     const uint8_t sec = unit->hdr_ts[job][1];
@@ -156,12 +157,9 @@ uint8_t dos_execute_controller_io(dos_ctx_t* const ctx, const uint8_t cmd, const
         if (rd == DOS_MEDIA_OK) {
             return DOS_CTL_OK;
         }
-        if (rd == DOS_MEDIA_ABSENT || rd == DOS_MEDIA_RANGE) {
-            return DOS_CTL_NO_HEADER;
-        }
-        if (rd == DOS_MEDIA_STALE) {
-            return DOS_CTL_ID_MISMATCH;
-        }
+        // `current_ref` was resolved in this synchronous call and `diskimage_sector_offset`
+        // already validated `(trk, sec)`, so only `IO_ERROR` can remain.
+        vet(rd == DOS_MEDIA_IO_ERROR, "unexpected DOS read result (%d)", (int)rd);
         return DOS_CTL_CHECKSUM;
     }
 
@@ -174,25 +172,17 @@ uint8_t dos_execute_controller_io(dos_ctx_t* const ctx, const uint8_t cmd, const
         if (wr == DOS_MEDIA_READ_ONLY) {
             return DOS_CTL_WRITE_PROTECT;
         }
-        if (wr == DOS_MEDIA_ABSENT || wr == DOS_MEDIA_RANGE) {
-            return DOS_CTL_NO_HEADER;
-        }
-        if (wr == DOS_MEDIA_STALE) {
-            return DOS_CTL_ID_MISMATCH;
-        }
+        // Writes share the same live `current_ref` and pre-checked geometry as reads.
+        vet(wr == DOS_MEDIA_IO_ERROR, "unexpected DOS write result (%d)", (int)wr);
         return DOS_CTL_VERIFY;
     }
 
-    if (op == DOS_JOB_WVERFY) {
-        uint8_t verify_buf[DISKIMAGE_SECTOR_SIZE];
-        ++ctx->sector_io_count;
-        const dos_media_result_t rd = dos_media_read(ctx->media, current_ref, trk, sec, verify_buf);
-        if (rd != DOS_MEDIA_OK) {
-            return DOS_CTL_CHECKSUM;
-        }
-        return memcmp(verify_buf, unit->bufs[job], DISKIMAGE_SECTOR_SIZE) == 0 ? DOS_CTL_OK : DOS_CTL_VERIFY;
+    vet(op == DOS_JOB_WVERFY, "unsupported job command $%02x", cmd);
+    uint8_t verify_buf[DISKIMAGE_SECTOR_SIZE];
+    ++ctx->sector_io_count;
+    const dos_media_result_t rd = dos_media_read(ctx->media, current_ref, trk, sec, verify_buf);
+    if (rd != DOS_MEDIA_OK) {
+        return DOS_CTL_CHECKSUM;
     }
-
-    vet(false, "unsupported job command $%02x", cmd);
-    return DOS_CTL_CHECKSUM;
+    return memcmp(verify_buf, unit->bufs[job], DISKIMAGE_SECTOR_SIZE) == 0 ? DOS_CTL_OK : DOS_CTL_VERIFY;
 }

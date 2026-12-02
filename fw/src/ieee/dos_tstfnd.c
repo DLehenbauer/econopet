@@ -94,6 +94,27 @@ static void fndnxt(dos_ctx_t* const ctx) {
     }
 
     // Search from the interleave target to `LSTSEC - 1`, wrapping once to `0` if needed.
+    // On 4040 (`DOS_4040/tstfnd#L52`), `FNDN0` validates the track bitmap via `AVAIL -> AVCK`
+    // and decrements `CMD` from `LSTSEC`, so `71,DIR ERROR` reports the wrapped interleave sector.
+    if (unit->model == DOS_MODEL_4040) {
+        dos_avck(ctx, dos_setmap(ctx));
+        for (;;) {
+            if (dos_freuse(ctx, NULL, NULL, NULL) != 0u) {
+                dos_usedts(ctx);
+                return;
+            }
+            unit->cmd = (uint8_t)(unit->cmd - 1u);
+            if ((unit->cmd & 0x80u) != 0u) {
+                dos_cmder2(ctx, DOS_ERR_DIRERR);
+            }
+            if (unit->sector == unit->lstsec) {
+                unit->sector = 0u;
+                dos_avck(ctx, dos_setmap(ctx));
+            } else {
+                ++unit->sector;
+            }
+        }
+    }
     if (dos_getsec(ctx)) {
         dos_usedts(ctx);
         return;

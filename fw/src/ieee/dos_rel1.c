@@ -25,12 +25,10 @@ void dos_nxtrec(dos_ctx_t* const ctx) {
     dos_clrflg(unit, clr_mask);
 
     const uint8_t lx = unit->lindx;
-    if (dos_tstflg(unit, DOS_LRF) != 0u) {
-        const uint8_t act = dos_getact(unit);
-        unit->lstchr[lx] = unit->buftab[act];
-        unit->data = DOS_CR;
-        return;
-    }
+    // Both callers (`OPNRCH`/`OPNWCH` via `RD40` with cleared flags, and `RDREL`/`WRTREL`
+    // after gating on `LRF == 0`) guarantee `LRF` is clear on entry to `NXTREC`.
+    // Every caller enters `NXTREC` with `LRF` clear (after `RD40` or `CLREC`).
+    vet(dos_tstflg(unit, DOS_LRF) == 0u, "NXTREC entered with LRF already set");
 
     if (++unit->nbkl[lx] == 0u) {
         ++unit->nbkh[lx];

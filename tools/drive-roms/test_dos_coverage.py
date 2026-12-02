@@ -12,6 +12,7 @@ import json
 from pathlib import Path
 import tempfile
 import unittest
+from unittest import mock
 
 import dos_coverage as cov
 
@@ -19,14 +20,60 @@ import dos_coverage as cov
 class DosCoverageTest(unittest.TestCase):
     """Verify gcov JSON parsing, merging, and summary formatting."""
 
-    def test_load_dos_engine_filenames_matches_51_modules(self):
-        """Confirm DosSources.cmake lists all 51 DOS engine files and excludes dos_media.c."""
+    def test_load_dos_engine_filenames_includes_media(self):
+        """Measure the host media adapter as well as the DOS engine."""
         names = cov.load_dos_engine_filenames()
-        self.assertEqual(len(names), 51)
+        self.assertEqual(len(names), 52)
         self.assertIn("dos_addfil.c", names)
         self.assertIn("dos_romtbl.c", names)
         self.assertIn("dos_host.c", names)
-        self.assertNotIn("dos_media.c", names)
+        self.assertIn("dos_media.c", names)
+
+    def test_ignore_vet_branches_while_keeping_line_counts(self):
+        """Ignore vet() failure branches while still tracking vet() line execution."""
+        doc = {"files": [{
+            "file": "dos_controller.c",
+            "lines": [
+                {"line_number": 10, "count": 5,
+                 "branches": [{"count": 5, "throw": False}, {"count": 0, "throw": False}]},
+                {"line_number": 11, "count": 0,
+                 "branches": [{"count": 0, "throw": False}, {"count": 0, "throw": False}]},
+                {"line_number": 20, "count": 2,
+                 "branches": [{"count": 0, "throw": False}, {"count": 2, "throw": False}]},
+            ],
+        }]}
+        raw = json.dumps(doc).encode()
+        fc = cov.parse_gcov_stdout(raw, ["dos_controller.c"], {"dos_controller.c": {10, 11}})["dos_controller.c"]
+        self.assertEqual(fc.line_counts, {10: 5, 11: 0, 20: 2})
+        self.assertEqual(fc.branch_counts, {20: [0, 2]})
+
+    def test_deterministic_selection_does_not_run_full_firmware_suite(self):
+        """Select only deterministic cases and their CTest fixture."""
+        with mock.patch.object(cov, "clear_gcda_files"), \
+             mock.patch.object(cov, "collect_gcno_files",
+                               return_value=[Path("dos-oracle-test.dir/dos_example.c.gcno")]), \
+             mock.patch.object(cov.subprocess, "run") as run:
+            run.return_value.stdout = b""
+            cov.run_suite_and_collect("/isolated", "deterministic", 2, ["dos_example.c"])
+        self.assertIn("-R", run.call_args_list[0].args[0])
+        self.assertIn("^dos_oracle_det_", run.call_args_list[0].args[0])
+        self.assertNotIn("-L", run.call_args_list[0].args[0])
+
+    def test_load_vet_lines_handles_multiline_calls_and_comments(self):
+        """Detect single- and multi-line vet()/vet_index() calls while ignoring comments."""
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "dos_example.c"
+            path.write_text(
+                "// vet(false, \"comment\");\n"
+                "vet(ok, \"bad\");\n"
+                "vet(\n"
+                "    a == b,\n"
+                "    \"mismatch\");\n"
+                "vet_index(i, n);\n"
+                "run();\n",
+                encoding="utf-8",
+            )
+            self.assertEqual(cov.load_vet_lines([path.name], tmp), {path.name: {2, 3, 4, 5, 6}})
 
     def test_merge_multiple_targets_and_const_tables(self):
         """Sum counts across firmware-test and dos-oracle-test while handling 0-line modules."""

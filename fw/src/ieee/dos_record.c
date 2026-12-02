@@ -80,10 +80,10 @@ void dos_positn(dos_ctx_t* const ctx) {
     dos_posbuf(ctx);
     dos_setpnt(unit, unit->relptr);
 
+    // Both callers (`dos_record` clamping `off` and `dos_addrel_loop` setting `recptr = 0`)
+    // maintain `recptr <= rs[lx]`.
     const uint8_t lx = unit->lindx;
-    if (unit->rs[lx] < unit->recptr) {
-        dos_cmder2(ctx, DOS_ERR_SYSTS);
-    }
+    vet(unit->rs[lx] >= unit->recptr, "POSITN RECPTR %u exceeds RS %u", unit->recptr, unit->rs[lx]);
     const uint8_t rem = (uint8_t)(unit->rs[lx] - unit->recptr);
     const unsigned int sum = (unsigned int)rem + (unsigned int)unit->relptr;
     const bool crosses = sum >= DISKIMAGE_SECTOR_SIZE;

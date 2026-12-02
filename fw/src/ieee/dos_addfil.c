@@ -170,9 +170,9 @@ void dos_addfil_after_scan(dos_ctx_t* const ctx, const bool found_slot) {
         allocated_dir_block = true;
         unit->delsec = unit->sector;
         unit->delind = 2u;
-    } else if (unit->delsec != unit->sector) {
-        unit->sector = unit->delsec;
-        (void)dos_drtrd(ctx);
+    } else {
+        // `delind == 1` stops `DOS_SCAN_ADDFIL` on the first deleted slot, so `delsec == sector`.
+        vet(unit->delsec == unit->sector, "ADDFIL resumed with delsec %u != sector %u", unit->delsec, unit->sector);
     }
 
     addfil_write_entry(ctx, saved_sa, saved_lx, file_trk, file_sec, file_type, target_drv, allocated_dir_block);

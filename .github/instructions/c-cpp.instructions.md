@@ -31,6 +31,41 @@ linked into tests.
 
 - Prefer compile-time `static_assert` and `_Static_assert` checks when possible.
 - Enforce production invariants with `vet()` from `fatal.h`.
+  - Pass the invariant predicate directly to `vet()` rather than wrapping
+    `vet(false, ...)` in an `if` or `default:` branch. This keeps the invariant
+    line executable on the passing path so coverage tools can ignore only the
+    failure branch inside `vet()`.
+
+```c
+// Good: predicate passed directly to vet()
+vet(!cond, "unexpected state");
+
+switch (kind) {
+case KIND_ONE:
+    handle_one();
+    break;
+default:
+    vet(kind == KIND_TWO, "unexpected kind %u", kind);
+    handle_two();
+    break;
+}
+
+// Bad: unreachable vet(false, ...) block
+if (cond) {
+    vet(false, "unexpected state");
+}
+
+switch (kind) {
+case KIND_ONE:
+    handle_one();
+    break;
+case KIND_TWO:
+    handle_two();
+    break;
+default:
+    vet(false, "unexpected kind %u", kind);
+}
+```
 - Use `assert()` and `#ifndef NDEBUG` as testing conveniences to check internal
   invariants that are difficult or impossible to observe externally (active in
   Debug tests, elided from production).

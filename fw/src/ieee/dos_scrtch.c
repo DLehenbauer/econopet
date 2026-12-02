@@ -31,7 +31,7 @@ void dos_scratch_loop(dos_ctx_t* const ctx, bool resume_sc17, bool resume_sc20) 
                 return;
             }
             const uint8_t* const dirent = &unit->bufs[unit->dirbuf_buf][unit->dirbuf_off];
-            if (!dos_tstchn(unit, NULL) && (dirent[0] & 0x40u) == 0u) {
+            if (!dos_tstchn(unit) && (dirent[0] & 0x40u) == 0u) {
                 const uint8_t ss_trk = dirent[19];
                 const uint8_t ss_sec = dirent[20];
                 dos_deldir(ctx);

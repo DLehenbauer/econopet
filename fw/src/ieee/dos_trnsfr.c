@@ -61,10 +61,10 @@ uint8_t dos_trcmbf(dos_unit_t* const unit, const uint8_t start, const uint8_t bu
     uint8_t y = 0u;
     do {
         unit->bufs[page][(uint8_t)(base_off + y)] = unit->bufs[DOS_CMD_BUF][x];
+        // `FNDLMT` bounds every caller to `1..16` bytes within the 59-byte `CMDBUF`,
+        // so `y` cannot wrap across 256 iterations.
         ++y;
-        if (y == 0u) {
-            break;
-        }
+        vet(y != 0u, "TRCMBF overflowed 256-byte buffer");
         ++x;
     } while (x < unit->limit);
     return y;
@@ -179,17 +179,14 @@ static bool gnsub(dos_ctx_t* const ctx) {
         nambuf[x] = '"';
         for (;;) {
             ++x;
-            if (x >= 0x20u) {
-                break;
-            }
+            // The copied 16-byte name is followed by the padding written above.
+            vet(x < DOS_NBSIZ, "directory name terminator missing");
             const uint8_t ch = nambuf[x];
             if (ch == '"' || ch == DISKIMAGE_FILENAME_PADDING) {
                 break;
             }
         }
-        if (x < DOS_NBSIZ) {
-            nambuf[x] = '"';
-        }
+        nambuf[x] = '"';
         for (;;) {
             ++x;
             if (x >= 0x20u) {
