@@ -6,7 +6,9 @@ https://dlehenbauer.github.io/econopet
 
 ## Deployment
 
-The site references files stored in Git LFS (images, PDFs, and firmware downloads). Because GitHub Pages' default deployment does not check out LFS objects, we use a custom GitHub Actions workflow instead.
+The site references files stored in Git LFS (images and PDFs). Because GitHub Pages' default deployment does not check out LFS objects, we use a custom GitHub Actions workflow instead.
+
+Firmware download buttons link directly to versioned assets in GitHub Releases. When publishing firmware, update the URL and version label on both board pages in `static/`. Do not add firmware ZIPs to `static/assets/`.
 
 The workflow is defined in [`.github/workflows/gh-pages.yml`](../.github/workflows/gh-pages.yml) and must be triggered manually:
 
