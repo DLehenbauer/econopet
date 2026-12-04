@@ -131,7 +131,6 @@ bool menu_rom_try_run(const menu_rom_boot_reason_t reason, void (*service)(void)
 }
 
 void menu_rom_run(const menu_rom_boot_reason_t reason, void (*service)(void)) {
-    if (!menu_rom_try_run(reason, service)) {
-        fatal("diagnostic ROM timed out");
-    }
+    const bool ok = menu_rom_try_run(reason, service);
+    vet(ok, "menu_rom_run(): ROM timed out");
 }

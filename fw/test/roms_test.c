@@ -201,7 +201,7 @@ START_TEST(test_rom_wait_timeout_diagnostics) {
     mock_clock_set(time_us_64());
     log_init();
     rom_wait_services = 0;
-    test_expect_fatal_message("diagnostic ROM timed out");
+    test_expect_fatal_message("menu_rom_run(): ROM timed out");
     test_expect_fatal_callback(check_rom_timeout_log);
     menu_rom_run(MENU_ROM_BOOT_NORMAL, stall_diagnostic_rom);
 }
