@@ -58,6 +58,7 @@ add_library(econopet_menu_firmware STATIC
     "${ECONOPET_ROOT}/fw/src/input/pet_keyboard.c"
     "${ECONOPET_ROOT}/fw/src/driver_sync.c"
     "${ECONOPET_ROOT}/fw/src/system/system.c"
+    "${ECONOPET_ROOT}/fw/src/ieee/ieee_io.c"
     "${ECONOPET_ROOT}/fw/src/roms/roms.c")
 target_compile_options(econopet_menu_firmware PRIVATE -fexceptions -ffunction-sections -fdata-sections)
 target_link_libraries(econopet_menu_firmware PUBLIC econopet_host_firmware PRIVATE yaml)

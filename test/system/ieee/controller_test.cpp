@@ -811,7 +811,7 @@ TEST_F(SystemTest, PhysicalIeeePortIsolatedWhilePreservingCassetteAndKeyboard) {
     using econopet::io::PiaRegister;
     using econopet::io::ViaRegister;
 
-    // Mirror system_park_ieee_io() before enabling virtual drives, then run CINT-style port init.
+    // Mirror ieee_io_park_after_reset() before enabling virtual drives, then run CINT-style port init.
     auto& pia1 = system.io().pia1();
     auto& pia2 = system.io().pia2();
     auto& via = system.io().via();

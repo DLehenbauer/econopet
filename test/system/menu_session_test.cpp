@@ -13,6 +13,7 @@ extern "C" {
 #include "display/display.h"
 #include "driver.h"
 #include "ieee/ieee_drive.h"
+#include "ieee/ieee_io.h"
 #include "input/keyboard_core.h"
 #include "input/pet_keyboard.h"
 #include "roms/roms.h"
@@ -284,7 +285,7 @@ TEST_F(FirmwareTest, MenuMountAndUnmountSynchronizePhysicalIeeeDirections) {
     ASSERT_EQ(ieee_drive_try_mount(0, "menu.d64", nullptr), DOS_MEDIA_OK);
     system.cpu(CPU_PHYS_6502).prepare();
     set_cpu(CPU_HALT);
-    system_park_ieee_io();
+    ieee_io_park_after_reset();
     system.cpu(CPU_PHYS_6502).release_reset();
     system.drive_physical_cpu({pet::ViaPortB, 0x1eu, false});
     system.tick(128);
@@ -296,7 +297,7 @@ TEST_F(FirmwareTest, MenuMountAndUnmountSynchronizePhysicalIeeeDirections) {
     system.tick(128);
     system.drive_physical_cpu({});
     EXPECT_EQ(system.io().via().state().pb.ddr, 0x00u);
-    system_sync_ieee_io();
+    ieee_io_task();
     EXPECT_EQ(system.io().via().state().pb.ddr, 0x18u);
     EXPECT_EQ(system.io().via().state().pb.outr & 0x18u, 0x00u);
     EXPECT_EQ(system.io().pia2().state().pb.ddr, 0x00u);

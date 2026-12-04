@@ -75,6 +75,7 @@ add_executable(${FW_EXECUTABLE_NAME}
     ${FW_SRC_DIR}/ieee/dos_media.c
     ${DOS_ENGINE_SOURCES}
     ${FW_SRC_DIR}/ieee/ieee_drive.c
+    ${FW_SRC_DIR}/ieee/ieee_io.c
     ${FW_SRC_DIR}/tape_dir.c
     ${FW_SRC_DIR}/input/term_inject.c
     ${FW_SRC_DIR}/pet.c

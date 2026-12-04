@@ -13,6 +13,7 @@
 #include "hardware_contract.h"
 #include "ieee/diskimage_file.h"
 #include "ieee/ieee_drive.h"
+#include "ieee/ieee_io.h"
 #include "ieee/ieee_protocol.h"
 #include "menu/menu_browser.h"
 #include "pet.h"
@@ -876,7 +877,7 @@ static void case_isolation_slot_cycle(const void* const context) {
     diag_check((spi_read_at(ECONOPET_WB_IEEE_CTRL_ADDR) & ECONOPET_IEEE_CTRL_RD_ENABLE_MASK) != 0u,
                "mounting slot %u did not set IEEE fabric enable", (unsigned)slot);
 
-    system_park_ieee_io();
+    ieee_io_park_after_reset();
     arm_parked_pia2_edge_traps(false);
 
     // Probe devices 4 and 8..11: only the mounted unit may respond on the virtual bus, and physical stays idle.
@@ -904,7 +905,7 @@ static void case_isolation_slot_cycle(const void* const context) {
     diag_check(!ieee_drive_enabled(), "unmounting slot %u left virtual drives enabled", (unsigned)slot);
     diag_check((spi_read_at(ECONOPET_WB_IEEE_CTRL_ADDR) & ECONOPET_IEEE_CTRL_RD_ENABLE_MASK) == 0u,
                "unmounting slot %u left IEEE fabric enable set", (unsigned)slot);
-    system_restore_unmounted_ieee_io();
+    ieee_io_restore_unmounted();
     verify_physical_restored_from_shadows("post-eject shadow restore");
     verify_cpu_physical_loopback("post-eject physical loopback", (uint8_t)~pattern);
 }
@@ -922,7 +923,7 @@ static void case_isolation_write_and_rmw_suppression(const void* const context) 
         cpu_boot_mode(cpus[cpu_idx]);
         diag_check(ieee_drive_mount_scratch(0u, IEEE_DIAG_SCRATCH_PATH) == DOS_MEDIA_OK,
                    "mount failed for write suppression check");
-        system_park_ieee_io();
+        ieee_io_park_after_reset();
 
         for (unsigned rising = 0u; rising < 2u; ++rising) {
             arm_parked_pia2_edge_traps(rising != 0u);
@@ -1060,7 +1061,7 @@ static void case_isolation_shared_cassette_and_pia1(const void* const context) {
     configure_mcu_controller_released();
     diag_check(ieee_drive_mount_scratch(0u, IEEE_DIAG_SCRATCH_PATH) == DOS_MEDIA_OK,
                "mount failed for shared I/O check");
-    system_park_ieee_io();
+    ieee_io_park_after_reset();
     arm_parked_pia2_edge_traps(false);
 
     // Guest writes VIA DDRB=$1E (cassette PB4:3 + IEEE PB2:1), VIA ORB=$10, and PIA1 PA=$09.
@@ -1076,7 +1077,7 @@ static void case_isolation_shared_cassette_and_pia1(const void* const context) {
                "PIA1 keyboard row write was blocked during IEEE isolation");
 
     // Sync non-IEEE VIA DDRB bits: PB4:3 ($18) must enable on physical VIA while PB2:1 stay 0 and ATN stays quiet.
-    system_sync_parked_via_ddrb();
+    ieee_io_sync_parked_via_ddrb();
     verify_physical_isolated("post-sync VIA cassette check", ECONOPET_VIA_PORTB_CASS_OUT_MASK);
     diag_check((pet_io_read(ECONOPET_VIA_PORTB_ADDR) & ECONOPET_VIA_PORTB_CASS_OUT_MASK) == VIA_PORTB_CASS2_MOTOR_MASK,
                "physical VIA cassette outputs PB4:3 did not reflect guest ORB ($10)");
@@ -1136,11 +1137,11 @@ static void case_isolation_hot_park_and_restore(const void* const context) {
     diag_check(!before_park.dav && !before_park.nrfd && !before_park.ndac,
                "pre-hot-park physical handshake lines were not active low");
 
-    // Hot-mount slot 0 without pulsing RESB: system_hot_park_ieee_io() must park all IEEE outputs high
+    // Hot-mount slot 0 without pulsing RESB: ieee_io_park_for_mount() must park all IEEE outputs high
     // and clear PIA2 IRQA1/IRQB1 without needing a manual re-arm.
     diag_check(ieee_drive_mount_scratch(0u, IEEE_DIAG_SCRATCH_PATH) == DOS_MEDIA_OK,
                "mount failed during hot-park check");
-    system_hot_park_ieee_io();
+    ieee_io_park_for_mount();
     verify_physical_isolated("hot-parked bus", ECONOPET_VIA_PORTB_CASS_OUT_MASK);
 
     // While isolated, program a new guest controller state ($C3 on DIO, DAV/NDAC/ATN/NRFD released) into shadows.
@@ -1150,7 +1151,7 @@ static void case_isolation_hot_park_and_restore(const void* const context) {
     // Unmount and restore physical PIA2/VIA from $70008-$7000F without pulsing RESB.
     ieee_drive_reset();
     diag_check(ieee_drive_unmount_all(), "unmount failed during shadow restore check");
-    system_restore_unmounted_ieee_io();
+    ieee_io_restore_unmounted();
     diag_check((pet_io_read(ECONOPET_PIA2_CRA_ADDR) & PIA_CONTROL_IRQ1_MASK) == 0u &&
                    (pet_io_read(ECONOPET_PIA2_CRB_ADDR) & PIA_CONTROL_IRQ1_MASK) == 0u,
                "unmount shadow restore left stale physical PIA2 IRQ flags set");
