@@ -64,7 +64,7 @@ booting the PET so the IEEE pins are parked correctly, and stages its embedded
 | --- | --- | --- |
 | [cbm-burnin-tests](https://github.com/fachat/cbm-burnin-tests/archive/refs/heads/master.zip) | RAM/ROM + 64K | Updated classic PET burn-in suite. ([README](https://github.com/fachat/cbm-burnin-tests#readme)) |
 | [8032.mem.prg](https://www.zimmers.net/anonftp/pub/cbm/pet/utilities/8032.mem.prg) | 64K Only | Despite the name, this program tests the 64K expansion board only. |
-| [testram9000.d80.gz](https://www.zimmers.net/anonftp/pub/cbm/pet/SuperPET/os9/testram9000.d80.gz) | SuperPET Only | SuperPET OS/9 disk with RAM tests. |
+| [testram9000.d80.gz](https://www.zimmers.net/anonftp/pub/cbm/pet/SuperPET/os9/testram9000.d80.gz) | SuperPET Only | Insert disk into drive 1 (not 0) and then run `test.main`, `test.banks`, or `test.os9` from the Waterloo menu |
 | [4.0 System RAM/ROM Test V300](https://www.zimmers.net/anonftp/pub/cbm/pet/utilities/cbm_technician_disk.d80.gz) | RAM/ROM 4.0 | On the CBM technician disk, run `4.0 system 40c` or `40xx memory test`. |
 | [RAM/ROM TT110 V250](https://www.zimmers.net/anonftp/pub/cbm/pet/utilities/cbm_technician_disk.d80.gz) | RAM/ROM 2.0 | On the CBM technician disk, run `40c 2.0`. |
 | [System Burn-In V2007TT](https://www.zimmers.net/anonftp/pub/cbm/pet/utilities/cbm_technician_disk.d80.gz) | RAM/ROM 4.0 | On the CBM technician disk, run `80sysburn1039` or `80xx memory test`. |
