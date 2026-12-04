@@ -52,11 +52,18 @@ void set_cpu_type_machine(const cpu_type_t cpu, const bool superpet_io) {
 
     const char* name;
     switch (cpu) {
-    case CPU_PHYS_6502: name = "physical 6502"; break;
-    case CPU_SOFT_6502: name = "soft 6502"; break;
-    case CPU_SOFT_6809: name = "soft 6809"; break;
-    default: name = "invalid"; break;
+    case CPU_PHYS_6502:
+        name = "physical 6502";
+        break;
+    case CPU_SOFT_6502:
+        name = "soft 6502";
+        break;
+    default:
+        vet(cpu == CPU_SOFT_6809, "Invalid CPU type: %u", (unsigned int)cpu);
+        name = "soft 6809";
+        break;
     }
+
     log_info("CPU select: %s (%u), SuperPET I/O flag: %s",
              name, (unsigned int)cpu, superpet_io ? "on" : "off");
 }
