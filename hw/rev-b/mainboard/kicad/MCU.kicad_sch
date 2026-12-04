@@ -4771,7 +4771,7 @@
 		)
 		(uuid "1bdff47b-90aa-4ae2-90d4-3006d3881ba1")
 	)
-	(text "The MCU configures the FPGA using SPI0.\nOnce the FPGA is configured, the MCU can\ncommunicate asynchronously with the system\nbus over SPI0 using the FPGA as a bridge.\n\nThe MCU uses SPI0 to initialize SRAM with\nthe PET ROM contents at POR.  Afterwards,\nCore0 of the MCU uses SPI0 to read back\nvideo RAM at $8000 while Core1 bit-bangs\nDVI encoded video to the HDMI connector.\n\nCore0 also processes USB HID events and\npasses the current USB keyboard matrix\nto the FPGA, which injects it into the\nsystem bus when the CPU reads $E812.\n\nOther serial buses (SPI1, IC20, I2C1) are\nfor future use.\n\n(Note: Above subject to change with firmware\nupdates.)"
+	(text "The MCU configures the FPGA using SPI0.\nOnce the FPGA is configured, the MCU can\ncommunicate asynchronously with the system\nbus over SPI0 using the FPGA as a bridge.\n\nThe MCU uses SPI0 to initialize SRAM with\nthe PET ROM contents at POR.  Afterwards,\nCore0 of the MCU uses SPI0 to read back\nvideo RAM at $8000 while Core1 bit-bangs\nDVI encoded video to the HDMI connector.\n\nCore0 also processes USB HID events, IEEE\ndisk drive TX/RX FIFOs, and passes the\ncurrent USB keyboard matrix to the FPGA,\nwhich injects it into the system bus when\nthe CPU reads $E812.\n\nSPI1 is currently only used by the MCU to\naccess the microSD card. Other serial buses\n(I2C0, I2C1) are for future use.\n\n(Note: Above subject to change with firmware\nupdates.)"
 		(exclude_from_sim no)
 		(at 15.24 40.64 0)
 		(effects
