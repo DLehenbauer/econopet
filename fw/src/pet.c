@@ -8,12 +8,12 @@
 #include "display/display.h"
 #include "driver.h"
 #include "ieee/ieee_drive.h"
+#include "ieee/ieee_io.h"
 #include "input/input_routing.h"
 #include "input/keyboard_core.h"
 #include "menu/menu.h"
 #include "sd/activity.h"
 #include "system/state.h"
-#include "system/system.h"
 #include "usb/keyboard.h"
 
 #define STORAGE_IDLE_POLL_US 1000u
@@ -82,7 +82,7 @@ void pet_reset() {
     if (ieee_drive_enabled()) {
         set_cpu(CPU_HALT);
         sleep_us(4);
-        system_park_ieee_io();
+        ieee_io_park_after_reset();
     }
 
     // A breakpoint can latch after the last status poll but before a pending reset

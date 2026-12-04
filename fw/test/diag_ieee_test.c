@@ -16,6 +16,7 @@
 #include "driver.h"
 #include "ieee/diskimage.h"
 #include "ieee/ieee_drive.h"
+#include "ieee/ieee_io.h"
 #include "mock.h"
 #include "system/system.h"
 
@@ -393,7 +394,7 @@ START_TEST(test_ieee_isolation_detects_missing_via_ddrb_restoration_on_unmount) 
 }
 END_TEST
 
-START_TEST(test_system_park_ieee_io_preserves_snooped_via_orb_cassette_bits) {
+START_TEST(test_ieee_io_park_after_reset_preserves_snooped_via_orb_cassette_bits) {
     init_ieee_diag_fixture(false);
     set_cpu(CPU_HALT);
     // Simulate a guest leaving VIA ORB=$1E (PB4 ~CASS2_MOTOR high = off) and VIA DDRB=$1E before parking without reset.
@@ -401,8 +402,8 @@ START_TEST(test_system_park_ieee_io_preserves_snooped_via_orb_cassette_bits) {
     mock_cpu_io_write(ECONOPET_VIA_DDRB_ADDR, 0x1eu);
     ck_assert_int_eq(ieee_drive_mount_scratch(0u, SCRATCH_D64_PATH), DOS_MEDIA_OK);
 
-    system_park_ieee_io();
-    system_sync_parked_via_ddrb();
+    ieee_io_park_after_reset();
+    ieee_io_sync_parked_via_ddrb();
     ck_assert_uint_eq(mock_via_cass2_motor_energized_count(), 0u);
     ck_assert_uint_eq(pet_io_read(ECONOPET_VIA_DDRB_ADDR), 0x18u);
     ck_assert_uint_eq(pet_io_read(ECONOPET_VIA_PORTB_ADDR) & 0x18u, 0x18u);
@@ -424,7 +425,7 @@ Suite* diag_ieee_suite(void) {
     tcase_add_test(tc, test_ieee_port_short_matrix_detects_self_and_cross_signal_faults);
     tcase_add_test(tc, test_ieee_isolation_detects_write_and_read_cs_leaks_per_case);
     tcase_add_test(tc, test_ieee_isolation_detects_missing_via_ddrb_restoration_on_unmount);
-    tcase_add_test(tc, test_system_park_ieee_io_preserves_snooped_via_orb_cassette_bits);
+    tcase_add_test(tc, test_ieee_io_park_after_reset_preserves_snooped_via_orb_cassette_bits);
     suite_add_tcase(suite, tc);
     return suite;
 }

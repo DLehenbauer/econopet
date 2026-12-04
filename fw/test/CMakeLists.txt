@@ -79,6 +79,7 @@ add_executable(${PROJECT_NAME}
     ${SRC_DIR}/ieee/dos_media.c
     ${DOS_ENGINE_SOURCES}
     ${SRC_DIR}/ieee/ieee_drive.c
+    ${SRC_DIR}/ieee/ieee_io.c
     ${SRC_DIR}/usb/keyscan.c
     ${SRC_DIR}/usb/keyboard.c
     ${SRC_DIR}/usb/keymap.c
