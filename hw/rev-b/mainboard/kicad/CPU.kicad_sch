@@ -4340,7 +4340,7 @@
 		)
 		(uuid "09e03911-b40d-42e7-ab15-5990494fffe8")
 	)
-	(text "A single 128 KB SRAM chip provides all memory regions: 32 KB main RAM,\n64 KB expansion RAM (banked), 2 KB display RAM, 2 KB character ROM,\nand 26 KB system ROM.\n\nROM contents are initialized by the MCU at power-on reset (POR) through\nan SPI-to-bus bridge implemented in the FPGA.\n\nAddress lines A[15:0] form the shared system bus, connecting the CPU,\nI/O, FPGA, and most SRAM address pins.  The exceptions are\nRAM_A[16:15, 11:10], which are routed through the FPGA instead of\nconnected directly to the bus.\n\nRAM_A[11:10] is used by the FPGA to mirror display RAM when the CPU\naccesses the range $8000-8FFF.\n\n40 column PET has 1k of screen RAM, mirrored 4 times.\n80 column PET has 2k of screen RAM, mirrored 2 times.\n\nThe FPGA uses RAM_A[16:15] to implement bank switching for CPU\naccesses in the range $8000-FFFF.  Writes to the control register at\n$FFF0 are monitored by the FPGA to determine the active bank.\n"
+	(text "A single 128 KB SRAM chip provides all memory regions: 32 KB main RAM,\n4 KB video memory, 28 KB system ROM, and 64 KB expansion RAM (banked).\nThe character ROM resides in BRAM on the FPGA.\n\nROM contents are initialized by the MCU at power-on reset (POR) through\nan SPI-to-bus bridge implemented in the FPGA.\n\nAddress lines A[15:0] form the shared system bus, connecting the CPU,\nI/O, FPGA, and most SRAM address pins.  The exceptions are\nRAM_A[16:15, 11:10], which are routed through the FPGA.\n\nRAM_A[11:10] is used by the FPGA to mirror display RAM when the CPU\naccesses the range $8000-8FFF.\n\n40 column PET has 1k of screen RAM, mirrored 4 times.\n80 column PET has 2k of screen RAM, mirrored 2 times.\n\nThe FPGA uses RAM_A[16:15] to implement bank switching for CPU\naccesses in the range $8000-FFFF.  Writes to the control register at\n$FFF0 are monitored by the FPGA to determine the active bank.\n"
 		(exclude_from_sim no)
 		(at 171.45 58.42 0)
 		(effects
@@ -4362,9 +4362,20 @@
 		)
 		(uuid "2e5fe58f-072c-4536-98a0-db5671c5cf2d")
 	)
+	(text "Note that the ~{RES} and ~{NMI} buttons are intended\nfor troubleshooting only. Using ~{RES} to reset the\n6502 CPU can create inconsistent state between the\nCPU and FPGA/MCU and result in undefined behavior.\n\nFor typical operation, use the MENU button to initiate\nan MCU-controlled reset. To recover from a hang, use\nthe RUN button to reset the entire system."
+		(exclude_from_sim no)
+		(at 89.535 165.735 0)
+		(effects
+			(font
+				(size 1.27 1.27)
+			)
+			(justify left)
+		)
+		(uuid "732d04c3-e41e-44fb-bcaa-44b6309a39bc")
+	)
 	(text "~{RES}, ~{IRQ}, ~{NMI}, and RDY are\nopen-drain and wire ORed.\n\n~{SO} is driven high by the FPGA."
 		(exclude_from_sim no)
-		(at 50.8 154.94 0)
+		(at 15.24 82.55 0)
 		(effects
 			(font
 				(size 1.27 1.27)

@@ -5075,9 +5075,9 @@
 		)
 		(uuid "fed6a1e7-e233-4dff-87e0-8992a65c8dd0")
 	)
-	(text "1K protects VIA from \"Killer Poke\", which\nputs PB5 in contention with BJIFFY.\n\nW65C22N drives 1 CMOS load (~3ma).\nBJIFFY is driven at ~24ma by level shifter.\n(BJIFFY easily wins against VIA.)\n"
+	(text "1K protects VIA from \"Killer Poke\", which\nputs PB5 in contention with BJIFFY.\n\n(This is in addition to the internal\ncurrent limiting resistor in the W65C22N)\n\nW65C22N drives 1 CMOS load (~3ma).\nBJIFFY is driven at ~24ma by level shifter.\n(BJIFFY easily wins against VIA.)\n"
 		(exclude_from_sim no)
-		(at 219.71 153.67 0)
+		(at 219.71 155.575 0)
 		(effects
 			(font
 				(size 1.27 1.27)
@@ -5086,9 +5086,9 @@
 		)
 		(uuid "38e0b56a-2fdd-4173-b415-9215dd24a0ee")
 	)
-	(text "In the original PET, both PIA1 CB1 and VIA PB5 were connected to VERT_DRIVE.\nPIA CB1 is an input only, and generates the 50/60 Hz jiffy interrupt.\nVIA PB5 is a GPIO, typically configured as an input, and intended for detecting\nwhen the display was in vertical blank, but was also used as an output in the\ninfamous \"killer poke\" trick.\n\nIn our design, we replace VERT_DRIVE with an independently generated JIFFY\nclock.  Typically, JIFFY and VERT_DRIVE are identical, but generating them\nseparately affords the option of supporting a 60 Hz refresh rate with a\n50 Hz jiffy interrupt and vice-versa."
+	(text "In the original PET, both PIA1 CB1 and VIA PB5 were\nconnected to VIDEO_ON/SYNC. Later models connected\nthese pins to the CRTC's VERT_DRIVE.\n\nPIA1 CB1 is an input only, and used to generate the\n50/60 Hz Jiffy interrupt. VIA PB5 is a GPIO, typically\nconfigured as an input, and intended for detecting\nwhen the display was in vertical blank.\n\nIn our design, we replace VERT_DRIVE with an\nindependently generated JIFFY clock. This gives us the\nfollowing flexibility:\n\n1. We can generate VIDEO_ON/SYNC for the original\n   ROMs and VERT_DRIVE for the CRTC ROMs.\n\n2. We can support a 60 Hz refresh rate with a 50 Hz\n   jiffy interrupt and vice-versa for compatibility\n   with games/demos that assume one or the other."
 		(exclude_from_sim no)
-		(at 151.13 55.88 0)
+		(at 186.69 45.72 0)
 		(effects
 			(font
 				(size 1.27 1.27)
@@ -5122,6 +5122,16 @@
 			(justify left bottom)
 		)
 		(uuid "90283901-e984-455f-aff2-fd5e564473ae")
+	)
+	(text "JIFFY IRQ IN"
+		(exclude_from_sim no)
+		(at 107.95 83.185 0)
+		(effects
+			(font
+				(size 1.27 1.27)
+			)
+		)
+		(uuid "add53b19-553b-47b0-bd20-8db8639ffa87")
 	)
 	(text "Note that ~{IRQ} is\nwire-or'ed and pulled\nto 3V3 (not 5V)"
 		(exclude_from_sim no)
