@@ -1,15 +1,17 @@
 cmake_minimum_required(VERSION 3.13)
 
 project("firmware"
-    VERSION 0.1.0
+    VERSION 0.3.0
     LANGUAGES C CXX ASM)
 add_compile_options(-Wall -Wextra -Wnull-dereference)
 
 # Include ROM header generation function
 include(${FW_DIR}/cmake/AddRomHeader.cmake)
+include(${FW_DIR}/cmake/Add6502BlobHeader.cmake)
 
 # Include version header generation function
 include(${FW_DIR}/cmake/AddVersionHeader.cmake)
+include(${FW_DIR}/cmake/DosSources.cmake)
 
 # Include external projects
 set(FW_EXTERNAL_DIR ${FW_DIR}/external)
@@ -32,6 +34,8 @@ set(BUILD_TESTING ON CACHE BOOL "Enable testing for the rest of the project" FOR
 
 # Include source files
 set(FW_SRC_DIR ${FW_DIR}/src)
+get_filename_component(PRGS_DIR "${FW_DIR}/../prgs" ABSOLUTE)
+econopet_get_dos_sources(DOS_ENGINE_SOURCES "${FW_SRC_DIR}/ieee")
 
 # 'picotool' requires that the executable name ends with '.elf' extension
 set(FW_EXECUTABLE_NAME "${PROJECT_NAME}.elf")
@@ -53,22 +57,23 @@ add_executable(${FW_EXECUTABLE_NAME}
     ${FW_SRC_DIR}/input/input_controls.c
     ${FW_SRC_DIR}/input/input_routing.c
     ${FW_SRC_DIR}/input/input_uart.c
+    ${FW_SRC_DIR}/input/pet_keyboard.c
     ${FW_SRC_DIR}/input/keyboard_core.c
     ${FW_SRC_DIR}/main.c
     ${FW_SRC_DIR}/reset.c
     ${FW_SRC_DIR}/menu/menu.c
     ${FW_SRC_DIR}/menu/menu_browser.c
     ${FW_SRC_DIR}/menu/menu_config.c
-    ${FW_SRC_DIR}/menu/menu_screen.c
     ${FW_SRC_DIR}/menu/menu_ui.c
     ${FW_SRC_DIR}/display/display.c
     ${FW_SRC_DIR}/display/window.c
-    ${FW_SRC_DIR}/system_state.c
+    ${FW_SRC_DIR}/system/state.c
+    ${FW_SRC_DIR}/system/system.c
     ${FW_SRC_DIR}/tape.c
     ${FW_SRC_DIR}/ieee/diskimage.c
+    ${FW_SRC_DIR}/ieee/diskimage_file.c
     ${FW_SRC_DIR}/ieee/dos_media.c
-    ieee/dos_rel.c
-    ieee/dos.c
+    ${DOS_ENGINE_SOURCES}
     ${FW_SRC_DIR}/ieee/ieee_drive.c
     ${FW_SRC_DIR}/tape_dir.c
     ${FW_SRC_DIR}/input/term_inject.c
@@ -78,14 +83,24 @@ add_executable(${FW_EXECUTABLE_NAME}
     ${FW_SRC_DIR}/sd/sd.c
     ${FW_SRC_DIR}/sd/activity.c
     ${FW_SRC_DIR}/sd/path.c
+    ${FW_SRC_DIR}/sd/resolve.c
     ${FW_SRC_DIR}/config/config.c
+    ${FW_SRC_DIR}/diag/diag.c
+    ${FW_SRC_DIR}/diag/drive.c
+    ${FW_SRC_DIR}/diag/ieee.c
     ${FW_SRC_DIR}/diag/mem.c
+    ${FW_SRC_DIR}/diag/scratch.c
+    ${FW_SRC_DIR}/diag/sd.c
+    ${FW_SRC_DIR}/diag/sd_confirm.c
+    ${FW_SRC_DIR}/diag/runner.c
+    ${FW_SRC_DIR}/diag/target.c
     ${FW_SRC_DIR}/diag/log/log.c
     ${FW_SRC_DIR}/ui/cli.c
     ${FW_SRC_DIR}/ui/console.c
     ${FW_SRC_DIR}/ui/tui.c
     ${FW_SRC_DIR}/usb/hid_app.c
     ${FW_SRC_DIR}/usb/keyboard.c
+    ${FW_SRC_DIR}/usb/keymap.c
     ${FW_SRC_DIR}/usb/keyscan.c
     ${FW_SRC_DIR}/usb/keystate.c
     ${FW_SRC_DIR}/usb/msc_app.c
@@ -108,13 +123,20 @@ target_compile_definitions(econopet_boot_stage2 PRIVATE
     BOOTLOADER_SIZE=${ECONOPET_BOOTLOADER_SIZE_BYTES})
 pico_set_boot_stage2(${FW_EXECUTABLE_NAME} econopet_boot_stage2)
 
-# Extend crystal oscillator startup time to improve cold power-on reliability. The CBM/PET
-# powers mainboard and monitor from the same transformer, potentially causing transient
-# voltage dips when the CRT and DC filter cap are fully discharged.
+# On early EconoPET 40/8096 Rev. A boards, xosc requires a little extra time to stabilize
+# due to AMS1117-3.3 output-capacitor compensation not being implemented as intended.
+# (See https://github.com/DLehenbauer/econopet/issues/4)
 #
-# We increase the oscillator startup delay to the maximum (174) to help 40/8096 Rev A.
-# boards tolerate this. (See https://github.com/DLehenbauer/econopet/issues/3)
-target_compile_definitions(${FW_EXECUTABLE_NAME} PUBLIC PICO_XOSC_STARTUP_DELAY_MULTIPLIER=8)
+# On tested sample (45240-60), 8ms was intermittent and 16ms was reliable.
+# 64ms provides a large tolerance. (Maximum startup delay is 174 ms)
+target_compile_definitions(${FW_EXECUTABLE_NAME} PUBLIC PICO_XOSC_STARTUP_DELAY_MULTIPLIER=64)
+
+# Have the SDK install an MPU guard at each core's stack bottom.
+target_compile_definitions(${FW_EXECUTABLE_NAME} PRIVATE PICO_USE_STACK_GUARDS=1)
+
+# Reserve all SCRATCH_Y for nested config/FatFs calls and interrupt headroom.
+# Core 1's DVI stack remains in the separate SCRATCH_X bank.
+target_compile_definitions(${FW_EXECUTABLE_NAME} PRIVATE PICO_STACK_SIZE=0x1000)
 
 # The W25Q128JV has 16 MiB of storage (65,536 programmable pages of 256 bytes each).
 target_compile_definitions(${FW_EXECUTABLE_NAME} PUBLIC PICO_FLASH_SIZE_BYTES=${ECONOPET_FLASH_SIZE_BYTES})
@@ -126,8 +148,9 @@ target_compile_definitions(${FW_EXECUTABLE_NAME} PRIVATE
 # (See https://datasheets.raspberrypi.com/rp2040/rp2040-datasheet.pdf#errata-e5)
 #target_compile_definitions(${FW_EXECUTABLE_NAME} PRIVATE PICO_RP2040_USB_DEVICE_ENUMERATION_FIX=1)
 
-# Expose tusb_config.h to TinyUSB
+# Expose tusb_config.h to TinyUSB and shared target diagnostic headers
 target_include_directories(${FW_EXECUTABLE_NAME} PUBLIC ${FW_SRC_DIR})
+target_include_directories(${FW_EXECUTABLE_NAME} PRIVATE "${PRGS_DIR}" "${PRGS_DIR}/include")
 
 target_precompile_headers(${FW_EXECUTABLE_NAME} PRIVATE ${FW_SRC_DIR}/pch.h)
 
@@ -188,6 +211,29 @@ add_rom_header(${FW_EXECUTABLE_NAME}
 add_rom_header(${FW_EXECUTABLE_NAME}
     ${ECONOPET_ROM_BIN_DIR}/menu.rom
     ${CMAKE_CURRENT_BINARY_DIR}/roms/menu_rom.h
+)
+
+# Embed the built-in USB keyboard map in firmware flash.
+add_rom_header(${FW_EXECUTABLE_NAME}
+    ${FW_SRC_DIR}/usb/us.ukm
+    ${CMAKE_CURRENT_BINARY_DIR}/usb/us_keymap.h
+)
+
+# Compile and embed the CC65 C 6502 SRAM helper for 'test ieee'.
+add_6502_blob_header(${FW_EXECUTABLE_NAME}
+    ${FW_SRC_DIR}/diag/ieee_worker.c
+    ${FW_SRC_DIR}/diag/ieee_worker_entry.s
+    ${FW_SRC_DIR}/diag/ieee_worker.cfg
+    ${CMAKE_CURRENT_BINARY_DIR}/diag/ieee_worker_blob.h
+)
+
+# Compile and embed the CC65 6502 PET target program for 'test drive'.
+add_subdirectory("${PRGS_DIR}/drive-test"
+    "${CMAKE_CURRENT_BINARY_DIR}/drive-test-prg" EXCLUDE_FROM_ALL)
+add_rom_header(${FW_EXECUTABLE_NAME}
+    "${CMAKE_CURRENT_BINARY_DIR}/drive-test-prg/bin/drive-test.prg"
+    "${CMAKE_CURRENT_BINARY_DIR}/diag/drive_test_prg.h"
+    drive-test-prg
 )
 
 # Generate version header in build directory

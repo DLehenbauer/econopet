@@ -12,9 +12,21 @@ For detailed instructions, see the [user manual](https://dlehenbauer.github.io/e
 
 ## Changelog
 
+### v0.3.0 (2026-11-27)
+
+- Added SuperPET support (6809, ACIA, and MMU)
+- Beta support for D64/D80/D82 disk images (see `/disk/README.md`)
+- Enter menu by holding *both* Shift keys (holding MENU button still works too)
+- Fixed horizontal timing for 9-inch CRTs ([#40](https://github.com/DLehenbauer/econopet/issues/40))
+- Fixed compatibility with older SD cards ([#32](https://github.com/DLehenbauer/econopet/issues/32))
+- Built-in diagnostics for board builders (see [diagnostics.md](https://github.com/DLehenbauer/econopet/blob/main/docs/dev/PET/diagnostics.md))
+- Rev-B boards only:
+  - PET 2001 IRQ timing now uses the VIDEO ON (SYNC) signal
+  - The 50/60 Hz DIP switch now selects the menu's CRT refresh rate
+
 ### v0.2.0 (2026-02-22)
 
-- High-Speed Virtual Datasette (see `/prgs/README.md`)
+- High-Speed Virtual Datasette (see `/prg/README.md`)
 - HDMI output now supports limited CRTC emulation (R1, R6, R9, R12-R13)
 - Optionally load a default configuration when powered on (set `default:` in `config.yaml`)
 - ColourPET preview (RGBI output on HDMI, color buffer starts at $8800)

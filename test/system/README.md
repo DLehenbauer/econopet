@@ -71,7 +71,7 @@ ctest --preset sys -N
 ```
 
 Set `ECONOPET_MEDIA_DIR` before configuring. ROM cases require legally
-supplied images under its `roms/` directory. Historical `DISABLED_` cases stay
+supplied images under its `rom/` directory. Historical `DISABLED_` cases stay
 excluded. Root CTest loads the separate system build's registrations at test
 discovery time, so individual `system.*`, `firmware.*`, and `board.*` cases share
 one scheduler with the other root tests. The `sys` preset selects these cases by
@@ -150,12 +150,15 @@ constexpr uint8_t ViaExternalIdle = pet::Ndac | pet::NrfdInput | pet::Dav;
 system.io().via().inputs([](auto& inputs) { inputs.port_b = ViaExternalIdle; });
 
 auto test = rom.program();
-test.within(WaterlooBudget).run([&](auto& p) {
+const auto cra = test.byte("pia2_cra");
+const auto captured = test.within(WaterlooBudget).run([&](auto& p) {
     rom.init_ieee(p);
-    p.jsr(rom.entry(WaterlooRoutine::AtnDown));
+    p.jsr(rom.entry(WaterlooRoutine::AtnDown)).lda(pet::Pia2ControlA).sta(cra);
 });
 EXPECT_EQ(system.ieee().peek_via_orb() & ViaIdle, pet::Nrfd);
-EXPECT_NE(system.io().pia2().state().pa.cr & M6520_CR_C2_MODE, 0);
+EXPECT_NE(captured[cra] & M6520_CR_C2_MODE, 0);
+EXPECT_EQ(system.io().pia2().state().pa.cr & M6520_CR_C2_MODE, 0);
+require_drained_sequence(system, {}, ByteBudget, "Waterloo ATNDown metadata");
 ```
 
 Include [ieee/fixture.h](ieee/fixture.h). Commodore uses

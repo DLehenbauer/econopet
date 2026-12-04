@@ -31,7 +31,8 @@ constexpr uint8_t Marker = 0x42;
 constexpr uint8_t OtherMarker = 0x5a;
 constexpr uint8_t DiagnosticPortMask = 1 << 7;
 constexpr uint8_t ViaPcrReset = 0;
-constexpr CpuAddress ViaShiftAddress{0xe840 + std::to_underlying(ViaRegister::Shift)};
+constexpr CpuAddress ViaAcrAddress{0xe840 + std::to_underlying(ViaRegister::Acr)};
+constexpr uint8_t UnsupportedViaMode = std::to_underlying(ViaAcrBit::ShiftBit0);
 constexpr CpuAddress ProgramAddress{0x0200};
 constexpr CpuAddress PhysicalProbeAddress{0x0500};
 constexpr CpuAddress ResetVector6502{0xfffc};
@@ -147,8 +148,8 @@ TEST_F(SystemTest, RawStimulusMapsEveryFixtureInputToItsActualPin) {
     constexpr std::array boolean_inputs{
         &System::RawStimulus::cpu_reset_n_i, &System::RawStimulus::cpu_irq_n_i,
         &System::RawStimulus::cpu_nmi_n_i, &System::RawStimulus::diag_i,
-        &System::RawStimulus::audio_det_i, &System::RawStimulus::config_hz_i,
-        &System::RawStimulus::spi1_cs_ni, &System::RawStimulus::spi1_sck_i,
+        &System::RawStimulus::audio_det_i, &System::RawStimulus::spi1_cs_ni,
+        &System::RawStimulus::spi1_sck_i,
         &System::RawStimulus::spi1_sd_i, &System::RawStimulus::spi1_sdo_i,
         &System::RawStimulus::i2c0_scl_i, &System::RawStimulus::i2c0_sda_i,
         &System::RawStimulus::i2c1_scl_i, &System::RawStimulus::i2c1_sda_i,
@@ -260,12 +261,13 @@ TEST_F(SystemTest, SnapshotsCanBeEditedAndReassignedWhilePolling) {
     EXPECT_TRUE(pins.stimulus.diag_i);
 }
 
-// Unsupported reads and writes retain their failure boundary and permit reset recovery.
+// Unsupported mode writes retain their failure boundary and permit reset recovery.
 TEST_F(SystemTest, RejectedPeripheralAccessSuspendsClockUntilExternalReset) {
-    for (const bool writing : {true, false}) {
-        SCOPED_TRACE(writing);
+    for (const auto mode : {ViaAcrBit::ShiftBit0, ViaAcrBit::Timer1Pb7}) {
+        SCOPED_TRACE(std::to_underlying(mode));
         System board;
-        ASSERT_NO_FATAL_FAILURE(write_fpga(board, WishboneAddress{ECONOPET_WB_CPU_ADDR}, CpuControl{}.bits()));
+        ASSERT_NO_FATAL_FAILURE(write_fpga(board, WishboneAddress{ECONOPET_WB_CPU_ADDR},
+            CpuControl{CpuControlBit::Ready}.bits()));
         unsigned observed = 0;
         const auto start = board.time();
         auto subscription = board.observe([&](const System& completed) {
@@ -274,8 +276,7 @@ TEST_F(SystemTest, RejectedPeripheralAccessSuspendsClockUntilExternalReset) {
             EXPECT_EQ(completed.half_ticks() % HalfTicksPerCycle, 0);
             EXPECT_FALSE(completed.clock_faulted());
         });
-        board.drive_physical_cpu({ViaShiftAddress,
-            writing ? std::optional<uint8_t>{Marker} : std::nullopt, false});
+        board.drive_physical_cpu({ViaAcrAddress, std::to_underlying(mode), false});
         try {
             board.tick(ExecutionSlice);
             FAIL() << "unsupported VIA access completed";
@@ -291,7 +292,7 @@ TEST_F(SystemTest, RejectedPeripheralAccessSuspendsClockUntilExternalReset) {
         const auto stopped = board.half_ticks();
         const auto completed = board.time();
         EXPECT_EQ(completed, CycleTime{Cycles{stopped / HalfTicksPerCycle}});
-        if (writing) EXPECT_EQ(stopped % HalfTicksPerCycle, 1);
+        EXPECT_EQ(stopped % HalfTicksPerCycle, 1);
         const auto pins = board.snapshot();
         const auto writes = board.io().via().writes().count();
         const auto io_clocks = board.io().clock_count();
@@ -339,8 +340,9 @@ TEST_F(SystemTest, ServiceCompletionRequiresClockRecoveryAfterCaughtPeripheralFa
     for (const auto recovery : {Recovery::None, Recovery::ResetAsserted, Recovery::Completed}) {
         SCOPED_TRACE(std::to_underlying(recovery));
         System board;
-        ASSERT_NO_FATAL_FAILURE(write_fpga(board, WishboneAddress{ECONOPET_WB_CPU_ADDR}, CpuControl{}.bits()));
-        board.drive_physical_cpu({ViaShiftAddress, Marker, false});
+        ASSERT_NO_FATAL_FAILURE(write_fpga(board, WishboneAddress{ECONOPET_WB_CPU_ADDR},
+            CpuControl{CpuControlBit::Ready}.bits()));
+        board.drive_physical_cpu({ViaAcrAddress, UnsupportedViaMode, false});
         unsigned predicates = 0;
         bool caught = false;
         uint64_t failure_time = 0;
@@ -459,6 +461,12 @@ TEST_F(SystemTest, PhysicalCpuStimulusWritesSramAndIoAndReleasesReadData) {
     write_fpga(system, WishboneAddress{ECONOPET_WB_CPU_ADDR}, CpuControl{}.bits());
     ASSERT_FALSE(system.snapshot().cpu_reset_active_o);
     system.poke(ResultBacking, 0);
+    // READY must suppress guest writes even while the physical CPU owns bus slots.
+    system.drive_physical_cpu({ResultAddress, Marker, false});
+    system.tick(ExecutionSlice);
+    EXPECT_EQ(system.peek(ResultBacking), 0);
+    write_fpga(system, WishboneAddress{ECONOPET_WB_CPU_ADDR},
+        CpuControl{CpuControlBit::Ready}.bits());
     bool observed_commit = false;
     auto subscription = system.observe([&](const System& observed) {
         if (observed.peek(ResultBacking) == Marker) observed_commit = true;
@@ -484,13 +492,11 @@ TEST_F(SystemTest, PhysicalCpuStimulusWritesSramAndIoAndReleasesReadData) {
     EXPECT_FALSE(system.time() < system.io().via().writes().last()->at);
     // Release CPU write data and wait for the read value on the resolved data bus.
     system.drive_physical_cpu({ResultAddress, std::nullopt, true});
-    bool presented = false;
-    for (unsigned slice = 0; slice < BusWaitSlices && !presented; ++slice) {
-        system.tick(ExecutionSlice);
-        const auto pins = system.snapshot();
-        presented = pins.cpu_be_o && pins.cpu_we_n_o && pins.cpu_data_i == Marker;
-    }
-    EXPECT_TRUE(presented);
+    // Sample every cycle so a fixed slice cannot repeatedly miss the CPU bus window.
+    ASSERT_NO_THROW(system.run_until([](const System& observed) {
+        const auto pins = observed.snapshot();
+        return pins.cpu_be_o && pins.cpu_we_n_o && pins.cpu_data_i == Marker;
+    }, Cycles{ExecutionSlice.value() * BusWaitSlices}, "physical CPU SRAM read"));
     EXPECT_TRUE(system.snapshot().stimulus.cpu.sync);
     EXPECT_FALSE(system.peek_stimulus().cpu.write_data.has_value());
     EXPECT_EQ(system.peek(ResultBacking), Marker);
@@ -518,4 +524,66 @@ TEST_F(SystemTest, FittedDevicesDriveFeedbackAndResetPreservesInputsAndHistory) 
     EXPECT_EQ(via.timer1_fault(), Via6522::Timer1Fault::StuckInterruptFlag);
     EXPECT_EQ(via.writes().count(), writes);
     EXPECT_TRUE(system.snapshot().io_irq_ni);
+}
+
+// REG_VIDEO bit 3 switches JIFFY (PIA1 CB1, physical VIA PB5, and virtual VIA PB5)
+// between CRTC VERT DRIVE and legacy 2001/2001N VIDEO ON / SYNC, and keeps ticking while halted.
+TEST_F(SystemTest, JiffySourceSwitchesBetweenVertDriveAndVideoOnWhileHalted) {
+    constexpr uint8_t ViaPortBVertMask = 1u << 5;
+    // One 9" frame is 16,640 us at 64 MHz = 1,064,960 sys_clock_i cycles.
+    constexpr Cycles FrameBudget{1200000};
+    constexpr CpuAddress ViaPortBAddress{ECONOPET_VIA_PORTB_ADDR};
+    constexpr uint8_t ReadViaPortBProgram[] = {
+        0xad, static_cast<uint8_t>(ViaPortBAddress.value()),
+        static_cast<uint8_t>(ViaPortBAddress.value() >> 8), // LDA $E840
+        StoreAbsolute6502, static_cast<uint8_t>(ResultAddress.value()),
+        static_cast<uint8_t>(ResultAddress.value() >> 8),   // STA $0400
+        JumpAbsolute6502, static_cast<uint8_t>(ProgramAddress.value()),
+        static_cast<uint8_t>(ProgramAddress.value() >> 8),  // JMP $0200
+    };
+
+    // Select 9" fixed timing, keep CPU halted (released from reset), and enable virtual IEEE
+    // so $E840 reads are served by ieee.sv's via_pb_composed (vert_i).
+    system.set_display(pet_video_type_fixed);
+    for (size_t i = 0; i < std::size(ReadViaPortBProgram); ++i)
+        system.poke(SramAddress{ProgramAddress.value() + i}, ReadViaPortBProgram[i]);
+    system.poke(SramAddress{ResetVector6502.value()}, static_cast<uint8_t>(ProgramAddress.value()));
+    system.poke(SramAddress{ResetVector6502.value() + 1}, static_cast<uint8_t>(ProgramAddress.value() >> 8));
+    ASSERT_NO_FATAL_FAILURE(write_fpga(system, WishboneAddress{ECONOPET_WB_CPU_SEL_ADDR}, ECONOPET_CPU_SEL_SOFT_6502));
+    ASSERT_NO_FATAL_FAILURE(write_fpga(system, WishboneAddress{ECONOPET_WB_CPU_ADDR}, CpuControl{}.bits()));
+    ASSERT_NO_FATAL_FAILURE(write_fpga(system, WishboneAddress{ECONOPET_WB_IEEE_CTRL_ADDR}, 1u << ECONOPET_IEEE_CTRL_UNIT_MASK_SHIFT));
+    ASSERT_NO_FATAL_FAILURE(write_fpga(system, WishboneAddress{ECONOPET_WB_VIDEO_ADDR}, ECONOPET_REG_VIDEO_JIFFY_VIDEO_ON_MASK));
+
+    // While halted, wait for a blanking phase where VIDEO ON is low while VERT DRIVE is high.
+    ASSERT_NO_THROW(system.run_until([](const System& board) {
+        const auto pins = board.snapshot();
+        return !pins.jiffy_clock_o && pins.vert_drive_o;
+    }, FrameBudget, "await VIDEO ON low with VERT DRIVE high"));
+    EXPECT_FALSE(system.io().pia1().peek_inputs().cb1);
+    EXPECT_EQ(system.io().via().peek_inputs().port_b & ViaPortBVertMask, 0u);
+
+    // Release soft 6502 briefly to confirm virtual VIA PB5 ($E840 bit 5) reads low matching VIDEO ON.
+    system.poke(ResultBacking, 0xff);
+    ASSERT_NO_FATAL_FAILURE(write_fpga(system, WishboneAddress{ECONOPET_WB_CPU_ADDR},
+        CpuControl{CpuControlBit::Ready}.bits()));
+    for (unsigned slice = 0; slice < BusWaitSlices && system.peek(ResultBacking) == 0xff; ++slice)
+        system.tick(Cycles{16});
+    EXPECT_EQ(system.peek(ResultBacking) & ViaPortBVertMask, 0u);
+    ASSERT_NO_FATAL_FAILURE(write_fpga(system, WishboneAddress{ECONOPET_WB_CPU_ADDR}, CpuControl{}.bits()));
+
+    // Switching back to vert-drive immediately drives JIFFY high (matching vert_drive_o).
+    ASSERT_TRUE(system.snapshot().vert_drive_o);
+    ASSERT_NO_FATAL_FAILURE(write_fpga(system, WishboneAddress{ECONOPET_WB_VIDEO_ADDR}, 0));
+    system.tick(Cycles{1});
+    EXPECT_TRUE(system.snapshot().jiffy_clock_o);
+    EXPECT_TRUE(system.io().pia1().peek_inputs().cb1);
+    EXPECT_EQ(system.io().via().peek_inputs().port_b & ViaPortBVertMask, ViaPortBVertMask);
+
+    // Switching back to video-on returns JIFFY low and keeps ticking to active display while halted.
+    ASSERT_NO_FATAL_FAILURE(write_fpga(system, WishboneAddress{ECONOPET_WB_VIDEO_ADDR}, ECONOPET_REG_VIDEO_JIFFY_VIDEO_ON_MASK));
+    system.tick(Cycles{1});
+    EXPECT_FALSE(system.snapshot().jiffy_clock_o);
+    ASSERT_NO_THROW(system.run_until([](const System& board) {
+        return board.snapshot().jiffy_clock_o;
+    }, FrameBudget, "await VIDEO ON rise while halted"));
 }

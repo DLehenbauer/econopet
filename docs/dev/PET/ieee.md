@@ -50,7 +50,67 @@ VIA  | E840    | IRB      |  7  | PB7   | DAV (In)
 REN is held permanently low by the PET
 IFC is tied to RESB
 
-### Virtual drive reset and status
+### Virtual drive reset, physical bus isolation, and status
+
+When any virtual IEEE-488 unit (8-11) has mounted media, EconoPET selectively
+isolates external IEEE-488 traffic while preserving physical cassette and keyboard I/O.
+This is not complete electrical isolation: PIA1 CA2 (`EOI_OUT`) still drives
+connector EOI, IFC remains tied to RESB, and REN remains asserted. Virtual
+transfers can therefore toggle physical EOI even while ATN/DAV are parked.
+
+Physical parking, external-session retirement, hand-back, and non-IEEE VIA
+direction synchronization are owned by `fw/src/ieee/ieee_io.c`. Reset and menu
+resume call distinct operations so a hot transition preserves snooped cassette
+latches and directions rather than installing reset defaults. Menu suspension
+already interrupts timing-sensitive cassette transfers, which are not guaranteed
+to resume intact.
+
+The isolation sequence is:
+
+- While the CPU is halted during `pet_reset()` (after `RESB`/`IFC` has already
+  reset external peripherals) or menu `system_restore()` (where firmware first
+  issues a bounded `ATN` + `UNLISTEN` `$3F` / `UNTALK` `$5F` sequence and waits
+  for external `DAV`, `NRFD`, and `NDAC` to release), firmware pre-charges high
+  and configures physical `VIA` `PB2:1` (`ATN_OUT`, `NRFD_OUT`) and `PIA2`
+  (`DIO_OUT`, `NDAC_OUT`, `DAV_OUT`) as inputs over the I/O bridge, keeping the
+  external `SN74LS07` open-collector drivers held off.
+  `PIA1 CRA` (`$E811`) continues to pass through so keyboard row selection and
+  cassette #1 read IRQs work normally. When retirement succeeds, external
+  peripherals are unaddressed and `ATN`/`DAV` are held released, so IEEE-488
+  listeners ignore `EOI_OUT` transitions on `PIA1 CA2`.
+  Ejecting all virtual drives in the menu restores
+  physical `PIA2` and `VIA` registers from `ieee.sv`'s snooped guest shadow
+  registers (`$70008` through `$7000F`) so external IEEE-488 peripherals resume
+  without rebooting. Reset parking leaves physical `VIA DDRB` at `$00` (so
+  guests like SuperPET Waterloo 6809 that leave `PB4:3` as inputs never
+  energize Cassette #2's active-low motor), and `system_task()` + menu
+  restoration lazily synchronize any non-IEEE guest `VIA DDRB` changes (such as
+  PET `CINT` enabling `PB4:3` cassette outputs) from `$7000F` while keeping
+  `PB2:1` parked as inputs.
+  Retirement allows 100 us after DAV release for interrupt-driven acceptors to
+  assert NRFD/NDAC. All retirement waits remain bounded and best-effort, so an
+  unpowered peripheral cannot block a virtual mount.
+- In gateware (`ieee.sv` and `main.sv`), external `PIA2` chip-selects (`$E820`
+  through `$E823`) and `VIA DDRB` (`$E842`) writes are suppressed while `VIA
+  ORB` (`$E840`) and `PIA1` writes pass through untouched. Virtual IEEE inputs
+  are injected on `$E820-$E823`, `$E840` (keeping `PB5` `VERT` non-inverted to
+  match physical `BJIFFY`), `$E842`, and `$E810` (while `DAV` or `EOI` is
+  actively asserted) by muting transceiver `U8` (`~IO_OE`) while still
+  asserting external `PIA1` and `VIA` chip-selects on reads so `BIT/LDA $E810`
+  (Cassette #1 `CA1`) and `BIT/LDA $E840` (Cassette #2 / User Port `CB1`/`CB2`)
+  clear physical interrupt flags even during virtual IEEE activity. Injected
+  `$E810` reads retain the cassette switch bits (`PA5:4`) from the last
+  unclaimed physical `ORA` read (initially both released) and refresh them on
+  unclaimed idle and inter-byte `$E810` reads.
+- On hardware, the built-in `test ieee` CLI diagnostic (`fw/src/diag/ieee.c`,
+  requiring an unconnected external IEEE port) first verifies physical IEEE-488
+  open-collector loopback, termination, `PIA2 CA1` (`ATN`) edge detection, and
+  pin-to-pin isolation with virtual drives disabled, then cycles a scratch D64
+  across all eight virtual drive slots (`U8/D0` through `U11/D1`) while reading
+  physical `PIA1`/`PIA2`/`VIA` over the I/O bridge to confirm write/RMW/read-CS
+  isolation, `PIA1`/`VIA` read IRQ clearing, `VIA PB5` (`VERT`) polarity, `VIA`
+  cassette `DDRB` synchronization, hot-mount retirement, and unmount shadow
+  restoration.
 
 Firmware-initiated PET resets reset DOS/channel state and flush the FPGA's IEEE
 FIFOs before releasing the CPU, without ejecting mounted images. This is the
@@ -62,11 +122,11 @@ peripheral state is not guaranteed to be coordinated. Power-cycle the board or
 use a firmware-initiated reset for normal operation.
 
 Status formatting follows the drive that produced the status. D64 images use
-4040 behavior and report four fields, while D80 and `.hdd` images use 8050
+4040 behavior and report four fields, while D80 images use 8050
 behavior and report a fifth drive-number field. This also applies when a
 dual-drive unit contains mixed image types. Power-on status follows drive 0,
 or the sole mounted drive when drive 0 is empty. Therefore, D64 power-on status
-is `73,CBM DOS V2,00,00`, while D80 and `.hdd` power-on status is
+is `73,CBM DOS V2,00,00`, while D80 power-on status is
 `73,CBM DOS V2.7,00,00,0`.
 
 Channel-15 `I` and `V` commands use an explicit drive 0/1 when present and
@@ -96,8 +156,7 @@ The ordinary TALK paths consume that readiness state.
 The compatibility adjustment belongs to the drive's transmit path, not raw
 image extraction. Detection uses the ordinary stream's own sector count and
 cursor, so interleaved REL reads cannot suppress its initial-EOF behavior.
-REL record reads, including the non-native flat `.hdd`
-extension, do not reproduce this ordinary-stream bug.
+REL record reads do not reproduce this ordinary-stream bug.
 [`ieee_drive_test.c`](../../../fw/test/ieee_drive_test.c) checks both native
 image types and all three ordinary file types, including reopening, the
 two-byte threshold and interleaved REL reads on the same or another device.
@@ -194,17 +253,17 @@ Address | CRA (Bit 2) | CRB (Bit 2) | Read | Write
 
 ## Reference
 
-* [Commodore Peripheral Bus](https://www.pagetable.com/?p=1018)
-  * [Part 1: IEEE-488](https://www.pagetable.com/?p=1023)
-  * [Part 2: The TALK/LISTEN Layer](https://www.pagetable.com/?p=1031)
-  * [Part 3: The Commodore DOS Layer](https://www.pagetable.com/?p=1038)
-* [PET and the IEEE488 Bus](http://www.primrosebank.net/computers/pet/documents/PET_and_the_IEEE488_Bus_text.pdf)
-* [The Hewlett-Packard Interface Bus (HP-IB)](https://www.hp9845.net/9845/tutorials/hpib/)
-* ROM Disassembly
-  * [Kernal 4.0](https://www.zimmers.net/anonftp/pub/cbm/src/pet/pet_rom4_disassembly.txt)
-  * [4040](https://github.com/mist64/cbmsrc/tree/master/DOS_4040)
-  * [8250](https://github.com/mist64/cbmsrc/tree/master/DOS_8250)
-* Datasheets
-  * [Western Digital W65C21](https://www.westerndesigncenter.com/wdc/documentation/w65c21.pdf)
-  * [Rockwell R6520](http://archive.6502.org/datasheets/rockwell_r6520_pia.pdf)
-  * [Western Digital W65C22](https://www.westerndesigncenter.com/wdc/documentation/w65c22.pdf)
+- [Commodore Peripheral Bus](https://www.pagetable.com/?p=1018)
+  - [Part 1: IEEE-488](https://www.pagetable.com/?p=1023)
+  - [Part 2: The TALK/LISTEN Layer](https://www.pagetable.com/?p=1031)
+  - [Part 3: The Commodore DOS Layer](https://www.pagetable.com/?p=1038)
+- [PET and the IEEE488 Bus](http://www.primrosebank.net/computers/pet/documents/PET_and_the_IEEE488_Bus_text.pdf)
+- [The Hewlett-Packard Interface Bus (HP-IB)](https://www.hp9845.net/9845/tutorials/hpib/)
+- ROM Disassembly
+  - [Kernal 4.0](https://www.zimmers.net/anonftp/pub/cbm/src/pet/pet_rom4_disassembly.txt)
+  - [4040](https://github.com/mist64/cbmsrc/tree/master/DOS_4040)
+  - [8250](https://github.com/mist64/cbmsrc/tree/master/DOS_8250)
+- Datasheets
+  - [WDC W65C21](https://www.westerndesigncenter.com/wdc/documentation/w65c21.pdf)
+  - [Rockwell R6520](http://archive.6502.org/datasheets/rockwell_r6520_pia.pdf)
+  - [WDC W65C22](https://www.westerndesigncenter.com/wdc/documentation/w65c22.pdf)

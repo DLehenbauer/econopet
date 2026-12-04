@@ -1,4 +1,6 @@
 # NOTE: Unlike a typical YAML file, ordering is significant in this file.
+#       (For example, format-version must be at the top of the file).
+format-version: 1
 
 # Uncomment the following line to set the default configuration to load on power on.
 # The default is selected by `id` (not `name`) and must match one of the configurations
@@ -15,19 +17,23 @@ configs:
       - action: "load"
         files:
           - address: 0xb000
-            file: "/roms/basic-4-b000.901465-23.bin"
+            file: "/rom/basic-4-b000.901465-23.bin"
           - address: 0xc000
-            file: "/roms/basic-4-c000.901465-20.bin"
+            file: "/rom/basic-4-c000.901465-20.bin"
           - address: 0xd000
-            file: "/roms/basic-4-d000.901465-21.bin"
+            file: "/rom/basic-4-d000.901465-21.bin"
           - address: 0xe000
-            file: "/roms/edit-4-40-n-50Hz.901498-01.bin"
+            file: "/rom/edit-4-40-n-50Hz.901498-01.bin"
           - address: 0xf000
-            file: "/roms/kernal-4.901465-22.bin"
+            file: "/rom/kernal-4.901465-22.bin"
           - address: 0x68000
-            file: "/roms/characters-2.901447-10.bin"
+            file: "/rom/characters-2.901447-10.bin"
+      # Mirror 2 KB character ROM across 4 KB VROM.
+      - action: "copy"
+        source: 0x68000
+        destination: 0x68800
+        length: 0x800
       - action: "set"
-        usb-keymap: "/ukm/us.bin"
         video-ram-kb: 1
         tape: "2ef415f4c9cad1d4da"
       - if: "graphics"
@@ -49,19 +55,23 @@ configs:
       - action: "load"
         files:
           - address: 0xb000
-            file: "/roms/basic-4-b000.901465-23.bin"
+            file: "/rom/basic-4-b000.901465-23.bin"
           - address: 0xc000
-            file: "/roms/basic-4-c000.901465-20.bin"
+            file: "/rom/basic-4-c000.901465-20.bin"
           - address: 0xd000
-            file: "/roms/basic-4-d000.901465-21.bin"
+            file: "/rom/basic-4-d000.901465-21.bin"
           - address: 0xe000
-            file: "/roms/edit-4-40-n-60Hz.901499-01.bin"
+            file: "/rom/edit-4-40-n-60Hz.901499-01.bin"
           - address: 0xf000
-            file: "/roms/kernal-4.901465-22.bin"
+            file: "/rom/kernal-4.901465-22.bin"
           - address: 0x68000
-            file: "/roms/characters-2.901447-10.bin"
+            file: "/rom/characters-2.901447-10.bin"
+      # Mirror 2 KB character ROM across 4 KB VROM.
+      - action: "copy"
+        source: 0x68000
+        destination: 0x68800
+        length: 0x800
       - action: "set"
-        usb-keymap: "/ukm/us.bin"
         video-ram-kb: 1
         tape: "2ef415f4c9cad1d4da"
       - if: "graphics"
@@ -82,18 +92,23 @@ configs:
     setup:
       - action: "load"
         files:
-          - file: "/roms/basic-4-b000.901465-23.bin"
+          - file: "/rom/basic-4-b000.901465-23.bin"
             address: 0xb000
-          - file: "/roms/basic-4-c000.901465-20.bin"
+          - file: "/rom/basic-4-c000.901465-20.bin"
             address: 0xc000
-          - file: "/roms/basic-4-d000.901465-21.bin"
+          - file: "/rom/basic-4-d000.901465-21.bin"
             address: 0xd000
-          - file: "/roms/edit-4-80-b-50Hz.901474-04-3681.bin"
+          - file: "/rom/edit-4-80-b-50Hz.901474-04-3681.bin"
             address: 0xe000
-          - file: "/roms/kernal-4.901465-22.bin"
+          - file: "/rom/kernal-4.901465-22.bin"
             address: 0xf000
-          - file: "/roms/characters-2.901447-10.bin"
+          - file: "/rom/characters-2.901447-10.bin"
             address: 0x68000
+      # Mirror 2 KB character ROM across 4 KB VROM.
+      - action: "copy"
+        source: 0x68000
+        destination: 0x68800
+        length: 0x800
       - if: "graphics"
         then:
           # Commodore never produced an edit ROM for the graphics keyboard for 80 column models.
@@ -113,7 +128,6 @@ configs:
             end-addr: 0xe7ff
             fix-addr: 0xe7ff
       - action: "set"
-        usb-keymap: "/ukm/us.bin"
         columns: 80
         video-ram-kb: 2
         tape: "2ef415f4c9cad1d4da"
@@ -123,18 +137,23 @@ configs:
     setup:
       - action: "load"
         files:
-          - file: "/roms/basic-4-b000.901465-23.bin"
+          - file: "/rom/basic-4-b000.901465-23.bin"
             address: 0xb000
-          - file: "/roms/basic-4-c000.901465-20.bin"
+          - file: "/rom/basic-4-c000.901465-20.bin"
             address: 0xc000
-          - file: "/roms/basic-4-d000.901465-21.bin"
+          - file: "/rom/basic-4-d000.901465-21.bin"
             address: 0xd000
-          - file: "/roms/edit-4-80-b-60Hz.901474-03.bin"
+          - file: "/rom/edit-4-80-b-60Hz.901474-03.bin"
             address: 0xe000
-          - file: "/roms/kernal-4.901465-22.bin"
+          - file: "/rom/kernal-4.901465-22.bin"
             address: 0xf000
-          - file: "/roms/characters-2.901447-10.bin"
+          - file: "/rom/characters-2.901447-10.bin"
             address: 0x68000
+      # Mirror 2 KB character ROM across 4 KB VROM.
+      - action: "copy"
+        source: 0x68000
+        destination: 0x68800
+        length: 0x800
       - if: "graphics"
         then:
           # Commodore never produced an edit ROM for the graphics keyboard for 80 column models.
@@ -148,7 +167,6 @@ configs:
             address: 0x0e6d1
             hex: "3d2e10033c205b122d30003eff5d40002b32ff3f2c4e565833310d3b4d42435a2a35ff3a4b4846533634ff4c4a4744412f38ff504959525739375e4f55544551141109295c2724221d135f2826252321"
       - action: "set"
-        usb-keymap: "/ukm/us.bin"
         columns: 80
         video-ram-kb: 2
         tape: "2ef415f4c9cad1d4da"
@@ -159,27 +177,30 @@ configs:
       - action: "load"
         files:
           - address: 0xc000
-            file: "/roms/basic-2-c000.901465-01.bin"
+            file: "/rom/basic-2-c000.901465-01.bin"
           - address: 0xd000
-            file: "/roms/basic-2-d000.901465-02.bin"
+            file: "/rom/basic-2-d000.901465-02.bin"
           - address: 0xf000
-            file: "/roms/kernal-2.901465-03.bin"
+            file: "/rom/kernal-2.901465-03.bin"
           - address: 0x68000
-            file: "/roms/characters-2.901447-10.bin"
+            file: "/rom/characters-2.901447-10.bin"
+      # Mirror 2 KB character ROM across 4 KB VROM.
+      - action: "copy"
+        source: 0x68000
+        destination: 0x68800
+        length: 0x800
       - if: "graphics"
         then:
           # Load editor ROM for graphics keyboard.
           - action: "load"
             files:
             - address: 0xe000
-              file: "/roms/edit-2-n.901447-24.bin"
+              file: "/rom/edit-2-n.901447-24.bin"
           # Upgrade ROMs for the graphics keyboard continued to delay screen updates until
           # the beam was outside the visible region to avoid "sparkle" artifacts.
           #
-          # On later CRTC models, the polling is unnecessary and results in extremely slow
-          # text output due to VIA/PB5 being connected to VERT instead of VIDEO_ON/SYNC.
-          #
-          # The patch below elides the polling loop.
+          # This is unnecessary on EconoPET, so the patch below removes the polling loop
+          # to speed up screen updates (without the VIA PB5 contention of the "killer poke").
           - action: "copy"
             source: 0xe6f2
             destination: 0xe6eb
@@ -189,48 +210,55 @@ configs:
           # identical except that:
           #
           #   - Starts up in lower case ($e220)
-          #   - Polling VIA/PB5 (VIDEO_ON/SYNC) has been removed.
+          #   - Polling VIA PB5 (VIDEO ON / SYNC) has been removed.
           #   - Minor rearrangements in the $e699-e768 range to make room for the business
-          #     keyboard keyscan routine.  Noteably:
+          #     keyboard keyscan routine.  Notably:
           #     - LDTB2 has moved from $e748 to $e74b
           #     - LOAD/RUN string moved from $e760 to $e763 and reduced from 9 to 6 chars
           #       ('lO' instead of 'load', etc.)
           - action: "load"
             files:
             - address: 0xe000
-              file: "/roms/edit-2-b.901474-01.bin"
+              file: "/rom/edit-2-b.901474-01.bin"
           # The 30xxB editor ROM initializes to lower case.  Patch it to upper case.
           - action: "patch"
             address: 0x0e221
             hex: "0c"
       - action: "set"
-        usb-keymap: "/ukm/us.bin"
         video-ram-kb: 1
+        # Non-CRTC 2001/2001N models wire PIA1 CB1 and VIA PB5 to VIDEO ON (SYNC)
+        # rather than VERT DRIVE.
+        jiffy: "video-on"
         tape: "eff3d6f3c9cad1d4da"
-        
+
   - id: pet-2001-rom1
     name: "PET 2001 (Original ROMs)"
     setup:
       - action: "load"
         files:
           - address: 0xc000
-            file: "/roms/rom-1-c000.901439-01.bin"
+            file: "/rom/rom-1-c000.901439-01.bin"
           - address: 0xd000
-            file: "/roms/rom-1-d000.901439-02.bin"
+            file: "/rom/rom-1-d000.901439-02.bin"
           - address: 0xe000
-            file: "/roms/rom-1-e000.901439-03.bin"
+            file: "/rom/rom-1-e000.901439-03.bin"
           - address: 0xf000
-            # Instead of "/roms/901439-04.bin", we use a patched ROM for disk drive support:
+            # Instead of "/rom/901439-04.bin", we use a patched ROM for disk drive support:
             # https://hub.inktada.com/channel/rom1diskmagic
-            file: "/roms/rom1diskrom_v15.bin"
+            file: "/rom/rom1diskrom_v15.bin"
           - address: 0xc800
-            file: "/roms/rom-1-c800.901439-05.bin"
+            file: "/rom/rom-1-c800.901439-05.bin"
           - address: 0xd800
-            file: "/roms/rom-1-d800.901439-06.bin"
+            file: "/rom/rom-1-d800.901439-06.bin"
           - address: 0xf800
-            file: "/roms/rom-1-f800.901439-07.bin"
+            file: "/rom/rom-1-f800.901439-07.bin"
           - address: 0x68000
-            file: "/roms/characters-1.901447-08.bin"
+            file: "/rom/characters-1.901447-08.bin"
+      # Mirror 2 KB character ROM across 4 KB VROM.
+      - action: "copy"
+        source: 0x68000
+        destination: 0x68800
+        length: 0x800
       - if: "graphics"
         else:
           # Commodore never produced an edit ROM for the business keyboard for the original ROM set.
@@ -245,17 +273,17 @@ configs:
       # Original ROMs polled VIA ($E840) to delay screen updates until the beam was
       # outside the visible region to avoid "sparkle" artifacts.
       #
-      # On later CRTC models, the polling is unnecessary and results in extremely slow
-      # text output due to VIA/PB5 being connected to VERT instead of VIDEO_ON/SYNC.
-      #
-      # The patch below elides the polling loop.
+      # This is unnecessary on EconoPET, so the patch below removes the polling loop
+      # to speed up screen updates (without the VIA PB5 contention of the "killer poke").
       - action: "copy"
         source: 0xe7b4
         destination: 0xe7ad
         length: 0x06
       - action: "set"
-        usb-keymap: "/ukm/us.bin"
         video-ram-kb: 1
+        # Non-CRTC 2001/2001N models wire PIA1 CB1 and VIA PB5 to VIDEO ON (SYNC)
+        # rather than VERT DRIVE.
+        jiffy: "video-on"
         tape: "e5f362f3e5e6eef1f9"
 
   - id: superpet-6809-60hz
@@ -264,13 +292,13 @@ configs:
       - action: "load"
         files:
           - address: 0xa000
-            file: "/roms/waterloo-a000-bfff.970018-12.bin"
+            file: "/rom/waterloo-a000-bfff.970018-12.bin"
           - address: 0xc000
-            file: "/roms/waterloo-c000-dfff.970019-12.bin"
+            file: "/rom/waterloo-c000-dfff.970019-12.bin"
           - address: 0xe000
-            file: "/roms/waterloo-e000-ffff.970020-12.bin"
+            file: "/rom/waterloo-e000-ffff.970020-12.bin"
           - address: 0x68000
-            file: "/roms/characters.901640-01.bin"
+            file: "/rom/characters.901640-01.bin"
       - if: "graphics"
         then:
           # Use the same four graphics-keyboard tables as the 50 Hz Waterloo set.
@@ -299,7 +327,6 @@ configs:
       - action: "set"
         cpu: "6809"
         machine: "superpet"
-        usb-keymap: "/ukm/us.bin"
         columns: 80
         video-ram-kb: 2
 
@@ -309,17 +336,17 @@ configs:
       - action: "load"
         files:
           - address: 0xb000
-            file: "/roms/basic-4-b000.901465-23.bin"
+            file: "/rom/basic-4-b000.901465-23.bin"
           - address: 0xc000
-            file: "/roms/basic-4-c000.901465-20.bin"
+            file: "/rom/basic-4-c000.901465-20.bin"
           - address: 0xd000
-            file: "/roms/basic-4-d000.901465-21.bin"
+            file: "/rom/basic-4-d000.901465-21.bin"
           - address: 0xe000
-            file: "/roms/edit-4-80-b-60Hz.901474-03.bin"
+            file: "/rom/edit-4-80-b-60Hz.901474-03.bin"
           - address: 0xf000
-            file: "/roms/kernal-4.901465-22.bin"
+            file: "/rom/kernal-4.901465-22.bin"
           - address: 0x68000
-            file: "/roms/characters.901640-01.bin"
+            file: "/rom/characters.901640-01.bin"
       - if: "graphics"
         then:
           # Use the same graphics-keyboard adaptation as the 80-column PET.
@@ -332,7 +359,6 @@ configs:
       - action: "set"
         cpu: "6502"
         machine: "superpet"
-        usb-keymap: "/ukm/us.bin"
         columns: 80
         video-ram-kb: 2
         tape: "2ef415f4c9cad1d4da"
@@ -343,13 +369,13 @@ configs:
       - action: "load"
         files:
           - address: 0xa000
-            file: "/roms/waterloo-a000-bfff.970018-12.bin"
+            file: "/rom/waterloo-a000-bfff.970018-12.bin"
           - address: 0xc000
-            file: "/roms/waterloo-c000-dfff.970019-12.bin"
+            file: "/rom/waterloo-c000-dfff.970019-12.bin"
           - address: 0xe000
-            file: "/roms/waterloo-e000-ffff-970034-12.bin"
+            file: "/rom/waterloo-e000-ffff-970034-12.bin"
           - address: 0x68000
-            file: "/roms/characters.901640-01.bin"
+            file: "/rom/characters.901640-01.bin"
       - if: "graphics"
         then:
           # All SuperPETs had a business keyboard. This patch replaces the four
@@ -385,7 +411,6 @@ configs:
       - action: "set"
         cpu: "6809"
         machine: "superpet"   # implied by cpu 6809; also valid with a 6502
-        usb-keymap: "/ukm/us.bin"
         columns: 80
         video-ram-kb: 2
 
@@ -395,17 +420,17 @@ configs:
       - action: "load"
         files:
           - address: 0xb000
-            file: "/roms/basic-4-b000.901465-23.bin"
+            file: "/rom/basic-4-b000.901465-23.bin"
           - address: 0xc000
-            file: "/roms/basic-4-c000.901465-20.bin"
+            file: "/rom/basic-4-c000.901465-20.bin"
           - address: 0xd000
-            file: "/roms/basic-4-d000.901465-21.bin"
+            file: "/rom/basic-4-d000.901465-21.bin"
           - address: 0xe000
-            file: "/roms/edit-4-80-b-50Hz.901474-04-3681.bin"
+            file: "/rom/edit-4-80-b-50Hz.901474-04-3681.bin"
           - address: 0xf000
-            file: "/roms/kernal-4.901465-22.bin"
+            file: "/rom/kernal-4.901465-22.bin"
           - address: 0x68000
-            file: "/roms/characters.901640-01.bin"
+            file: "/rom/characters.901640-01.bin"
       - if: "graphics"
         then:
           # Use the same graphics-keyboard adaptation as the 80-column PET.
@@ -423,7 +448,6 @@ configs:
       - action: "set"
         cpu: "6502"
         machine: "superpet"
-        usb-keymap: "/ukm/us.bin"
         columns: 80
         video-ram-kb: 2
         tape: "2ef415f4c9cad1d4da"
@@ -434,28 +458,32 @@ configs:
       - action: "load"
         files:
           - address: 0xb000
-            file: "/roms/basic-4-b000.901465-23.bin"
+            file: "/rom/basic-4-b000.901465-23.bin"
           - address: 0xc000
-            file: "/roms/basic-4-c000.901465-20.bin"
+            file: "/rom/basic-4-c000.901465-20.bin"
           - address: 0xd000
-            file: "/roms/basic-4-d000.901465-21.bin"
+            file: "/rom/basic-4-d000.901465-21.bin"
           - address: 0xf000
-            file: "/roms/kernal-4.901465-22.bin"
+            file: "/rom/kernal-4.901465-22.bin"
           - address: 0x68000
-            file: "/roms/characters-2.901447-10.bin"
+            file: "/rom/characters-2.901447-10.bin"
+      # Mirror 2 KB character ROM across 4 KB VROM.
+      - action: "copy"
+        source: 0x68000
+        destination: 0x68800
+        length: 0x800
       - if: "graphics"
         then:
           - action: "load"
             files:
               - address: 0xe000
-                file: "/roms/colourpet-n40.bin"
+                file: "/rom/colourpet-n40.bin"
         else:
           - action: "load"
             files:
               - address: 0xe000
-                file: "/roms/colourpet-b40.bin"
+                file: "/rom/colourpet-b40.bin"
       - action: "set"
-        usb-keymap: "/ukm/us.bin"
         columns: 40
         video-ram-kb: 3
         tape: "2ef415f4c9cad1d4da"

@@ -21,6 +21,7 @@ module register_file(
     input  logic                      text_mode_i,       // VIA CA2 (0 = upper/graphics, 1 = upper/lower)
     input  logic                      config_crt_i,      // Display type (0 = 12"/CRTC/20kHz, 1 = 9"/non-CRTC/15kHz)
     input  logic                      config_keyboard_i, // Keyboard type (0 = Business, 1 = Graphics)
+    input  logic                      config_hz_i,       // Refresh rate (0 = 60 Hz, 1 = 50 Hz)
 
     // CPU register
     output logic                      cpu_ready_o,
@@ -37,6 +38,7 @@ module register_file(
     // Video register
     output logic                      video_col_80_mode_o,
     output logic [11:10]              video_ram_mask_o,
+    output logic                      video_jiffy_video_on_o,
 
     // Audio control register
     output logic                      audio_enable_o
@@ -59,10 +61,11 @@ module register_file(
         register[REG_CPU_SEL][1:0] = CPU_SEL_PHYS_6502;
         register[REG_CPU_SEL][CPU_SEL_SUPERPET_IO_BIT] = 1'b0;
 
-        // Video state at power on: 40 column mode, 1KB video RAM
-        register[REG_VIDEO][REG_VIDEO_COL_80_BIT]        = 1'b0;
-        register[REG_VIDEO][REG_VIDEO_RAM_MASK_HI_BIT]   = 1'b0;
-        register[REG_VIDEO][REG_VIDEO_RAM_MASK_LO_BIT]   = 1'b0;
+        // Video state at power on: 40 column mode, 1KB video RAM, VERT DRIVE jiffy source
+        register[REG_VIDEO][REG_VIDEO_COL_80_BIT]         = 1'b0;
+        register[REG_VIDEO][REG_VIDEO_RAM_MASK_HI_BIT]    = 1'b0;
+        register[REG_VIDEO][REG_VIDEO_RAM_MASK_LO_BIT]    = 1'b0;
+        register[REG_VIDEO][REG_VIDEO_JIFFY_VIDEO_ON_BIT] = 1'b0;
 
         // Breakpoint registers at power on:
         register[REG_BP_CTL]     = '0;
@@ -103,8 +106,8 @@ module register_file(
             // we process the next SPI command.
             //
             // Order must match bit order declared in common_pkg.sv.
-            register[REG_STATUS] <= { 4'b0000,
-                                      bp_halted_i, config_keyboard_i, config_crt_i,
+            register[REG_STATUS] <= { 3'b000,
+                                      config_hz_i, bp_halted_i, config_keyboard_i, config_crt_i,
                                       text_mode_i};
 
             // Refresh breakpoint address registers from the breakpoint module.
@@ -119,8 +122,9 @@ module register_file(
     assign cpu_sel_o           = register[REG_CPU_SEL][1:0];
     assign superpet_io_o = register[REG_CPU_SEL][CPU_SEL_SUPERPET_IO_BIT];
     
-    assign video_col_80_mode_o = register[REG_VIDEO][REG_VIDEO_COL_80_BIT];
-    assign video_ram_mask_o    = register[REG_VIDEO][REG_VIDEO_RAM_MASK_HI_BIT:REG_VIDEO_RAM_MASK_LO_BIT];
+    assign video_col_80_mode_o    = register[REG_VIDEO][REG_VIDEO_COL_80_BIT];
+    assign video_ram_mask_o       = register[REG_VIDEO][REG_VIDEO_RAM_MASK_HI_BIT:REG_VIDEO_RAM_MASK_LO_BIT];
+    assign video_jiffy_video_on_o = register[REG_VIDEO][REG_VIDEO_JIFFY_VIDEO_ON_BIT];
 
     assign audio_enable_o      = register[REG_AUDIO][REG_AUDIO_ENABLE_BIT];
 endmodule

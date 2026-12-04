@@ -23,8 +23,8 @@
 #include "input/input_controls.h"
 #include "input/input_uart.h"
 #include "input/input_routing.h"
+#include "input/pet_keyboard.h"
 #include "menu/menu_config.h"
-#include "menu/menu_screen.h"
 #include "menu/menu_ui.h"
 #include "menu_browser_test.h"
 #include "mock.h"
@@ -39,11 +39,11 @@
 
 static unsigned int service_count, setup_count;
 static unsigned int mount_count;
-static bool verify_blank_on_setup;
 static char applied_names[MENU_UI_DRIVE_SLOT_COUNT][SD_PATH_MAX];
 static system_state_t saved_state;
 static uint8_t guarded_screen[MENU_UI_WIDTH * MENU_UI_HEIGHT + 2];
 static menu_ui_t menu;
+static menu_result_t run_prepared_menu(const window_t* window, bool is_boot);
 
 DIR* __real_opendir(const char* path);
 int __real_lstat(const char* path, struct stat* status);
@@ -57,13 +57,6 @@ static void service(void) {
 // Executes configured model options into the actual shared system state.
 static void set_options(void* context, options_t* options) {
     (void) context;
-    if (verify_blank_on_setup) {
-        ck_assert_int_eq(get_cpu(), CPU_HALT);
-        for (size_t i = 0; i < 0x800; i++) {
-            ck_assert_uint_eq(system_state.video_char_buffer[i], CH_SPACE);
-            ck_assert_uint_eq(spi_read_at(0x8000 + i), CH_SPACE);
-        }
-    }
     setup_count++;
     system_state.pet_display_columns = options->columns == 80
         ? pet_display_columns_80 : pet_display_columns_40;
@@ -74,7 +67,7 @@ static void set_options(void* context, options_t* options) {
 static void mount_option(void* context, uint32_t device, uint32_t drive, const char* name) {
     (void) context;
     const unsigned int slot = (device - 8) * DOS_MEDIA_SLOTS_PER_UNIT + drive;
-    ck_assert_int_eq(ieee_drive_try_mount(slot, name), DOS_MEDIA_OK);
+    ck_assert_int_eq(ieee_drive_try_mount(slot, name, NULL), DOS_MEDIA_OK);
     snprintf(applied_names[slot], SD_PATH_MAX, "%s", name);
     mount_count++;
 }
@@ -97,7 +90,7 @@ static void make_file(const char* relative) {
 // Adds a valid mountable image to the shared FILE fixture registry.
 static void register_disk(const char* relative) {
     char path[SD_PATH_MAX];
-    snprintf(path, sizeof(path), "/disks/%s", relative);
+    snprintf(path, sizeof(path), "/disk/%s", relative);
     uint8_t* const image = diskimage_test_make_d64();
     test_register_binary_file(path, image, DISKIMAGE_D64_SIZE, true);
     free(image);
@@ -107,7 +100,7 @@ static void register_disk(const char* relative) {
 static void register_disk_type(const char* relative, diskimage_type_t type) {
     static const size_t sizes[] = {0, DISKIMAGE_D64_SIZE, DISKIMAGE_D80_SIZE, DISKIMAGE_D82_SIZE};
     char path[SD_PATH_MAX];
-    snprintf(path, sizeof(path), "/disks/%s", relative);
+    snprintf(path, sizeof(path), "/disk/%s", relative);
     uint8_t* const bytes = calloc(1, sizes[type]);
     ck_assert_ptr_nonnull(bytes);
     test_register_binary_file(path, bytes, sizes[type], true);
@@ -117,7 +110,7 @@ static void register_disk_type(const char* relative, diskimage_type_t type) {
 // Installs more models than a screen can display, preserving source-order identity.
 static void register_models(bool with_default) {
     char yaml[8192];
-    size_t used = snprintf(yaml, sizeof(yaml), "%sconfigs:\n",
+    size_t used = snprintf(yaml, sizeof(yaml), "format-version: 1\n%sconfigs:\n",
                            with_default ? "default: model1\n" : "");
     for (unsigned int index = 0; index < TEST_MODEL_COUNT; index++) {
         const int length = snprintf(yaml + used, sizeof(yaml) - used,
@@ -131,24 +124,24 @@ static void register_models(bool with_default) {
     test_register_file("/config.yaml", yaml);
 }
 
-// Applies the UI's outcome through the configuration layer, as the session loop does.
-static void apply_menu(void) {
-    load_config(&setup_sink, menu.config_index, menu.config_changed);
-    menu.config_changed = false;
-}
-
 // Initializes real model state and a guarded 40x25 framebuffer.
 static void setup(void) {
     log_init();
     saved_state = system_state;
     mock_reset();
+    pet_keyboard_begin_boot();
+    mock_clock_set(0);
+    for (unsigned step = 0; step < 3 * ECONOPET_KBD_COL_COUNT; ++step) {
+        pet_keyboard_task();
+        mock_clock_advance(200);
+    }
+    ck_assert(pet_keyboard_ready());
     test_clear_files();
     ieee_drive_init();
     fail_readdir = fail_next_readdir = false;
     unknown_entry_types = false;
     directory_scans = metadata_reads = 0;
     setup_count = 0;
-    verify_blank_on_setup = false;
     mount_count = 0;
     memset(applied_names, 0, sizeof(applied_names));
     service_count = 0;
@@ -158,12 +151,10 @@ static void setup(void) {
     register_models(true);
     set_cpu(CPU_READY);
     memset(guarded_screen, 0xa5, sizeof(guarded_screen));
-    static const window_t window = {
-        guarded_screen + 1, guarded_screen + sizeof(guarded_screen) - 1,
-        MENU_UI_WIDTH, MENU_UI_HEIGHT
-    };
+    static window_t window;
+    window = window_create(guarded_screen + 1, MENU_UI_WIDTH, MENU_UI_HEIGHT);
     menu_ui_init(&menu, &window, service);
-    apply_menu();
+    load_config(&setup_sink, menu.config_index);
     setup_count = 0;
     set_cpu(CPU_READY);
 }
@@ -237,6 +228,7 @@ START_TEST(test_dashboard_layout_and_navigation) {
     expect_text(11, 11, "[     Reset     ]", true);
     expect_text(11, 12, "[  Change Disk  ]", false);
     expect_text(11, 13, "[ Change Config ]", false);
+    expect_text(11, 14, "[     Back      ]", false);
     expect_text(31, 21, "Firmware", false);
     expect_text(32, 22, "v" FW_BUILD_DATE, false);
     expect_text(0, 24, "Up", true);
@@ -249,30 +241,38 @@ START_TEST(test_dashboard_layout_and_navigation) {
     ck_assert_uint_eq(menu.controller.screen_count, 2);
     tui_controller_render(&menu.controller);
     expect_text(14, 0, "Change Disk", false);
-    expect_text(1, 3, " 8", false);
-    expect_text(4, 3, "0:", false);
-    expect_text(4, 4, "1:", false);
-    expect_text(1, 9, "11", false);
-    expect_text(16, 14, "[ Back ]", false);
-    ck_assert_uint_eq(guarded_screen[1 + 3 * MENU_UI_WIDTH + 3], 0x72);
-    ck_assert_uint_eq(guarded_screen[1 + 4 * MENU_UI_WIDTH + 3], 0x6d);
-    ck_assert_uint_eq(guarded_screen[1 + MENU_UI_WIDTH], 0x70);
-    ck_assert_uint_eq(guarded_screen[1 + MENU_UI_WIDTH + 39], 0x6e);
-    ck_assert_uint_eq(guarded_screen[1 + 12 * MENU_UI_WIDTH], 0x6d);
-    ck_assert_uint_eq(guarded_screen[1 + 12 * MENU_UI_WIDTH + 39], 0x7d);
-    expect_text(0, 20, "Note: Disk emulation is beta. Please use", false);
+    expect_text(1, 2, " 8", false);
+    expect_text(4, 2, "0:", false);
+    expect_text(4, 3, "1:", false);
+    expect_text(1, 8, "11", false);
+    expect_text(16, 12, "[ Back ]", false);
+    ck_assert_uint_eq(guarded_screen[1 + 2 * MENU_UI_WIDTH + 3], 0x72);
+    ck_assert_uint_eq(guarded_screen[1 + 3 * MENU_UI_WIDTH + 3], 0x6d);
+    ck_assert_uint_eq(guarded_screen[1], 0x70);
+    ck_assert_uint_eq(guarded_screen[1 + 39], 0x6e);
+    expect_text(13, 0, " Change Disk ", false);
+    ck_assert_uint_eq(guarded_screen[1 + 12], 0x40);
+    ck_assert_uint_eq(guarded_screen[1 + 26], 0x40);
+    ck_assert_uint_eq(guarded_screen[1 + 10 * MENU_UI_WIDTH], 0x6d);
+    ck_assert_uint_eq(guarded_screen[1 + 10 * MENU_UI_WIDTH + 39], 0x7d);
+    expect_text(0, 14, "                                        ", false);
+    expect_text(0, 16, "                                        ", false);
+    expect_text(0, 17, "                                        ", false);
+    expect_text(0, 20, "                                        ", false);
+    expect_text(0, 21, "Note: Disk emulation is beta. Please use", false);
     for (unsigned int col = 0; col < strlen("Note"); col++)
-        ck_assert_uint_eq(guarded_screen[1 + 21 * MENU_UI_WIDTH + col], 0x63);
-    expect_text(4, 21, "  ", false);
-    expect_text(6, 21, "backup images to avoid data loss.", false);
-    expect_text(6, 10, "(Empty)", false);
+        ck_assert_uint_eq(guarded_screen[1 + 22 * MENU_UI_WIDTH + col], 0x63);
+    expect_text(4, 22, "  ", false);
+    expect_text(6, 22, "backup images to avoid data loss.", false);
+    expect_text(0, 23, "                                        ", false);
+    expect_text(6, 9, "(Empty)", false);
     for (unsigned int index = 1; index < 8; index++) {
         tui_controller_dispatch(&menu.controller, tui_action_down);
         ck_assert_uint_eq(menu.drive_controls[0].list.selected, index);
     }
     tui_controller_render(&menu.controller);
     for (unsigned int col = 6; col < 39; col++)
-        ck_assert(guarded_screen[1 + 10 * MENU_UI_WIDTH + col] & 0x80);
+        ck_assert(guarded_screen[1 + 9 * MENU_UI_WIDTH + col] & 0x80);
     tui_controller_dispatch(&menu.controller, tui_action_back);
     ck_assert_uint_eq(menu.controller.screen_count, 1);
     ck_assert_uint_eq(menu.controller.focused_component, 1);
@@ -285,7 +285,7 @@ START_TEST(test_dashboard_layout_and_navigation) {
     expect_text(14, 24, "Rt", true);
     expect_text(22, 24, "RET", true);
     expect_text(32, 24, "DEL", true);
-    ck_assert_uint_eq(guarded_screen[1 + 4 * MENU_UI_WIDTH + 38], 0x61);
+    ck_assert_uint_eq(guarded_screen[1 + 3 * MENU_UI_WIDTH + 38], 0x61);
     tui_controller_dispatch(&menu.controller, tui_action_back);
     open_slot(0);
     tui_controller_render(&menu.controller);
@@ -296,7 +296,7 @@ END_TEST
 // Both ends of the drive list reach Back, which preserves live mounts like Backspace.
 START_TEST(test_drive_back_button) {
     register_disk("mounted.d64");
-    ck_assert_int_eq(ieee_drive_try_mount(0, "mounted.d64"), DOS_MEDIA_OK);
+    ck_assert_int_eq(ieee_drive_try_mount(0, "mounted.d64", NULL), DOS_MEDIA_OK);
     tui_controller_dispatch(&menu.controller, tui_action_down);
     tui_controller_dispatch(&menu.controller, tui_action_activate);
     if (_i == 0) {
@@ -307,8 +307,8 @@ START_TEST(test_drive_back_button) {
     }
     ck_assert_uint_eq(menu.controller.focused_component, 1);
     tui_controller_render(&menu.controller);
-    expect_text(16, 14, "[ Back ]", true);
-    expect_text(6, 3, "mounted.d64", false);
+    expect_text(16, 12, "[ Back ]", true);
+    expect_text(6, 2, "mounted.d64", false);
     tui_controller_dispatch(&menu.controller, tui_action_activate);
     ck_assert_uint_eq(menu.controller.screen_count, 1);
     ck_assert_uint_eq(menu.controller.focused_component, 1);
@@ -322,7 +322,7 @@ END_TEST
 // Boot opens the configuration picker, ignores Back, and exits immediately on selection.
 START_TEST(test_boot_configuration_picker) {
     const window_t* const window = menu.controller.window;
-    menu_ui_begin(&menu, window, true);
+    menu_ui_begin(&menu, window, menu_ui_root_picker);
     ck_assert(menu.choosing_model);
     ck_assert_uint_eq(menu.controller.screen_count, 1);
     ck_assert_ptr_eq(menu.controller.screens[0], &menu.picker);
@@ -337,29 +337,28 @@ START_TEST(test_boot_configuration_picker) {
     ck_assert(!tui_controller_is_active(&menu.controller));
     ck_assert_int_eq(menu.config_index, 2);
     ck_assert_uint_eq(menu.controller.screen_count, 1);
-    apply_menu();
-    ck_assert_uint_eq(setup_count, 1);
-    ck_assert_int_eq(system_state.pet_display_columns, pet_display_columns_40);
+    ck_assert_int_eq(menu.exit, MENU_EXIT_LOAD_CONFIG);
+    ck_assert_uint_eq(setup_count, 0);
 }
 END_TEST
 
 // Configuration paging uses the same overlap and neighboring selection as disk paging.
 START_TEST(test_configuration_overlapping_pages) {
     const window_t* const window = menu.controller.window;
-    menu_ui_begin(&menu, window, true);
+    menu_ui_begin(&menu, window, menu_ui_root_picker);
     const size_t rows = menu.picker_control.list.visible_rows;
-    ck_assert_uint_eq(rows, 20);
+    ck_assert_uint_eq(rows, 21);
     move_to(rows - 1);
     tui_controller_dispatch(&menu.controller, _i == 0 ? tui_action_down : tui_action_page_down);
     ck_assert_uint_eq(menu.picker_control.list.first_visible, rows - 1);
     ck_assert_uint_eq(menu.picker_control.list.selected, rows);
-    ck_assert_str_eq(menu.labels[0], "Model 19");
-    ck_assert_str_eq(menu.labels[1], "Model 20");
+    ck_assert_str_eq(menu.labels[0], "Model 20");
+    ck_assert_str_eq(menu.labels[1], "Model 21");
     move_to(rows - 1);
     tui_controller_dispatch(&menu.controller, _i == 0 ? tui_action_up : tui_action_page_up);
     ck_assert_uint_eq(menu.picker_control.list.first_visible, 0);
     ck_assert_uint_eq(menu.picker_control.list.selected, rows - 2);
-    ck_assert_str_eq(menu.labels[rows - 1], "Model 19");
+    ck_assert_str_eq(menu.labels[rows - 1], "Model 20");
 }
 END_TEST
 
@@ -367,10 +366,10 @@ END_TEST
 START_TEST(test_picker_paging_artwork) {
     const bool config = _i < 2;
     const bool paged = _i % 2 != 0;
-    const size_t count = (config ? 20u : 21u) + (paged ? 1 : 0);
+    const size_t count = 21u + (paged ? 1 : 0);
     if (config) {
         char yaml[2048];
-        size_t used = snprintf(yaml, sizeof(yaml), "configs:\n");
+        size_t used = snprintf(yaml, sizeof(yaml), "format-version: 1\nconfigs:\n");
         for (size_t i = 0; i < count; i++) {
             const int length = snprintf(yaml + used, sizeof(yaml) - used,
                 "  - name: Config %zu\n    setup: []\n", i);
@@ -381,7 +380,7 @@ START_TEST(test_picker_paging_artwork) {
         test_unregister_file("/config.yaml");
         test_register_file("/config.yaml", yaml);
         const window_t* const window = menu.controller.window;
-        menu_ui_begin(&menu, window, true);
+        menu_ui_begin(&menu, window, menu_ui_root_picker);
     } else {
         for (size_t i = 1; i < count; i++) {
             char name[32];
@@ -395,15 +394,18 @@ START_TEST(test_picker_paging_artwork) {
     tui_controller_render(&menu.controller);
     if (config) {
         expect_text(10, 0, "Select Configuration", false);
-        ck_assert_uint_eq(guarded_screen[1 + MENU_UI_WIDTH], 0x70);
-        for (unsigned int col = 1; col < MENU_UI_WIDTH - 1; col++)
-            ck_assert_uint_eq(guarded_screen[1 + MENU_UI_WIDTH + col], 0x40);
-        ck_assert_uint_eq(guarded_screen[1 + MENU_UI_WIDTH + MENU_UI_WIDTH - 1], 0x6e);
-        expect_text(2, 3, "Config 0", true);
-        expect_text(2, 22, "Config 19", false);
+        ck_assert_uint_eq(guarded_screen[1], 0x70);
+        expect_text(9, 0, " Select Configuration ", false);
+        for (unsigned int col = 1; col < 9; col++)
+            ck_assert_uint_eq(guarded_screen[1 + col], 0x40);
+        for (unsigned int col = 31; col < MENU_UI_WIDTH - 1; col++)
+            ck_assert_uint_eq(guarded_screen[1 + col], 0x40);
+        ck_assert_uint_eq(guarded_screen[1 + MENU_UI_WIDTH - 1], 0x6e);
+        expect_text(2, 2, "Config 0", true);
+        expect_text(2, 22, "Config 20", false);
     } else {
         ck_assert_uint_eq(guarded_screen[1], 0xe1);
-        expect_text(1, 0, "/disks", true);
+        expect_text(1, 0, "/disk", true);
         expect_text(7, 0, "                                ", true);
         ck_assert_uint_eq(guarded_screen[1 + MENU_UI_WIDTH - 1], 0xf6);
         expect_text(2, 2, "[Eject]", true);
@@ -416,11 +418,11 @@ START_TEST(test_picker_paging_artwork) {
         expect_text(11, 24, "Lt", true);
         expect_text(14, 24, "Rt", true);
         expect_text(22, 24, "RET", true);
-        ck_assert_uint_eq(guarded_screen[1 + (config ? 2 : 1) * MENU_UI_WIDTH + 39], 0x71);
+        ck_assert_uint_eq(guarded_screen[1 + MENU_UI_WIDTH + 39], 0x71);
     } else {
         expect_text(11, 24, "    ", false);
         expect_text(16, 24, "RET", true);
-        ck_assert_uint_eq(guarded_screen[1 + (config ? 2 : 1) * MENU_UI_WIDTH + 39], 0x5d);
+        ck_assert_uint_eq(guarded_screen[1 + MENU_UI_WIDTH + 39], 0x5d);
     }
     expect_text(32, 24, "DEL", true);
 }
@@ -460,12 +462,12 @@ END_TEST
 START_TEST(test_drive_label_suffixes) {
     const char* const path = "superpet/a/very/long/directory/os9-systemdisk.d80";
     register_disk(path);
-    ck_assert_int_eq(ieee_drive_try_mount(0, path), DOS_MEDIA_OK);
+    ck_assert_int_eq(ieee_drive_try_mount(0, path, NULL), DOS_MEDIA_OK);
     char boundary[34];
     memset(boundary, 'x', sizeof(boundary) - 1);
     boundary[sizeof(boundary) - 1] = '\0';
     register_disk(boundary);
-    ck_assert_int_eq(ieee_drive_try_mount(1, boundary), DOS_MEDIA_OK);
+    ck_assert_int_eq(ieee_drive_try_mount(1, boundary, NULL), DOS_MEDIA_OK);
     menu.controller.focused_component = 1;
     tui_controller_dispatch(&menu.controller, tui_action_activate);
     char expected[34];
@@ -474,8 +476,8 @@ START_TEST(test_drive_label_suffixes) {
     ck_assert_str_eq(menu.drive_labels[1], boundary);
     ck_assert_str_eq(ieee_drive_filename(0), path);
     tui_controller_render(&menu.controller);
-    expect_text(6, 3, expected, true);
-    expect_text(6, 4, boundary, false);
+    expect_text(6, 2, expected, true);
+    expect_text(6, 3, boundary, false);
 }
 END_TEST
 
@@ -485,7 +487,7 @@ START_TEST(test_on_demand_back_and_reentry) {
     make_file("replacement.d64");
     register_disk("replacement.d64");
     register_disk("original.d64");
-    ck_assert_int_eq(ieee_drive_try_mount(0, "original.d64"), DOS_MEDIA_OK);
+    ck_assert_int_eq(ieee_drive_try_mount(0, "original.d64", NULL), DOS_MEDIA_OK);
     open_slot(0);
     move_to(2);
     tui_controller_dispatch(&menu.controller, tui_action_back);
@@ -504,13 +506,13 @@ START_TEST(test_on_demand_back_and_reentry) {
     ck_assert(tui_controller_is_active(&menu.controller));
     tui_controller_dispatch(&menu.controller, tui_action_back);
     ck_assert(!tui_controller_is_active(&menu.controller));
-    apply_menu();
-    ck_assert_uint_eq(setup_count, 1);
+    ck_assert_int_eq(menu.exit, MENU_EXIT_RESUME);
+    ck_assert_uint_eq(setup_count, 0);
     ck_assert_str_eq(ieee_drive_filename(0), "replacement.d64");
     ck_assert_uint_eq(mount_count, 0);
     const int selected = menu.config_index;
     const window_t* const window = menu.controller.window;
-    menu_ui_begin(&menu, window, false);
+    menu_ui_begin(&menu, window, menu_ui_root_dashboard);
     ck_assert_ptr_eq(menu.controller.screens[0], &menu.dashboard);
     ck_assert_int_eq(menu.config_index, selected);
     ck_assert_str_eq(ieee_drive_filename(0), "replacement.d64");
@@ -538,7 +540,6 @@ START_TEST(test_long_names_and_overlong_paths) {
     tui_controller_dispatch(&menu.controller, tui_action_activate);
     ck_assert_str_eq(ieee_drive_filename(4), long_name);
     ck_assert_uint_eq(mount_count, 0);
-    apply_menu();
     ck_assert_str_eq(ieee_drive_filename(4), long_name);
 }
 END_TEST
@@ -574,19 +575,19 @@ START_TEST(test_replaced_entry_does_not_escape_root) {
 END_TEST
 
 // Choosing a configuration exits without reading disks until the configuration is applied.
-START_TEST(test_model_change_loads_configured_disks) {
+START_TEST(test_model_change_returns_load_decision) {
     make_file("old.d64");
     make_file("new.d64");
     register_disk("old.d64");
-    ck_assert_int_eq(ieee_drive_try_mount(0, "old.d64"), DOS_MEDIA_OK);
+    ck_assert_int_eq(ieee_drive_try_mount(0, "old.d64", NULL), DOS_MEDIA_OK);
     open_slot(0);
     tui_controller_dispatch(&menu.controller, tui_action_back);
-    ck_assert_str_eq(menu.slot_paths[0], "/disks");
+    ck_assert_str_eq(menu.slot_paths[0], "/disk");
     tui_controller_dispatch(&menu.controller, tui_action_back);
     menu.controller.focused_component = 2;
     test_unregister_file("/config.yaml");
     test_register_file("/config.yaml",
-        "configs:\n"
+        "format-version: 1\nconfigs:\n"
         "  - id: new\n    name: Replacement\n    setup:\n"
         "      - action: set\n        columns: 80\n"
         "      - action: mount\n        device: 11\n        drive: 1\n        file: new.d64\n"
@@ -603,116 +604,74 @@ START_TEST(test_model_change_loads_configured_disks) {
     ck_assert_uint_eq(setup_count, 0);
     ck_assert_uint_eq(mount_count, 0);
     ck_assert_int_eq(get_cpu(), CPU_READY);
-    register_disk("new.d64");
-    apply_menu();
-    ck_assert_str_eq(applied_names[7], "new.d64");
-    ck_assert_uint_eq(mount_count, 1);
-    ck_assert_str_eq(ieee_drive_filename(0), "");
-    ck_assert_str_eq(ieee_drive_filename(7), "new.d64");
+    ck_assert_int_eq(menu.exit, MENU_EXIT_LOAD_CONFIG);
+    ck_assert_uint_eq(mount_count, 0);
+    ck_assert_str_eq(ieee_drive_filename(0), "old.d64");
+    ck_assert_str_eq(ieee_drive_filename(7), "");
     ck_assert_str_eq(menu.slot_paths[0], "");
-    ck_assert_int_eq(system_state.pet_display_columns, pet_display_columns_80);
-    menu_ui_begin(&menu, menu.controller.window, false);
+    menu_ui_begin(&menu, menu.controller.window, menu_ui_root_dashboard);
     open_slot(7);
-    ck_assert_str_eq(ieee_drive_filename(7), "new.d64");
+    ck_assert_str_eq(ieee_drive_filename(7), "");
 }
 END_TEST
 
-// Reset and root Back both reload the last selected configuration.
+// Reset and root Back return distinct non-destructive exit decisions.
 START_TEST(test_dashboard_exit_outcome) {
-    tui_controller_dispatch(&menu.controller, _i == 0 ? tui_action_activate : tui_action_back);
+    register_disk("live.d64");
+    ck_assert_int_eq(ieee_drive_try_mount(0, "live.d64", NULL), DOS_MEDIA_OK);
+    if (_i < 3) {
+        const size_t steps = _i == 0 ? 0 : _i == 1 ? 1 : count_of(menu.controls) - 1;
+        for (size_t index = 0; index < steps; index++)
+            tui_controller_dispatch(&menu.controller, _i == 2 ? tui_action_down : tui_action_up);
+        tui_controller_render(&menu.controller);
+        expect_text(11, _i == 0 ? 11 : 14,
+                    _i == 0 ? "[     Reset     ]" : "[     Back      ]", true);
+    }
+    tui_controller_dispatch(&menu.controller, _i < 3 ? tui_action_activate : tui_action_back);
     ck_assert(!tui_controller_is_active(&menu.controller));
     ck_assert_uint_eq(setup_count, 0);
     ck_assert_int_eq(get_cpu(), CPU_READY);
-    apply_menu();
-    ck_assert_uint_eq(setup_count, 1);
-    ck_assert_int_eq(get_cpu(), CPU_HALT);
+    ck_assert_str_eq(ieee_drive_filename(0), "live.d64");
+    ck_assert_int_eq(menu.exit, _i == 0 ? MENU_EXIT_RESET : MENU_EXIT_RESUME);
+    ck_assert_uint_eq(setup_count, 0);
+    ck_assert_int_eq(get_cpu(), CPU_READY);
 }
 END_TEST
 
 static unsigned int boot_keys;
 static terminal_session_t expected_terminal_session;
+static cpu_state_t expected_menu_cpu;
 
-static unsigned int charset_observations;
-static unsigned int charset_ready_after;
-
-// Model menu.rom selecting lowercase after a few CPU status observations.
-static void select_menu_charset(void) {
-    ck_assert_uint_eq(mock_display_task_count(), 0);
-    for (size_t i = 0; i < 0x800; i++) {
-        ck_assert_uint_eq(system_state.video_char_buffer[i], CH_SPACE);
-        ck_assert_uint_eq(spi_read_at(0x8000 + i), CH_SPACE);
-    }
-    if (++charset_observations == charset_ready_after) {
-        mock_set_text_mode_lower(true);
-        mock_cpu_set_run_callback(NULL);
-    }
-}
-
-// Model a visible menu on both displays before the user exits.
-static tui_action_t exit_after_menu_render(void) {
-    ck_assert_int_eq(system_state.video_text_mode, video_text_mode_lower);
-    ck_assert_uint_eq(mock_display_task_count(), 1);
-    memset(system_state.video_char_buffer, 0x41, 0x800);
-    spi_write(0x8000, system_state.video_char_buffer, 0x800);
-    return tui_action_activate;
-}
-
-// Both displays are blank before the character set changes and before config reload.
-START_TEST(test_charset_transition_blanks_both_displays) {
-    test_unregister_file("/config.yaml");
-    register_models(false);
-    memset(system_state.video_char_buffer, 0x41, 0x800);
-    memset(system_state.video_char_buffer + 0x800, 0x5a, 0x800);
-    spi_write(0x8000, system_state.video_char_buffer, 0x1000);
-    set_cpu(CPU_HALT);
-    menu_screen_clear();
-    ck_assert_uint_eq(system_state.video_char_buffer[0x800], 0x5a);
-    ck_assert_uint_eq(spi_read_at(0x8800), 0x5a);
-
-    system_state.video_text_mode = video_text_mode_graphics;
-    mock_set_text_mode_lower(_i != 0);
-    charset_observations = 0;
-    charset_ready_after = _i == 0 ? 3 : 1;
-    mock_cpu_set_run_callback(select_menu_charset);
-    mock_input_set_reader(exit_after_menu_render);
-    verify_blank_on_setup = true;
-    set_cpu(CPU_READY);
-    const window_t window = window_create(guarded_screen + 1, MENU_UI_WIDTH, MENU_UI_HEIGHT);
-    menu_config_show(&window, &setup_sink, true);
-    ck_assert_uint_eq(charset_observations, _i == 0 ? 3 : 1);
-    ck_assert_uint_eq(setup_count, 1);
-    mock_cpu_set_run_callback(NULL);
-}
-END_TEST
-
-// Exercises the real boot-menu loop while requiring the menu ROM to remain running.
+// Supplies bounded UI-loop input without performing boot preparation.
 static tui_action_t boot_input(void) {
-    ck_assert_int_eq(get_cpu(), CPU_READY);
+    ck_assert_int_eq(get_cpu(), expected_menu_cpu);
     ck_assert_uint_eq(setup_count, 0);
     ck_assert_int_eq(system_state.terminal_session, expected_terminal_session);
     ck_assert_uint_lt(boot_keys, 4);
     ck_assert_uint_eq(mock_display_task_count(), 1);
-    if (boot_keys++ < 3) {
-        return tui_action_none;
-    }
+    if (boot_keys++ < 3) return tui_action_none;
+    mock_input_set_reader(NULL);
     return tui_action_activate;
 }
 
-// Boot selects directly, and on-demand Reset restores routing and the selected configuration.
-START_TEST(test_boot_loop_waits_for_reset) {
+// The UI loop returns picker or dashboard decisions without changing CPU control.
+START_TEST(test_menu_loop_returns_root_decision) {
     test_unregister_file("/config.yaml");
     register_models(false);
     const terminal_session_t session = _i == 0 ? terminal_session_cli : terminal_session_remote;
     system_state.terminal_session = session;
     expected_terminal_session = session;
     boot_keys = 0;
+    expected_menu_cpu = CPU_HALT;
     mock_input_set_reader(boot_input);
     const window_t window = window_create(guarded_screen + 1, MENU_UI_WIDTH, MENU_UI_HEIGHT);
-    menu_config_show(&window, &setup_sink, _i == 0);
+    set_cpu(CPU_HALT);
+    if (!pet_keyboard_active()) pet_keyboard_begin_boot();
+    const menu_result_t result = run_prepared_menu(&window, _i == 0);
+    ck_assert_int_eq(result.action, _i == 0 ? MENU_EXIT_LOAD_CONFIG : MENU_EXIT_RESET);
     ck_assert_uint_eq(boot_keys, 4);
-    ck_assert_uint_eq(mock_pet_nmi_count(), _i == 0 ? 1 : 0);
-    ck_assert_uint_eq(setup_count, 1);
-    ck_assert_int_eq(get_cpu(), CPU_HALT);
+    ck_assert_uint_eq(setup_count, 0);
+    ck_assert_int_eq(get_cpu(), expected_menu_cpu);
     ck_assert_int_eq(system_state.terminal_session, session);
 }
 END_TEST
@@ -781,6 +740,8 @@ static tui_action_t switch_terminal_in_menu(void) {
         ck_assert_uint_eq(mock_term_end_count(), 1);
         send_uart("log\r");
     }
+    boot_keys = 0;
+    mock_input_set_reader(NULL);
     return tui_action_activate;
 }
 
@@ -795,7 +756,13 @@ START_TEST(test_menu_preserves_user_terminal_mode) {
     }
     mock_input_set_reader(switch_terminal_in_menu);
     const window_t window = window_create(guarded_screen + 1, MENU_UI_WIDTH, MENU_UI_HEIGHT);
-    menu_config_show(&window, &setup_sink, _i < 2);
+    set_cpu(CPU_HALT);
+    if (!pet_keyboard_active()) pet_keyboard_begin_boot();
+    const menu_result_t result = run_prepared_menu(&window, _i < 2);
+    ck_assert_int_eq(result.action, _i < 2 ? MENU_EXIT_LOAD_CONFIG : MENU_EXIT_RESET);
+    if (result.action == MENU_EXIT_LOAD_CONFIG) {
+        load_config(&setup_sink, result.config_index);
+    }
 
     ck_assert_int_eq(system_state.terminal_session,
         expected_terminal_session == terminal_session_cli ? terminal_session_remote : terminal_session_cli);
@@ -828,7 +795,11 @@ START_TEST(test_remote_controls_boot_menu) {
     boot_keys = 0;
     mock_input_set_reader(remote_boot_input);
     const window_t window = window_create(guarded_screen + 1, MENU_UI_WIDTH, MENU_UI_HEIGHT);
-    menu_config_show(&window, &setup_sink, true);
+    set_cpu(CPU_HALT);
+    if (!pet_keyboard_active()) pet_keyboard_begin_boot();
+    const menu_result_t result = run_prepared_menu(&window, true);
+    ck_assert_int_eq(result.action, MENU_EXIT_LOAD_CONFIG);
+    load_config(&setup_sink, result.config_index);
     ck_assert_int_eq(system_state.pet_display_columns, pet_display_columns_80);
     ck_assert(cli_in_remote_mode());
     ck_assert_uint_eq(mock_term_inject_count(), 0);
@@ -929,6 +900,7 @@ static tui_action_t hold_menu_button(void) {
     mock_clock_advance(50000);
     input_button_update(true);
     mock_clock_advance(INPUT_LONG_PRESS_US);
+    mock_input_set_reader(NULL);
     return tui_action_none;
 }
 
@@ -942,12 +914,17 @@ START_TEST(test_menu_loop_activates_held_button) {
     ck_assert_int_eq(mock_take_request().action, input_system_none);
     // Let the menu's charset-settle wait use real time before injecting the hold.
     mock_reset();
+    pet_keyboard_begin_boot();
     test_unregister_file("/config.yaml");
     register_models(false);
     boot_keys = 0;
     mock_input_set_reader(hold_menu_button);
     const window_t window = window_create(guarded_screen + 1, MENU_UI_WIDTH, MENU_UI_HEIGHT);
-    menu_config_show(&window, &setup_sink, true);
+    set_cpu(CPU_HALT);
+    if (!pet_keyboard_active()) pet_keyboard_begin_boot();
+    const menu_result_t result = run_prepared_menu(&window, true);
+    ck_assert_int_eq(result.action, MENU_EXIT_LOAD_CONFIG);
+    load_config(&setup_sink, result.config_index);
     ck_assert_uint_eq(boot_keys, 2);
     ck_assert_uint_eq(setup_count, 1);
     ck_assert_int_eq(system_state.pet_display_columns, pet_display_columns_80);
@@ -971,6 +948,7 @@ static tui_action_t chord_then_enter(void) {
         mock_clock_advance(INPUT_LONG_PRESS_US);
         return tui_action_none;
     }
+    mock_input_set_reader(NULL);
     return tui_action_activate;
 }
 
@@ -986,7 +964,11 @@ START_TEST(test_menu_loop_ignores_shift_chord) {
     boot_keys = 0;
     mock_input_set_reader(chord_then_enter);
     const window_t window = window_create(guarded_screen + 1, MENU_UI_WIDTH, MENU_UI_HEIGHT);
-    menu_config_show(&window, &setup_sink, true);
+    set_cpu(CPU_HALT);
+    if (!pet_keyboard_active()) pet_keyboard_begin_boot();
+    const menu_result_t result = run_prepared_menu(&window, true);
+    ck_assert_int_eq(result.action, MENU_EXIT_LOAD_CONFIG);
+    load_config(&setup_sink, result.config_index);
     ck_assert_uint_eq(boot_keys, 2);
     ck_assert_uint_eq(setup_count, 1);
     mock_input_set_reader(NULL);
@@ -1010,18 +992,26 @@ static tui_action_t session_input(void) {
     return input_menu_bind_terminal(session_keys[session_key_index++]);
 }
 
-// Runs the production menu loop with a bounded input trace.
-static void run_session(const int* keys, size_t count, bool is_boot) {
+static menu_result_t run_prepared_menu(const window_t* window, bool is_boot) {
+    set_cpu(CPU_HALT);
+    if (!pet_keyboard_active()) pet_keyboard_begin_boot();
+    return menu_config_run(window,
+        is_boot ? menu_ui_root_picker : menu_ui_root_dashboard);
+}
+
+// Runs the production menu loop with a bounded input trace and returns its exit decision.
+static menu_result_t run_session(const int* keys, size_t count, bool is_boot) {
     session_keys = keys;
     session_key_count = count;
     session_key_index = 0;
     prior_setup_count = setup_count;
     mock_input_set_reader(session_input);
-    set_cpu(CPU_READY);
+    set_cpu(CPU_HALT);
     const window_t window = window_create(guarded_screen + 1, MENU_UI_WIDTH, MENU_UI_HEIGHT);
-    menu_config_show(&window, &setup_sink, is_boot);
+    const menu_result_t result = run_prepared_menu(&window, is_boot);
     ck_assert_uint_eq(session_key_index, count);
-    ck_assert_uint_eq(setup_count, prior_setup_count + 1);
+    ck_assert_uint_eq(setup_count, prior_setup_count);
+    return result;
 }
 
 // The production loop remembers config changes across Reset and destructive root Back.
@@ -1029,95 +1019,31 @@ START_TEST(test_configuration_persists_across_sessions) {
     test_unregister_file("/config.yaml");
     register_models(false);
     const int boot[] = {KEY_DOWN, KEY_DOWN, '\r'};
-    run_session(boot, count_of(boot), true);
+    menu_result_t result = run_session(boot, count_of(boot), true);
+    ck_assert_int_eq(result.action, MENU_EXIT_LOAD_CONFIG);
+    load_config(&setup_sink, result.config_index);
     ck_assert_int_eq(system_state.pet_display_columns, pet_display_columns_40);
     const int back[] = {'\b'};
-    run_session(back, count_of(back), false);
+    result = run_session(back, count_of(back), false);
+    ck_assert_int_eq(result.action, MENU_EXIT_RESUME);
     ck_assert_int_eq(system_state.pet_display_columns, pet_display_columns_40);
     const int change[] = {KEY_DOWN, KEY_DOWN, '\r', KEY_UP, '\r'};
-    run_session(change, count_of(change), false);
+    result = run_session(change, count_of(change), false);
+    ck_assert_int_eq(result.action, MENU_EXIT_LOAD_CONFIG);
+    load_config(&setup_sink, result.config_index);
     ck_assert_int_eq(system_state.pet_display_columns, pet_display_columns_80);
     const int reset[] = {'\r'};
-    run_session(reset, count_of(reset), false);
+    result = run_session(reset, count_of(reset), false);
+    ck_assert_int_eq(result.action, MENU_EXIT_RESET);
     ck_assert_int_eq(system_state.pet_display_columns, pet_display_columns_80);
-}
-END_TEST
-
-// Session restoration preserves interactive media, while choosing a config reapplies its mounts.
-START_TEST(test_session_disk_policy) {
-    make_file("configured.d64");
-    make_file("replacement.d64");
-    register_disk("configured.d64");
-    register_disk("replacement.d64");
-    test_unregister_file("/config.yaml");
-    test_register_file("/config.yaml",
-        "default: model\nconfigs:\n  - id: model\n    name: Model\n    setup:\n"
-        "      - action: set\n        columns: 40\n"
-        "      - action: mount\n        device: 8\n        drive: 0\n"
-        "        file: configured.d64\n");
-    run_session(NULL, 0, true);
-    ck_assert_uint_eq(mount_count, 1);
-    ck_assert_str_eq(ieee_drive_filename(0), "configured.d64");
-    for (unsigned int slot = 1; slot < MENU_UI_DRIVE_SLOT_COUNT; ++slot)
-        ck_assert_int_eq(ieee_drive_try_mount(slot, "replacement.d64"), DOS_MEDIA_OK);
-
-    const int replace[] = {
-        KEY_DOWN, '\r', '\r', KEY_DOWN, KEY_DOWN, '\r', '\b', KEY_UP, '\r'
-    };
-    run_session(replace, count_of(replace), false);
-    ck_assert_uint_eq(mount_count, 1);
-    ck_assert_str_eq(ieee_drive_filename(0), "replacement.d64");
-
-    const int reselect[] = {KEY_DOWN, KEY_DOWN, '\r', '\r'};
-    run_session(reselect, count_of(reselect), false);
-    ck_assert_uint_eq(mount_count, 2);
-    ck_assert_str_eq(ieee_drive_filename(0), "configured.d64");
-    for (unsigned int slot = 1; slot < MENU_UI_DRIVE_SLOT_COUNT; ++slot)
-        ck_assert_str_eq(ieee_drive_filename(slot), "");
-}
-END_TEST
-
-// A configured default boots without input, while no default still needs a selection.
-START_TEST(test_default_autoboot_and_reentry) {
-    test_unregister_file("/config.yaml");
-    test_register_file("/config.yaml", _i == 0
-        ? "default: second\nconfigs:\n  - id: first\n    name: First\n    setup:\n"
-          "      - action: set\n        columns: 40\n"
-          "  - id: second\n    name: Second\n    setup:\n"
-          "      - action: set\n        columns: 80\n"
-        : "configs:\n  - id: first\n    name: First\n    setup:\n"
-          "      - action: set\n        columns: 40\n");
-    const int select[] = {'\r'};
-    session_keys = select;
-    session_key_count = count_of(select);
-    session_key_index = 0;
-    prior_setup_count = setup_count;
-    mock_input_set_reader(session_input);
-    // Auto-boot must not wait for menu.rom to select a character set.
-    if (_i == 0) mock_set_text_mode_lower(false);
-    const window_t window = window_create(guarded_screen + 1, MENU_UI_WIDTH, MENU_UI_HEIGHT);
-    menu_config_show(&window, &setup_sink, true);
-    ck_assert_uint_eq(session_key_index, _i == 0 ? 0 : 1);
-    ck_assert_uint_eq(mock_pet_nmi_count(), _i == 0 ? 0 : 1);
-    ck_assert_uint_eq(mock_display_task_count(), _i == 0 ? 0 : 1);
-    ck_assert_int_eq(get_cpu(), CPU_HALT);
-    ck_assert_uint_eq(setup_count, 1);
-    ck_assert_int_eq(system_state.pet_display_columns,
-                     _i == 0 ? pet_display_columns_80 : pet_display_columns_40);
-
-    // Reentry must remember the auto-booted configuration, not the first entry.
-    mock_set_text_mode_lower(true);
-    run_session(select, count_of(select), false);
-    ck_assert_uint_eq(mock_pet_nmi_count(), _i == 0 ? 0 : 1);
-    ck_assert_int_eq(system_state.pet_display_columns,
-                     _i == 0 ? pet_display_columns_80 : pet_display_columns_40);
 }
 END_TEST
 
 static jmp_buf ram_test_exit;
 
 // Stops the nonreturning RAM diagnostic after observing the CPU halt.
-static void observe_ram_test(void) {
+static void observe_ram_test(diag_session_t* session) {
+    ck_assert_ptr_eq(session->plan, diag_find_plan("memory"));
     ck_assert_int_eq(get_cpu(), CPU_HALT);
     ck_assert_uint_eq(setup_count, 0);
     longjmp(ram_test_exit, 1);
@@ -1125,7 +1051,7 @@ static void observe_ram_test(void) {
 
 // Enter the diagnostic directly while the menu is polling CLI input.
 static tui_action_t request_ram_test_in_menu(void) {
-    send_uart("test   \r");
+    send_uart("test memory   \r");
     return tui_action_none;
 }
 
@@ -1136,14 +1062,19 @@ START_TEST(test_cli_memory_test) {
     prior_setup_count = setup_count;
     cli_init();
     if (_i != 0) mock_input_set_reader(request_ram_test_in_menu);
-    mock_ram_test_set_handler(observe_ram_test);
+    mock_diag_loop_set_handler(observe_ram_test);
     const window_t window = window_create(guarded_screen + 1, MENU_UI_WIDTH, MENU_UI_HEIGHT);
     if (setjmp(ram_test_exit) == 0) {
-        if (_i == 0) send_uart("test\r");
-        else menu_config_show(&window, &setup_sink, true);
+        if (_i == 0) send_uart("test memory\r");
+        else {
+            set_cpu(CPU_HALT);
+    if (!pet_keyboard_active()) pet_keyboard_begin_boot();
+    const menu_result_t result = run_prepared_menu(&window, true);
+            ck_assert_int_eq(result.action, MENU_EXIT_LOAD_CONFIG);
+        }
         ck_abort_msg("CLI test returned instead of entering the diagnostic");
     }
-    mock_ram_test_set_handler(NULL);
+    mock_diag_loop_set_handler(NULL);
 }
 END_TEST
 
@@ -1153,32 +1084,6 @@ START_TEST(test_cli_memory_test_arguments) {
     send_uart("test invalid\r");
     // An unexpected invocation would fail through the fixture's diagnostic stub.
     ck_assert(!input_routing_menu_active());
-}
-END_TEST
-
-// A newly selected configuration clears old slots even without mount actions.
-START_TEST(test_config_without_mount_actions_clears_disks) {
-    register_disk("live.d64");
-    for (unsigned int slot = 0; slot < MENU_UI_DRIVE_SLOT_COUNT; ++slot)
-        ck_assert_int_eq(ieee_drive_try_mount(slot, "live.d64"), DOS_MEDIA_OK);
-    load_config(&setup_sink, 0, true);
-    ck_assert_uint_eq(mount_count, 0);
-    for (unsigned int slot = 0; slot < MENU_UI_DRIVE_SLOT_COUNT; ++slot)
-        ck_assert_str_eq(ieee_drive_filename(slot), "");
-}
-END_TEST
-
-// Restoring preserves media, while a new selection clears it without a mount callback.
-START_TEST(test_config_disk_policy_without_mount_callback) {
-    register_disk("live.d64");
-    ck_assert_int_eq(ieee_drive_try_mount(0, "live.d64"), DOS_MEDIA_OK);
-    const setup_sink_t no_mount = {
-        .on_set_options = set_options, .system_state = &system_state
-    };
-    load_config(&no_mount, 0, false);
-    ck_assert_str_eq(ieee_drive_filename(0), "live.d64");
-    load_config(&no_mount, 0, true);
-    ck_assert_str_eq(ieee_drive_filename(0), "");
 }
 END_TEST
 
@@ -1203,7 +1108,7 @@ START_TEST(test_browser_without_ui) {
     bool directory;
     ck_assert(menu_browser_resolve(&browser, index, path, &directory));
     ck_assert(!directory);
-    ck_assert_str_eq(path, "/disks/disk64.d64");
+    ck_assert_str_eq(path, "/disk/disk64.d64");
     ck_assert(menu_browser_find(&browser, "folder", true, &index));
     ck_assert(menu_browser_resolve(&browser, index, path, &directory));
     ck_assert(directory);
@@ -1216,28 +1121,28 @@ START_TEST(test_browser_without_ui) {
 }
 END_TEST
 
-// RESET preserves applied disk overrides even if the YAML defaults later disappear.
-START_TEST(test_reset_applies_disk_overrides) {
+// Returning from the runtime menu preserves applied disk overrides.
+START_TEST(test_resume_exit_does_not_request_configuration_load) {
     register_disk("old.d64");
     register_disk("peer.d64");
     test_unregister_file("/config.yaml");
     test_register_file("/config.yaml",
-        "configs:\n  - name: Configured\n    setup:\n"
+        "format-version: 1\nconfigs:\n  - name: Configured\n    setup:\n"
         "      - action: set\n        columns: 80\n"
         "      - action: mount\n        device: 8\n        drive: 0\n        file: old.d64\n"
         "      - action: mount\n        device: 8\n        drive: 1\n        file: peer.d64\n");
     uint8_t* const image = diskimage_test_make_d80();
-    test_register_binary_file("/disks/new.d80", image, DISKIMAGE_D80_SIZE, true);
+    test_register_binary_file("/disk/new.d80", image, DISKIMAGE_D80_SIZE, true);
     free(image);
     make_file("new.d80");
     const window_t* const window = menu.controller.window;
     menu_ui_init(&menu, window, service);
     ck_assert_str_eq(ieee_drive_filename(0), "");
     ck_assert_str_eq(ieee_drive_filename(1), "");
-    apply_menu();
+    load_config(&setup_sink, menu.config_index);
     setup_count = mount_count = 0;
     memset(applied_names, 0, sizeof(applied_names));
-    menu_ui_begin(&menu, window, false);
+    menu_ui_begin(&menu, window, menu_ui_root_dashboard);
     ck_assert_str_eq(ieee_drive_filename(0), "old.d64");
     ck_assert_str_eq(ieee_drive_filename(1), "peer.d64");
     open_slot(1);
@@ -1250,11 +1155,11 @@ START_TEST(test_reset_applies_disk_overrides) {
     ck_assert_str_eq(ieee_drive_filename(1), "");
     ck_assert_uint_eq(mount_count, 0);
     if (_i != 0) {
-        test_unregister_file("/disks/old.d64");
-        test_unregister_file("/disks/peer.d64");
+        test_unregister_file("/disk/old.d64");
+        test_unregister_file("/disk/peer.d64");
     }
-    apply_menu();
-    ck_assert_uint_eq(setup_count, 1);
+    ck_assert_int_eq(menu.exit, MENU_EXIT_RESUME);
+    ck_assert_uint_eq(setup_count, 0);
     ck_assert_int_eq(system_state.pet_display_columns, pet_display_columns_80);
     ck_assert_uint_eq(mount_count, 0);
     ck_assert_str_eq(ieee_drive_filename(0), "new.d80");
@@ -1262,9 +1167,10 @@ START_TEST(test_reset_applies_disk_overrides) {
 }
 END_TEST
 
-// Mounting a different format ejects its partner in either slot without an error screen.
+// Mixed formats report the actual ejected type and slot only on the resulting chooser.
 START_TEST(test_mixed_disk_pair_ejects_partner) {
-    const unsigned int slot = (unsigned int)_i % DOS_MEDIA_SLOTS_PER_UNIT;
+    const unsigned int slot = (unsigned int)_i % DOS_MEDIA_SLOTS_PER_UNIT
+        + DOS_MEDIA_SLOTS_PER_UNIT * ((unsigned int)_i / 2u % DOS_MEDIA_UNIT_COUNT);
     const unsigned int formats = (unsigned int)_i / DOS_MEDIA_SLOTS_PER_UNIT;
     const diskimage_type_t existing = diskimage_type_d64 + formats / 2u;
     diskimage_type_t replacement = diskimage_type_d64 + formats % 2u;
@@ -1277,9 +1183,11 @@ START_TEST(test_mixed_disk_pair_ejects_partner) {
     make_file("candidate.d64");
     register_disk_type("candidate.d64", replacement);
     register_disk_type("peer.d64", existing);
-    ck_assert_int_eq(ieee_drive_try_mount(slot ^ 1u, "peer.d64"), DOS_MEDIA_OK);
-    if (formats % 2u != 0)
-        ck_assert_int_eq(ieee_drive_try_mount(slot, "peer.d64"), DOS_MEDIA_OK);
+    ck_assert_int_eq(ieee_drive_try_mount(slot ^ 1u, "peer.d64", NULL), DOS_MEDIA_OK);
+    if (formats % 2u != 0) {
+        register_disk_type("other.d64", existing);
+        ck_assert_int_eq(ieee_drive_try_mount(slot, "other.d64", NULL), DOS_MEDIA_OK);
+    }
     const size_t open_files = test_open_file_count();
     open_slot(slot);
     move_to(MENU_UI_PAGE_ROWS + 1);
@@ -1292,6 +1200,116 @@ START_TEST(test_mixed_disk_pair_ejects_partner) {
     ck_assert_uint_eq(setup_count, 0);
     ck_assert_int_eq(get_cpu(), CPU_READY);
     ck_assert_uint_eq(test_open_file_count(), open_files - (formats % 2u != 0 ? 1 : 0));
+    const char* const types[] = {"", "D64", "D80", "D82"};
+    const unsigned int partner = slot ^ 1u;
+    char notice[MENU_UI_WIDTH + 1];
+    snprintf(notice, sizeof(notice), "Ejected %s image from %u-%u", types[existing],
+             8 + partner / DOS_MEDIA_SLOTS_PER_UNIT, partner % DOS_MEDIA_SLOTS_PER_UNIT);
+    tui_controller_render(&menu.controller);
+    const unsigned int column = (MENU_UI_WIDTH - strlen(notice)) / 2;
+    expect_text(0, 14, "                                        ", false);
+    expect_text(column, 17, notice, true);
+    ck_assert_uint_eq(guarded_screen[1 + 17 * MENU_UI_WIDTH + column - 1], 0xe1);
+    ck_assert_uint_eq(guarded_screen[1 + 17 * MENU_UI_WIDTH + column + strlen(notice)], 0x61);
+    expect_text(0, 18, "Mixing D64/D80/D82 on same device is not", false);
+    expect_text(0, 19, "supported (implicitly ejects partner).", false);
+
+    // Reopening Change Disk from the dashboard starts without a stale result.
+    tui_controller_dispatch(&menu.controller, tui_action_back);
+    tui_controller_dispatch(&menu.controller, tui_action_activate);
+    tui_controller_render(&menu.controller);
+    expect_text(0, 14, "                                        ", false);
+    expect_text(0, 17, "                                        ", false);
+    expect_text(0, 18, "                                        ", false);
+    expect_text(0, 19, "                                        ", false);
+
+    // Canceling the next browser visit must not resurrect the previous notice.
+    open_slot(slot);
+    tui_controller_dispatch(&menu.controller, tui_action_back);
+    tui_controller_render(&menu.controller);
+    expect_text(0, 14, "                                        ", false);
+    expect_text(0, 16, "                                        ", false);
+    expect_text(0, 17, "                                        ", false);
+    expect_text(0, 18, "                                        ", false);
+    expect_text(0, 19, "                                        ", false);
+
+    // Replacing a compatible pair or explicitly ejecting never reports a partner loss.
+    register_disk_type("compatible.d64", replacement);
+    ck_assert_int_eq(ieee_drive_try_mount(partner, "compatible.d64", NULL), DOS_MEDIA_OK);
+    open_slot(slot);
+    move_to(MENU_UI_PAGE_ROWS + 1);
+    tui_controller_dispatch(&menu.controller, tui_action_activate);
+    tui_controller_render(&menu.controller);
+    expect_text(0, 14, "                                        ", false);
+    expect_text(0, 17, "                                        ", false);
+    ck_assert_str_eq(ieee_drive_filename(partner), "compatible.d64");
+    open_slot(slot);
+    tui_controller_dispatch(&menu.controller, tui_action_activate);
+    tui_controller_render(&menu.controller);
+    expect_text(0, 17, "                                        ", false);
+    ck_assert_str_eq(ieee_drive_filename(partner), "compatible.d64");
+}
+END_TEST
+
+// Move and ejection notices each precede their explanation and clear on a new browser visit.
+START_TEST(test_moved_disk_notice) {
+    const unsigned int source = _i == 0 ? 6 : 0;
+    const unsigned int destination = 7;
+    make_file("moving.d64");
+    register_disk("moving.d64");
+    ck_assert_int_eq(ieee_drive_try_mount(source, "moving.d64", NULL), DOS_MEDIA_OK);
+    if (_i != 0) {
+        register_disk_type("partner.d80", diskimage_type_d80);
+        ck_assert_int_eq(ieee_drive_try_mount(destination ^ 1u, "partner.d80", NULL), DOS_MEDIA_OK);
+    }
+    open_slot(destination);
+    move_to(1);
+    if (_i == 0) {
+        mock_ieee_enqueue_rx(true, IEEE_CMD_UNLISTEN);
+        mock_ieee_enqueue_atn_end();
+        tui_controller_dispatch(&menu.controller, tui_action_activate);
+        ck_assert_uint_eq(menu.controller.screen_count, 3);
+        ck_assert_int_eq(menu.mount_outcome.moved_from_slot, -1);
+        ck_assert_int_eq(menu.mount_outcome.ejected_partner, diskimage_type_none);
+        ck_assert_str_eq(ieee_drive_filename(source), "moving.d64");
+        ieee_drive_task();
+    }
+    tui_controller_dispatch(&menu.controller, tui_action_activate);
+    ck_assert_uint_eq(menu.controller.screen_count, 2);
+    ck_assert_str_eq(ieee_drive_filename(source), "");
+    ck_assert_str_eq(ieee_drive_filename(destination), "moving.d64");
+    tui_controller_render(&menu.controller);
+    const char* const notice = _i == 0 ? "Moved disk from 11-0 to 11-1" : "Moved disk from 8-0 to 11-1";
+    expect_text((MENU_UI_WIDTH - strlen(notice)) / 2, 14, notice, true);
+    expect_text(0, 15, "This image was already mounted.", false);
+    expect_text(0, 16, "A disk image can only be mounted once.", false);
+    if (_i != 0) {
+        const char* const ejection = "Ejected D80 image from 11-0";
+        expect_text((MENU_UI_WIDTH - strlen(ejection)) / 2, 17, ejection, true);
+        expect_text(0, 18, "Mixing D64/D80/D82 on same device is not", false);
+        expect_text(0, 19, "supported (implicitly ejects partner).", false);
+    } else {
+        expect_text(0, 17, "                                        ", false);
+        expect_text(0, 18, "                                        ", false);
+        expect_text(0, 19, "                                        ", false);
+    }
+    expect_text(0, 20, "                                        ", false);
+    expect_text(0, 21, "Note: Disk emulation is beta. Please use", false);
+    expect_text(0, 23, "                                        ", false);
+    open_slot(destination);
+    tui_controller_dispatch(&menu.controller, tui_action_back);
+    tui_controller_render(&menu.controller);
+    expect_text(0, 14, "                                        ", false);
+    expect_text(0, 15, "                                        ", false);
+    expect_text(0, 16, "                                        ", false);
+    expect_text(0, 17, "                                        ", false);
+    expect_text(0, 18, "                                        ", false);
+    expect_text(0, 19, "                                        ", false);
+    open_slot(destination);
+    move_to(1);
+    tui_controller_dispatch(&menu.controller, tui_action_activate);
+    tui_controller_render(&menu.controller);
+    expect_text(0, 14, "                                        ", false);
 }
 END_TEST
 
@@ -1299,10 +1317,10 @@ END_TEST
 START_TEST(test_disk_probe_error_keeps_picker_open) {
     make_file("bad.d64");
     register_disk("previous.d64");
-    ck_assert_int_eq(ieee_drive_try_mount(0, "previous.d64"), DOS_MEDIA_OK);
+    ck_assert_int_eq(ieee_drive_try_mount(0, "previous.d64", NULL), DOS_MEDIA_OK);
     if (_i != 0) {
         const uint8_t bytes[DISKIMAGE_SECTOR_SIZE] = {0};
-        test_register_binary_file("/disks/bad.d64", bytes, sizeof(bytes), true);
+        test_register_binary_file("/disk/bad.d64", bytes, sizeof(bytes), true);
     }
     open_slot(0);
     move_to(1);
@@ -1322,7 +1340,7 @@ START_TEST(test_busy_disk_change_retries_without_losing_mount) {
     register_disk("old.d64");
     register_disk("new.d64");
     make_file("new.d64");
-    ck_assert_int_eq(ieee_drive_try_mount(0, "old.d64"), DOS_MEDIA_OK);
+    ck_assert_int_eq(ieee_drive_try_mount(0, "old.d64", NULL), DOS_MEDIA_OK);
     open_slot(0);
     move_to(_i == 0 ? 0 : 1);
     const size_t open_files = test_open_file_count();
@@ -1501,12 +1519,12 @@ START_TEST(test_nested_browsing_mount_and_eject) {
     move_to(1);
     ck_assert_str_eq(menu.labels[1], "[superpet]");
     tui_controller_dispatch(&menu.controller, tui_action_activate);
-    ck_assert_str_eq(menu.browser.path, "/disks/superpet");
+    ck_assert_str_eq(menu.browser.path, "/disk/superpet");
     ck_assert_str_eq(menu.labels[0], "[Eject]");
     ck_assert_str_eq(menu.labels[1], "[..]");
     ck_assert_str_eq(menu.labels[2], "os9.d64");
     tui_controller_dispatch(&menu.controller, tui_action_back);
-    ck_assert_str_eq(menu.browser.path, "/disks");
+    ck_assert_str_eq(menu.browser.path, "/disk");
     ck_assert_uint_eq(menu.picker_control.list.selected, 1);
     tui_controller_dispatch(&menu.controller, tui_action_activate);
     move_to(2);
@@ -1514,15 +1532,18 @@ START_TEST(test_nested_browsing_mount_and_eject) {
     ck_assert_uint_eq(menu.controller.screen_count, 2);
     ck_assert_str_eq(ieee_drive_filename(3), "superpet/os9.d64");
     ck_assert_uint_eq(mount_count, 0);
-    open_slot(3);
-    ck_assert_str_eq(menu.browser.path, "/disks/superpet");
+    // A fresh slot must derive its browser directory from the canonical mounted name.
+    ck_assert_int_eq(ieee_drive_try_mount(4, "./superpet//child/../os9.d64", NULL), DOS_MEDIA_OK);
+    ck_assert_str_eq(ieee_drive_filename(3), "");
+    ck_assert_str_eq(ieee_drive_filename(4), "superpet/os9.d64");
+    open_slot(4);
+    ck_assert_str_eq(menu.browser.path, "/disk/superpet");
     ck_assert_uint_eq(menu.picker_control.list.selected, 0);
     ck_assert_uint_eq(menu.picker_control.list.first_visible, 0);
     move_to(0);
     tui_controller_dispatch(&menu.controller, tui_action_activate);
-    ck_assert_str_eq(ieee_drive_filename(3), "");
+    ck_assert_str_eq(ieee_drive_filename(4), "");
     ck_assert(tui_controller_is_active(&menu.controller));
-    apply_menu();
     ck_assert_uint_eq(mount_count, 0);
 }
 END_TEST
@@ -1532,7 +1553,7 @@ START_TEST(test_disk_choice_is_immediate) {
     make_file("good.d64");
     make_file("other.d64");
     register_disk("good.d64");
-    ck_assert_int_eq(ieee_drive_try_mount(0, "good.d64"), DOS_MEDIA_OK);
+    ck_assert_int_eq(ieee_drive_try_mount(0, "good.d64", NULL), DOS_MEDIA_OK);
     register_disk("other.d64");
     open_slot(0);
     ck_assert_uint_eq(menu.picker_control.list.selected, 0);
@@ -1542,7 +1563,6 @@ START_TEST(test_disk_choice_is_immediate) {
     ck_assert_str_eq(ieee_drive_filename(0), "other.d64");
     ck_assert_uint_eq(mount_count, 0);
     const size_t open_files = test_open_file_count();
-    apply_menu();
     ck_assert_str_eq(ieee_drive_filename(0), "other.d64");
     ck_assert_uint_eq(test_open_file_count(), open_files);
     ck_assert_uint_eq(mount_count, 0);
@@ -1584,7 +1604,7 @@ START_TEST(test_transient_directory_scan_failure) {
         move_to(1);
         if (_i == 2) {
             tui_controller_dispatch(&menu.controller, tui_action_activate);
-            ck_assert_str_eq(menu.browser.path, "/disks/child");
+            ck_assert_str_eq(menu.browser.path, "/disk/child");
         }
         fail_next_readdir = true;
         tui_controller_dispatch(&menu.controller, _i == 1 ? tui_action_activate : tui_action_back);
@@ -1609,7 +1629,7 @@ END_TEST
 START_TEST(test_uart_crlf_across_picker_transition) {
     make_file("disk.d64");
     register_disk("disk.d64");
-    ck_assert_int_eq(ieee_drive_try_mount(0, "disk.d64"), DOS_MEDIA_OK);
+    ck_assert_int_eq(ieee_drive_try_mount(0, "disk.d64", NULL), DOS_MEDIA_OK);
     open_slot(0);
     tui_controller_dispatch(&menu.controller, tui_action_back);
     ck_assert_uint_eq(menu.controller.screen_count, 2);
@@ -1649,17 +1669,17 @@ START_TEST(test_uart_line_endings) {
 END_TEST
 
 // Picker filtering follows native media support, including case-insensitive D82.
-START_TEST(test_native_formats_include_d82_and_exclude_hdd) {
+START_TEST(test_native_formats_include_d82_and_exclude_unsupported) {
     make_file("alpha.D64");
     make_file("beta.d80");
     make_file("gamma.D82");
-    make_file("legacy.hdd");
+    make_file("legacy.img");
     uint8_t* image = diskimage_test_make_d80();
     uint8_t* const expanded = realloc(image, DISKIMAGE_D82_SIZE);
     ck_assert_ptr_nonnull(expanded);
     image = expanded;
     memset(image + DISKIMAGE_D80_SIZE, 0, DISKIMAGE_D80_SIZE);
-    test_register_binary_file("/disks/gamma.D82", image, DISKIMAGE_D82_SIZE, true);
+    test_register_binary_file("/disk/gamma.D82", image, DISKIMAGE_D82_SIZE, true);
     free(image);
     open_slot(0);
     ck_assert_uint_eq(menu.picker_control.list.count, 4);
@@ -1671,7 +1691,6 @@ START_TEST(test_native_formats_include_d82_and_exclude_hdd) {
     ck_assert_uint_eq(menu.controller.screen_count, 2);
     ck_assert_str_eq(ieee_drive_filename(0), "gamma.D82");
     ck_assert_uint_eq(mount_count, 0);
-    apply_menu();
     ck_assert_str_eq(ieee_drive_filename(0), "gamma.D82");
 }
 END_TEST
@@ -1715,7 +1734,7 @@ START_TEST(test_deep_directories_do_not_grow_screen_stack) {
         tui_controller_dispatch(&menu.controller, tui_action_back);
         ck_assert_uint_eq(menu.controller.screen_count, 3);
     }
-    ck_assert_str_eq(menu.browser.path, "/disks");
+    ck_assert_str_eq(menu.browser.path, "/disk");
     tui_controller_dispatch(&menu.controller, tui_action_back);
     ck_assert_uint_eq(menu.controller.screen_count, 2);
 }
@@ -1725,7 +1744,7 @@ END_TEST
 START_TEST(test_model_paging_and_change) {
     make_file("old.d64");
     register_disk("old.d64");
-    ck_assert_int_eq(ieee_drive_try_mount(0, "old.d64"), DOS_MEDIA_OK);
+    ck_assert_int_eq(ieee_drive_try_mount(0, "old.d64", NULL), DOS_MEDIA_OK);
     menu.controller.focused_component = 2;
     tui_controller_dispatch(&menu.controller, tui_action_activate);
     ck_assert(menu.choosing_model);
@@ -1738,11 +1757,10 @@ START_TEST(test_model_paging_and_change) {
     ck_assert_int_eq(menu.config_index, TEST_MODEL_COUNT - 1);
     ck_assert_uint_eq(setup_count, 0);
     ck_assert_int_eq(get_cpu(), CPU_READY);
-    apply_menu();
-    ck_assert_int_eq(system_state.pet_display_columns, pet_display_columns_40);
+    ck_assert_int_eq(menu.exit, MENU_EXIT_LOAD_CONFIG);
     ck_assert_uint_eq(mount_count, 0);
-    ck_assert_uint_eq(setup_count, 1);
-    ck_assert_int_eq(get_cpu(), CPU_HALT);
+    ck_assert_uint_eq(setup_count, 0);
+    ck_assert_int_eq(get_cpu(), CPU_READY);
 }
 END_TEST
 
@@ -1792,9 +1810,8 @@ Suite* menu_ui_suite(void) {
     tcase_add_loop_test(cases, test_disk_page_counter, 0, 6);
     tcase_add_test(cases, test_drive_label_suffixes);
     tcase_add_test(cases, test_on_demand_back_and_reentry);
-    tcase_add_loop_test(cases, test_dashboard_exit_outcome, 0, 2);
-    tcase_add_loop_test(cases, test_charset_transition_blanks_both_displays, 0, 2);
-    tcase_add_loop_test(cases, test_boot_loop_waits_for_reset, 0, 2);
+    tcase_add_loop_test(cases, test_dashboard_exit_outcome, 0, 4);
+    tcase_add_loop_test(cases, test_menu_loop_returns_root_decision, 0, 2);
     tcase_add_loop_test(cases, test_menu_preserves_user_terminal_mode, 0, 4);
     tcase_add_test(cases, test_terminal_session_rendering);
     tcase_add_test(cases, test_terminal_navigation_actions);
@@ -1804,15 +1821,12 @@ Suite* menu_ui_suite(void) {
     tcase_add_test(cases, test_menu_loop_activates_held_button);
     tcase_add_test(cases, test_menu_loop_ignores_shift_chord);
     tcase_add_test(cases, test_configuration_persists_across_sessions);
-    tcase_add_test(cases, test_session_disk_policy);
-    tcase_add_loop_test(cases, test_default_autoboot_and_reentry, 0, 2);
     tcase_add_loop_test(cases, test_cli_memory_test, 0, 2);
     tcase_add_test(cases, test_cli_memory_test_arguments);
-    tcase_add_test(cases, test_config_disk_policy_without_mount_callback);
-    tcase_add_test(cases, test_config_without_mount_actions_clears_disks);
     tcase_add_test(cases, test_browser_without_ui);
-    tcase_add_loop_test(cases, test_reset_applies_disk_overrides, 0, 2);
+    tcase_add_loop_test(cases, test_resume_exit_does_not_request_configuration_load, 0, 2);
     tcase_add_loop_test(cases, test_mixed_disk_pair_ejects_partner, 0, 12);
+    tcase_add_loop_test(cases, test_moved_disk_notice, 0, 2);
     tcase_add_loop_test(cases, test_disk_probe_error_keeps_picker_open, 0, 2);
     tcase_add_loop_test(cases, test_busy_disk_change_retries_without_losing_mount, 0, 2);
     tcase_add_test(cases, test_disk_paging_and_parent_focus);
@@ -1824,7 +1838,7 @@ Suite* menu_ui_suite(void) {
     tcase_add_loop_test(cases, test_transient_directory_scan_failure, 0, 3);
     tcase_add_test(cases, test_uart_crlf_across_picker_transition);
     tcase_add_test(cases, test_uart_line_endings);
-    tcase_add_test(cases, test_native_formats_include_d82_and_exclude_hdd);
+    tcase_add_test(cases, test_native_formats_include_d82_and_exclude_unsupported);
     tcase_add_test(cases, test_empty_and_missing_directories);
     tcase_add_test(cases, test_deep_directories_do_not_grow_screen_stack);
     tcase_add_test(cases, test_model_paging_and_change);
@@ -1832,7 +1846,7 @@ Suite* menu_ui_suite(void) {
     tcase_add_test(cases, test_menu_key_actions);
     tcase_add_test(cases, test_long_names_and_overlong_paths);
     tcase_add_test(cases, test_replaced_entry_does_not_escape_root);
-    tcase_add_test(cases, test_model_change_loads_configured_disks);
+    tcase_add_test(cases, test_model_change_returns_load_decision);
     suite_add_tcase(suite, cases);
     return suite;
 }

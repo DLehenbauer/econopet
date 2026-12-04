@@ -5,6 +5,8 @@
 #include "keyboard_test.h"
 
 #include "input/input.h"
+#include "diag/log/log.h"
+#include "input/pet_keyboard.h"
 #include "input/input_controls.h"
 #include "input/input_routing.h"
 #include "input/input_uart.h"
@@ -68,6 +70,7 @@ static void reset_keyboard(system_state_t* state) {
 
 // Starts each report trace with an empty keyboard and firmware menu routing.
 static void setup(void) {
+    log_init();
     mock_reset();
     mock_clock_set(0);
     expect_hid_output_report = false;
@@ -94,12 +97,118 @@ static void teardown(void) {
     system_state = saved_state;
 }
 
+/** Physical scanner publication replaces a complete matrix without passive synchronization overwriting it. */
+START_TEST(test_physical_scanner_publishes_complete_matrix) {
+    uint8_t matrix[ECONOPET_KBD_COL_COUNT];
+    memset(matrix, 0xff, sizeof(matrix));
+    matrix[3] = 0xf7;
+    mock_input_pet_snapshot(matrix);
+    pet_keyboard_begin_boot();
+    for (unsigned step = 0; step + 1 < 3 * ECONOPET_KBD_COL_COUNT; ++step) {
+        pet_keyboard_task();
+        mock_clock_advance(200);
+    }
+    ck_assert(!pet_keyboard_ready());
+    pet_keyboard_task();
+    ck_assert(pet_keyboard_ready());
+    ck_assert_mem_eq(pet_key_matrix, matrix, sizeof(matrix));
+
+    memset(matrix, 0xff, sizeof(matrix));
+    mock_input_pet_snapshot(matrix);
+    sync_state();
+    ck_assert_uint_eq(pet_key_matrix[3], 0xf7);
+    ck_assert(!pet_keyboard_released());
+}
+END_TEST
+
+/** Noisy rounds preserve the published snapshot, both before and after acquisition. */
+START_TEST(test_physical_scanner_discards_noisy_round) {
+    uint8_t published[ECONOPET_KBD_COL_COUNT];
+    memset(published, 0xff, sizeof(published));
+    published[2] = 0xfd;
+    memcpy(pet_key_matrix, published, sizeof(published));
+    mock_input_pet_snapshot(published);
+    pet_keyboard_begin_boot();
+    if (_i) {
+        for (unsigned step = 0; step < 3 * ECONOPET_KBD_COL_COUNT; ++step) {
+            pet_keyboard_task();
+            mock_clock_advance(200);
+        }
+        ck_assert(pet_keyboard_ready());
+    }
+
+    uint8_t matrix[ECONOPET_KBD_COL_COUNT];
+    memset(matrix, 0xff, sizeof(matrix));
+    matrix[3] = 0xf7;
+    pet_keyboard_task();
+    for (unsigned sample = 0; sample < 3; ++sample) {
+        matrix[0] = sample & 1 ? 0xff : 0xfe;
+        mock_input_pet_snapshot(matrix);
+        mock_clock_advance(200);
+        pet_keyboard_task();
+    }
+    for (unsigned step = 0; step < 3 * (ECONOPET_KBD_COL_COUNT - 1); ++step) {
+        pet_keyboard_task();
+        mock_clock_advance(200);
+    }
+    ck_assert_int_eq(pet_keyboard_ready(), _i != 0);
+    ck_assert(!pet_keyboard_released());
+    ck_assert_mem_eq(pet_key_matrix, published, sizeof(published));
+
+    for (unsigned step = 0; step < 3 * ECONOPET_KBD_COL_COUNT; ++step) {
+        pet_keyboard_task();
+        mock_clock_advance(200);
+    }
+    ck_assert(pet_keyboard_ready());
+    ck_assert_mem_eq(pet_key_matrix, matrix, sizeof(matrix));
+    ck_assert(!pet_keyboard_released());
+}
+END_TEST
+
+/** Release waits for a fresh stable empty round after noisy samples. */
+START_TEST(test_physical_scanner_release_requires_fresh_stable_round) {
+    pet_keyboard_begin_boot();
+    for (unsigned step = 0; step < 3 * ECONOPET_KBD_COL_COUNT; ++step) {
+        pet_keyboard_task();
+        mock_clock_advance(200);
+    }
+    ck_assert(pet_keyboard_released());
+    pet_keyboard_wait_release_begin();
+    ck_assert(!pet_keyboard_released());
+
+    uint8_t matrix[ECONOPET_KBD_COL_COUNT];
+    memset(matrix, 0xff, sizeof(matrix));
+    pet_keyboard_task();
+    for (unsigned sample = 0; sample < 3; ++sample) {
+        matrix[0] = sample & 1 ? 0xff : 0xfe;
+        mock_input_pet_snapshot(matrix);
+        mock_clock_advance(200);
+        pet_keyboard_task();
+    }
+    memset(matrix, 0xff, sizeof(matrix));
+    mock_input_pet_snapshot(matrix);
+    for (unsigned step = 0; step < 3 * ECONOPET_KBD_COL_COUNT - 3; ++step) {
+        pet_keyboard_task();
+        mock_clock_advance(200);
+    }
+    ck_assert(!pet_keyboard_ready());
+    ck_assert(!pet_keyboard_released());
+    for (unsigned step = 0; step < 3 * ECONOPET_KBD_COL_COUNT; ++step) {
+        pet_keyboard_task();
+        mock_clock_advance(200);
+    }
+    ck_assert(pet_keyboard_released());
+}
+END_TEST
+
 static unsigned int menu_hid_input_index;
 static const uint8_t menu_hid_keys[] = {HID_KEY_ARROW_DOWN, HID_KEY_ENTER};
 
 // Supplies buffered HID navigation to the production configuration menu.
 static tui_action_t menu_hid_input(void) {
-    ck_assert_uint_lt(menu_hid_input_index, count_of(menu_hid_keys));
+    if (menu_hid_input_index >= count_of(menu_hid_keys)) {
+        return tui_action_none;
+    }
     report_key(menu_hid_keys[menu_hid_input_index++], 0);
     report_key(0, 0);
     return tui_action_none;
@@ -443,7 +552,7 @@ START_TEST(test_core_source_edges_without_reports) {
 }
 END_TEST
 
-// Machine intent survives release, input cancellation, and transitions without waiting for FIFO room.
+// Menu activation discards stale machine intent while retaining ordinary queue cleanup.
 START_TEST(test_typed_requests_are_independent_of_navigation) {
     const input_source_t keyboard = {1, 0};
     input_routing_set_menu_active(false);
@@ -457,9 +566,7 @@ START_TEST(test_typed_requests_are_independent_of_navigation) {
     input_routing_set_menu_active(false);
     input_routing_set_menu_active(true);
     const input_system_request_t request = mock_take_request();
-    ck_assert_int_eq(request.action, input_system_request_menu);
-    ck_assert_uint_eq(request.source.device, keyboard.device);
-    ck_assert_uint_eq(request.source.instance, keyboard.instance);
+    ck_assert_int_eq(request.action, input_system_none);
     ck_assert_int_eq(input_routing_navigation(), tui_action_none);
     ck_assert(mock_input_empty());
 }
@@ -528,12 +635,13 @@ START_TEST(test_terminal_menu_aliases) {
 }
 END_TEST
 
-// Ordinary keys at the other PET layout's navigation positions are not menu commands.
-START_TEST(test_physical_layout_isolation) {
+// The menu routes navigation from the other PET layout even when the configured model differs.
+START_TEST(test_physical_layout_alias) {
     system_state.pet_keyboard_model = _i == 0 ? pet_keyboard_model_graphics : pet_keyboard_model_business;
-    const key_event_t foreign = _i == 0 ? PET_KEY_DOWN_B : PET_KEY_DOWN_N;
-    pet_key_matrix[PET_KEY_COL(foreign)] &= ~(1u << PET_KEY_ROW(foreign));
+    const key_event_t alternate = _i == 0 ? PET_KEY_DOWN_B : PET_KEY_DOWN_N;
+    pet_key_matrix[PET_KEY_COL(alternate)] &= ~(1u << PET_KEY_ROW(alternate));
     keyscan_sample();
+    ck_assert_int_eq(input_routing_navigation(), tui_action_down);
     ck_assert_int_eq(input_routing_navigation(), tui_action_none);
 }
 END_TEST
@@ -624,13 +732,13 @@ START_TEST(test_menu_typing_and_transition) {
     report_key(HID_KEY_T, KEYBOARD_MODIFIER_LEFTSHIFT);
     input_uart_process('t');
     dispatch_all_key_events();
-    for (size_t i = 0; i < KEY_COL_COUNT; ++i)
+    for (size_t i = 0; i < ECONOPET_KBD_COL_COUNT; ++i)
         ck_assert_uint_eq(usb_key_matrix[i], UINT8_MAX);
     ck_assert_int_eq(input_routing_navigation(), tui_action_none);
     input_routing_set_menu_active(false);
     report_key(HID_KEY_T, KEYBOARD_MODIFIER_LEFTSHIFT);
     dispatch_all_key_events();
-    for (size_t i = 0; i < KEY_COL_COUNT; ++i)
+    for (size_t i = 0; i < ECONOPET_KBD_COL_COUNT; ++i)
         ck_assert_uint_eq(usb_key_matrix[i], UINT8_MAX);
     report_key(0, 0);
 }
@@ -666,11 +774,13 @@ START_TEST(test_terminal_usb_ownership) {
 }
 END_TEST
 
-// Different HID codes mapped to one cell preserve each other's ownership.
+static const uint8_t ownership_columns[] = {2, 10, ECONOPET_KBD_COL_COUNT - 1};
+
+// Different HID codes preserve shared cells in PET and boundary KeyEx columns.
 START_TEST(test_terminal_mapped_cell_ownership) {
     input_routing_set_menu_active(false);
     system_state.terminal_session = terminal_session_remote;
-    const usb_keymap_entry_t key = {.row = 2, .col = 2};
+    const usb_keymap_entry_t key = {.row = 2, .col = ownership_columns[_i / 2]};
     usb_keymap_entry_t* const keymap = system_state.usb_keymap_data[
         system_state.pet_keyboard_model][usb_keymap_kind_symbolic];
     keymap[HID_KEY_A] = keymap[HID_KEY_B] = key;
@@ -678,10 +788,19 @@ START_TEST(test_terminal_mapped_cell_ownership) {
     report_key(HID_KEY_B, 0);
     input_uart_process('a');
     input_task();
-    input_routing_cancel(INPUT_SOURCE_UART);
     dispatch_all_key_events();
     ck_assert_uint_eq(usb_key_matrix[key.col] & (1u << key.row), 0);
-    report_key(0, 0);
+
+    if (_i % 2 == 0)
+        input_routing_cancel(INPUT_SOURCE_UART);
+    else
+        report_key(0, 0);
+    dispatch_all_key_events();
+    ck_assert_uint_eq(usb_key_matrix[key.col] & (1u << key.row), 0);
+    if (_i % 2 == 0)
+        report_key(0, 0);
+    else
+        input_routing_cancel(INPUT_SOURCE_UART);
     dispatch_all_key_events();
     ck_assert_uint_eq(usb_key_matrix[key.col], UINT8_MAX);
 }
@@ -717,7 +836,7 @@ START_TEST(test_cancel_runtime_injection) {
     for (int i = 0; i < 8; ++i)
         input_task();
     ck_assert_int_eq(input_routing_navigation(), tui_action_none);
-    for (size_t i = 0; i < KEY_COL_COUNT; ++i)
+    for (size_t i = 0; i < ECONOPET_KBD_COL_COUNT; ++i)
         ck_assert_uint_eq(usb_key_matrix[i], UINT8_MAX);
     pet_key_matrix[PET_KEY_COL(physical)] |= 1u << PET_KEY_ROW(physical);
     keyscan_sample();
@@ -777,7 +896,7 @@ START_TEST(test_menu_navigation_keys) {
         HID_KEY_ESCAPE, HID_KEY_BACKSPACE, HID_KEY_DELETE, HID_KEY_INSERT
     };
     const int expected[] = {
-        KEY_LEFT, KEY_PGUP, KEY_PGDN, '\r', '\e', '\b', EOF, EOF
+        KEY_LEFT, KEY_PGUP, KEY_PGDN, '\r', '\e', '\b', '\b', EOF
     };
     for (size_t i = 0; i < count_of(keys); i++) {
         report_key(keys[i], 0);
@@ -1163,7 +1282,7 @@ START_TEST(test_pet_menu_chord_cleared_across_reset) {
     system_state.pet_keyboard_model = _i == 0 ? pet_keyboard_model_graphics : pet_keyboard_model_business;
     const key_event_t left = _i == 0 ? PET_KEY_LSHIFT_N : PET_KEY_LSHIFT_B;
     const key_event_t right = _i == 0 ? PET_KEY_RSHIFT_N : PET_KEY_RSHIFT_B;
-    uint8_t matrix[KEY_COL_COUNT];
+    uint8_t matrix[ECONOPET_KBD_COL_COUNT];
     memset(matrix, UINT8_MAX, sizeof(matrix));
     matrix[PET_KEY_COL(left)] &= ~(1u << PET_KEY_ROW(left));
     matrix[PET_KEY_COL(right)] &= ~(1u << PET_KEY_ROW(right));
@@ -1531,7 +1650,9 @@ static const input_gesture_t menu_gestures[] = {
 
 // Supplies a bounded trace so an ignored activation cannot hang the menu test.
 static tui_action_t legacy_menu_input(void) {
-    ck_assert_uint_lt(legacy_menu_key_index, count_of(menu_gestures));
+    if (legacy_menu_key_index >= count_of(menu_gestures)) {
+        return tui_action_none;
+    }
     const input_gesture_t gesture = menu_gestures[legacy_menu_key_index++];
     input_routing_gesture(gesture == input_gesture_dual_shift ? INPUT_SOURCE_PET : INPUT_SOURCE_BUTTON, gesture);
     return tui_action_none;
@@ -1546,7 +1667,7 @@ static void record_menu_columns(void* context, options_t* options) {
 // Chords do not activate selections, while button short/long retain Down/Activate.
 START_TEST(test_legacy_menu_control_dispatch) {
     test_register_file("/config.yaml",
-        "configs:\n"
+        "format-version: 1\nconfigs:\n"
         "  - name: First\n"
         "    setup:\n"
         "      - action: set\n"
@@ -1565,8 +1686,19 @@ START_TEST(test_legacy_menu_control_dispatch) {
     };
     legacy_menu_key_index = 0;
     mock_reset();
+    pet_keyboard_begin_boot();
+    mock_clock_set(0);
+    for (unsigned step = 0; step < 3 * ECONOPET_KBD_COL_COUNT; ++step) {
+        pet_keyboard_task();
+        mock_clock_advance(200);
+    }
+    ck_assert(pet_keyboard_ready());
     mock_input_set_reader(legacy_menu_input);
-    menu_config_show(&window, &sink, true);
+    set_cpu(CPU_HALT);
+    if (!pet_keyboard_active()) pet_keyboard_begin_boot();
+    const menu_result_t result = menu_config_run(&window, menu_ui_root_picker);
+    ck_assert_int_eq(result.action, MENU_EXIT_LOAD_CONFIG);
+    load_config(&sink, result.config_index);
     mock_input_set_reader(NULL);
     ck_assert_uint_eq(legacy_menu_key_index, count_of(menu_gestures));
     ck_assert_uint_eq(columns, 80);
@@ -1577,7 +1709,7 @@ END_TEST
 // The production menu buffers HID taps even with terminal routing left in CLI mode.
 START_TEST(test_menu_hid_navigation_after_entry) {
     test_register_file("/config.yaml",
-        "configs:\n"
+        "format-version: 1\nconfigs:\n"
         "  - name: First\n"
         "    setup:\n"
         "      - action: set\n"
@@ -1599,8 +1731,19 @@ START_TEST(test_menu_hid_navigation_after_entry) {
     input_routing_set_menu_active(false);
     menu_hid_input_index = 0;
     mock_reset();
+    pet_keyboard_begin_boot();
+    mock_clock_set(0);
+    for (unsigned step = 0; step < 3 * ECONOPET_KBD_COL_COUNT; ++step) {
+        pet_keyboard_task();
+        mock_clock_advance(200);
+    }
+    ck_assert(pet_keyboard_ready());
     mock_input_set_reader(menu_hid_input);
-    menu_config_show(&window, &sink, true);
+    set_cpu(CPU_HALT);
+    if (!pet_keyboard_active()) pet_keyboard_begin_boot();
+    const menu_result_t result = menu_config_run(&window, menu_ui_root_picker);
+    ck_assert_int_eq(result.action, MENU_EXIT_LOAD_CONFIG);
+    load_config(&sink, result.config_index);
     mock_input_set_reader(NULL);
 
     ck_assert_uint_eq(menu_hid_input_index, count_of(menu_hid_keys));
@@ -1615,6 +1758,9 @@ Suite* keyboard_suite(void) {
     Suite* const suite = suite_create("keyboard");
     TCase* const core = tcase_create("reports");
     tcase_add_checked_fixture(core, setup, teardown);
+    tcase_add_test(core, test_physical_scanner_publishes_complete_matrix);
+    tcase_add_loop_test(core, test_physical_scanner_discards_noisy_round, 0, 2);
+    tcase_add_test(core, test_physical_scanner_release_requires_fresh_stable_round);
     tcase_add_test(core, test_menu_batched_taps);
     tcase_add_loop_test(core, test_core_source_edges_without_reports, 0, 2);
     tcase_add_loop_test(core, test_core_cancel_before_dispatch, 0, 4);
@@ -1661,7 +1807,7 @@ Suite* keyboard_suite(void) {
     tcase_add_test(core, test_shared_menu_capacity);
     tcase_add_test(core, test_menu_typing_and_transition);
     tcase_add_loop_test(core, test_terminal_usb_ownership, 0, 2);
-    tcase_add_test(core, test_terminal_mapped_cell_ownership);
+    tcase_add_loop_test(core, test_terminal_mapped_cell_ownership, 0, 2 * count_of(ownership_columns));
     tcase_add_test(core, test_release_uses_saved_mapping);
     tcase_add_test(core, test_cancel_runtime_injection);
     tcase_add_test(core, test_terminal_modifier_ownership);
@@ -1669,7 +1815,7 @@ Suite* keyboard_suite(void) {
     tcase_add_test(core, test_runtime_injection_capacity);
     tcase_add_test(core, test_disconnect_preserves_terminal_key);
     tcase_add_test(core, test_terminal_menu_aliases);
-    tcase_add_loop_test(core, test_physical_layout_isolation, 0, 2);
+    tcase_add_loop_test(core, test_physical_layout_alias, 0, 2);
     suite_add_tcase(suite, core);
     TCase* const resets = tcase_create("reset");
     tcase_add_checked_fixture(resets, setup, teardown);

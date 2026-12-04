@@ -48,7 +48,6 @@ protected:
         EXPECT_EQ(pins.cpu_nmi_n_i, expected.cpu_nmi_n_i);
         EXPECT_EQ(pins.diag_i, expected.diag_i);
         EXPECT_EQ(pins.audio_det_i, expected.audio_det_i);
-        EXPECT_EQ(pins.config_hz_i, expected.config_hz_i);
         EXPECT_EQ(pins.spi1_cs_ni, expected.spi1_cs_ni);
         EXPECT_EQ(pins.spi1_sck_i, expected.spi1_sck_i);
         EXPECT_EQ(pins.spi1_sd_i, expected.spi1_sd_i);

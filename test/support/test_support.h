@@ -41,6 +41,10 @@ typedef struct hid_keyboard_report_s {
 } hid_keyboard_report_t;
 #endif
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 // Returns host monotonic time in microseconds.
 uint64_t time_us_64(void);
 
@@ -65,11 +69,23 @@ bool test_file_registered(const char* path);
 // Counts live cookie-backed FILE handles, including unregistered borrowers.
 size_t test_open_file_count(void);
 
+// Reports peak live cookie-backed handles since fixture storage was last cleared.
+size_t test_peak_open_file_count(void);
+
+// Counts successful stdio opens of a registered fixture, including closed handles.
+size_t test_file_open_calls(const char* path);
+
 // Registers a mutable or read-only binary file for code that uses stdio.
 void test_register_binary_file(const char* path, const void* data, size_t size, bool writable);
 
+// Registers an explicit filesystem spelling for an existing fixture without copying its bytes.
+void test_register_file_alias(const char* alias, const char* path);
+
 // Toggle backing-store write failures for existing and future fixture handles.
 void test_fail_file_writes(const char* path, bool fail);
+
+// Toggle open failures for an existing fixture.
+void test_fail_file_opens(const char* path, bool fail);
 
 // Removes one registered file after all of its handles have been closed.
 void test_unregister_file(const char* path);
@@ -82,3 +98,7 @@ void test_expect_fatal_message(const char* substring);
 
 // Inspect cleanup state before the next host fatal error aborts.
 void test_expect_fatal_callback(void (*callback)(void));
+
+#ifdef __cplusplus
+}
+#endif

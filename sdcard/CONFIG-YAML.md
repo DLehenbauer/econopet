@@ -49,14 +49,14 @@ firmware what kind of action to perform:
 | `load` | Copies a list of binary files from the SD card to memory addresses. This is used to initialize ROMs. |
 | `patch` | Overwrites a range of bytes in memory with a hex string. This is used to overlay patches over ROMs. |
 | `copy` | Copies a range of bytes in memory from one address to another. This is also used for patching ROMs. |
-| `mount` | Inserts a disk image from `/disks` into an IEEE drive slot. |
+| `mount` | Inserts a disk image from `/disk` into an IEEE drive slot. |
 | `fix-checksum` | Modifies the byte at the target address so memory matches the desired Commodore checksum after patching. |
 | `set` | Configures firmware options. |
 
 SD paths have a capacity of 256 bytes including the terminating null, matching
 pico-vfs. The full path may contain at most 255 bytes, including any directory
-prefix. `load` files and `usb-keymap` values are complete paths. `mount` filenames
-are relative to `/disks/`, leaving at most 248 bytes for the filename. Overlong
+prefix. `load` values are complete paths. `mount` filenames
+are relative to `/disk/`, leaving at most 249 bytes for the filename. Overlong
 paths are fatal errors, not truncated filenames.
 
 Setup lists may also contain `if` / `then` / `else` entries. These are used when
@@ -70,35 +70,39 @@ The `set` action can configure these firmware options:
 | Option | Values | Meaning |
 | --- | --- | --- |
 | `columns` | `80` or `40` | Selects the screen width. |
-| `video-ram-kb` | `1`, `2`, `3`[^vram-3], `4`, or `8`[^vram-8] | Selects the amount of video RAM. |
-| `usb-keymap` | File name | Names the SD card file containing the USB HID code to PET keyboard matrix mapping. |
+| `video-ram-kb` | `1`, `2`, `3`[^vram-3], or `4` | Selects the amount of video RAM. |
 | `tape` | ROM-specific bytes | Tells the firmware how to intercept `LOAD` commands for the virtual tape drive. |
 | `cpu` | `physical`, `6502`, `6809`, or `auto` | Selects which CPU drives the bus: the socketed 6502, the soft 6502, the soft 6809 (SuperPET), or auto-detect (physical if populated, else soft 6502). Defaults to `auto`. |
+| `machine` | `pet` or `superpet` | Selects machine I/O decoding: stock PET (default) or SuperPET expansion I/O (also implied by `cpu: "6809"`). |
+| `jiffy` | `vert-drive` or `video-on` | Selects the JIFFY clock source routed to PIA1 CB1 and VIA PB5: CRTC `VERT DRIVE` (default, for 40xx/80xx/SuperPET) or legacy 2001/2001N `VIDEO ON` / `SYNC` (for Original and Upgrade ROMs). |
 
-Use the `mount` action to select the images inserted by a configuration.
-`device` is `8` through `11`, `drive` is `0` or `1`, and `file` is the image
-path relative to `/disks`. The path is opened directly; for example, use
-`example.d80` for `/disks/example.d80`:
+### Mounting disk images
+
+Add a `mount` action to a configuration's `setup` list to automatically mount an
+image when that configuration starts:
+
+- `device`: 8 through 11 (defaults to 8)
+- `drive`: 0 or 1 (defaults to 0)
+- `file`: image path relative to `/disk` (for example, `example.d80` for `/disk/example.d80`)
+
+This example mounts two images on device 8, one in each drive:
 
 ```yaml
-      # If not specified, the default device is 8 and the default drive is 0.
+      # Mount on device 8, drive 0 using the defaults.
       - action: "mount"
         file: "example1.d80"
-      # Available devices are 8 through 11.  Each device is a dual-drive unit
-      # with two drives: drive 0 and drive 1.
+      # Mount a second image on device 8, drive 1.
       - action: "mount"
         device: 8
         drive: 1
         file: "example2.d80"
 ```
 
-Mounting an image enables the virtual IEEE-488 drives. Selecting another
-configuration removes the images mounted by the previous configuration and
-disables emulation when no images remain.
+Mounting any image enables the virtual drives and disables access to devices
+connected to the physical IEEE-488 port. Eject all images to re-enable the port.
+See [disk/README.md](disk/README.md) for menu instructions.
 
 [^vram-3]: `video-ram-kb: 3` activates the experimental ColourPET 40-column mode.
-
-[^vram-8]: On models with more than 4 KB of video RAM, the upper 4 KB is "write only": CPU writes and CRTC reads to `$9000-$9FFF` target video RAM, while CPU reads in this range return the option ROM.
 
 ## Example: *Attack of the PETSCII Robots*
 
@@ -120,10 +124,10 @@ Firmware updates overwrite `config.yaml`, so make a copy before editing:
 ### 2. Copy the custom character ROM onto the SD card
 
 Place the custom character ROM from the PETSCII Robots download onto the SD
-card under `/roms/`. For this example we'll assume the file is named:
+card under `/rom/`. For this example we'll assume the file is named:
 
 ```
-/roms/CHAR-ROM.bin
+/rom/CHAR-ROM.bin
 ```
 
 ### 3. Pick an existing configuration to base the new entry on
@@ -146,19 +150,23 @@ matters in YAML — line the new `- id:` up with the other `- id:` entries.
       - action: "load"
         files:
           - address: 0xb000
-            file: "/roms/basic-4-b000.901465-23.bin"
+            file: "/rom/basic-4-b000.901465-23.bin"
           - address: 0xc000
-            file: "/roms/basic-4-c000.901465-20.bin"
+            file: "/rom/basic-4-c000.901465-20.bin"
           - address: 0xd000
-            file: "/roms/basic-4-d000.901465-21.bin"
+            file: "/rom/basic-4-d000.901465-21.bin"
           - address: 0xe000
-            file: "/roms/edit-4-40-n-60Hz.901499-01.bin"
+            file: "/rom/edit-4-40-n-60Hz.901499-01.bin"
           - address: 0xf000
-            file: "/roms/kernal-4.901465-22.bin"
+            file: "/rom/kernal-4.901465-22.bin"
           - address: 0x68000
-            file: "/roms/CHAR-ROM.bin"   # Custom character ROM
+            file: "/rom/CHAR-ROM.bin"   # Custom character ROM
+      # Mirror 2 KB character ROM across 4 KB VROM.
+      - action: "copy"
+        source: 0x68000
+        destination: 0x68800
+        length: 0x800
       - action: "set"
-        usb-keymap: "/ukm/us.bin"
         video-ram-kb: 1
         tape: "2ef415f4c9cad1d4da"
 ```

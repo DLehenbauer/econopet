@@ -4,13 +4,16 @@
 #include "pch.h"
 #include "pet.h"
 
+#include "display/char_encoding.h"
+#include "display/display.h"
 #include "driver.h"
 #include "ieee/ieee_drive.h"
 #include "input/input_routing.h"
 #include "input/keyboard_core.h"
 #include "menu/menu.h"
 #include "sd/activity.h"
-#include "system_state.h"
+#include "system/state.h"
+#include "system/system.h"
 #include "usb/keyboard.h"
 
 #define STORAGE_IDLE_POLL_US 1000u
@@ -32,7 +35,7 @@ void pet_task(void) {
     if (request.action == input_system_request_reset)
         pet_reset();
     else
-        menu_enter(false);
+        menu_enter();
 }
 
 // Performs a full PET reset, including CPU, IEEE-488 drive, and USB keyboard
@@ -58,14 +61,29 @@ void pet_reset() {
     keyboard_core_reset(&system_state);
     dispatch_key_events();
 
-    memset(system_state.video_char_buffer, 0x20, 0x800);            // Clear video character buffer
-    memset(system_state.video_char_buffer + 0x800, 0x0f, 0x800);    // Set color buffer to white on black
+    // Initialize CRTC registers to the default state for a 40-column CRTC
+    // model. This is necessary for original and upgrade ROMs, which do not
+    // initialize the CRTC registers themselves.
+    display_reset_crtc();
+
+    memset(system_state.video_char_buffer, VROM_SPACE, VIDEO_PLANE_CAPACITY);
+    memset(system_state.video_char_buffer + VIDEO_COLOR_OFFSET,
+           VIDEO_DEFAULT_ATTRIBUTE, VIDEO_COLOR_CAPACITY);
     // Keep the last physical observation for held-key suppression across the reset.
     memset(usb_key_matrix, 0xff, sizeof(usb_key_matrix));           // Clear USB keyboard matrix
     
     // Assert CPU 'reset' while execution remains suspended.
     set_cpu(CPU_RESET);
     sleep_us(4);
+
+    // When virtual IEEE drives are mounted, deassert peripheral RESB while holding
+    // the CPU halted so physical VIA/PIA2 IEEE pins can be pre-charged high and
+    // parked as inputs before the guest begins execution.
+    if (ieee_drive_enabled()) {
+        set_cpu(CPU_HALT);
+        sleep_us(4);
+        system_park_ieee_io();
+    }
 
     // A breakpoint can latch after the last status poll but before a pending reset
     // is serviced. Reset abandons the interrupted instruction, so its halt event

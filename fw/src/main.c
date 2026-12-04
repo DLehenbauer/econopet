@@ -3,8 +3,6 @@
 
 #include "pch.h"
 
-#include <inttypes.h>
-
 #include "breakpoint.h"
 #include "cpu.h"
 #include "diag/log/log.h"
@@ -21,7 +19,8 @@
 #include "menu/menu.h"
 #include "pet.h"
 #include "sd/sd.h"
-#include "system_state.h"
+#include "system/state.h"
+#include "system/system.h"
 #include "ui/cli.h"
 #include "usb/usb.h"
 
@@ -230,23 +229,28 @@ int main() {
     gpio_set_dir(PICO_DEFAULT_LED_PIN, GPIO_OUT);
     gpio_put(PICO_DEFAULT_LED_PIN, true);
 
-    log_init();     // Initialize logging subsystem early for boot diagnostics
-    input_init();   // Begin charging debounce capacitor for menu button (if any)
-    fpga_init();    // Setup sys_clock, FPGA_SPI, and configure FPGA
-    sd_init();      // Mount the SD card for configuration, ROMs, and disk images
+    log_init();         // Initialize logging subsystem early for boot diagnostics
+    system_init();
+    input_init();       // Begin charging debounce capacitor for menu button (if any)
+    fpga_init();        // Setup sys_clock, FPGA_SPI, and configure FPGA
+    read_pet_model(&system_state);
+    display_reset_crtc();
+    bup_boot_check();   // Run bring-up diagnostics if PIA1 not detected
+    sd_init();          // Mount the SD card for configuration, ROMs, and disk images
 
     // We now are generating a valid video signal for the PET, so it's safe to proceed
     // with the rest of the initialization.
 
     display_init();     // Initialize firmware display subsystem
+    menu_init();
     usb_init();         // Initialize USB subsystem
     cli_init();         // Start CLI on UART serial
     bp_init();          // Initialize breakpoint subsystem
     cpu_init();         // Detect the physical CPU before loading configuration
-    ieee_drive_init();  // Mount /disks images, enable IEEE-488 drive emulation
+    ieee_drive_init();  // Mount /disk images, enable IEEE-488 drive emulation
 
     // Enter boot menu
-    menu_enter(/* is_boot: */ true);
+    menu_boot();
 
     // PET is configured and running.  Enter main loop to synchronize displays, service
     // input queues, and check for menu/reset button.
@@ -255,8 +259,7 @@ int main() {
         display_task();     // Sync video buffer, render to terminal if needed
         ieee_drive_task();  // Again after the loop's longest task: the FIFO must not sit empty across a display render
         input_task();       // Poll inputs, dispatch based on mode
-        bp_task();          // Check for breakpoint hits and handle them
-        pet_task();         // Execute pending machine requests when storage is quiet
+        system_task();
     }
 
     __builtin_unreachable();

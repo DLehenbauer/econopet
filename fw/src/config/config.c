@@ -7,7 +7,7 @@
 #include "driver.h"
 #include "fatal.h"
 #include "sd/sd.h"
-#include "system_state.h"
+#include "system/state.h"
 
 typedef struct parser_s {
     yaml_parser_t parser;
@@ -254,6 +254,9 @@ static void push_parser(parser_t* parser) {
     parser_t* saved_parser = vetted_malloc(sizeof(parser_t));
     memcpy(/* dest: */ saved_parser, /* src: */ parser, sizeof(parser_t));
     init_parser(parser, saved_parser->filename, saved_parser->sink, saved_parser->target_index);
+    // Reopening an alias changes the reader, not the selected configuration.
+    parser->current_index = saved_parser->current_index;
+    parser->executing = saved_parser->executing;
     parser->previous = saved_parser;
 }
 
@@ -535,7 +538,7 @@ static void parse_action_mount(parser_t* parser, void* context, size_t context_s
     uint32_t drive = 0;
 
     char filename[SD_PATH_MAX] = { 0 };
-    path_context_t image_path = { &filename, SD_DIR_DISKS };
+    path_context_t image_path = { &filename, SD_DIR_DISK };
 
     parse_mapping_continued(parser, (const map_dispatch_entry_t[]) {
         { "device", parse_as_uint32, &device, sizeof(device) },
@@ -586,22 +589,22 @@ static void parse_action_set(parser_t* parser, void* context, size_t context_siz
         .columns = 40,          // Default value
         .video_ram_mask =       // Default value (will be derived from video_ram_kb)
             pet_video_ram_mask_1kb,
-        .usb_keymap = { 0 },    // Default: empty (use default keymap)
         .tape_enabled = false,  // Default: disabled
         .tape = { 0 },
         .cpu = CPU_AUTO,        // Default: physical 6502 if populated, else soft
         .superpet_io = false,   // Default: stock PET machine
+        .jiffy_source = pet_jiffy_source_vert_drive,
     };
-    path_context_t keymap_path = { &options.usb_keymap, SD_DIR_NONE };
     char machine_str[16] = { 0 };
+    char jiffy_str[16] = { 0 };
 
     parse_mapping_continued(parser, (const map_dispatch_entry_t[]) {
         { "columns", parse_as_uint32, &options.columns, sizeof(options.columns) },
         { "video-ram-kb", parse_as_uint32, &video_ram_kb, sizeof(video_ram_kb) },
-        { "usb-keymap", parse_as_path, &keymap_path, sizeof(keymap_path) },
         { "tape", parse_as_fixed_hex, &tape_hex, sizeof(tape_hex) },
         { "cpu", parse_as_string, &cpu_str, sizeof(cpu_str) },
         { "machine", parse_as_string, &machine_str, sizeof(machine_str) },
+        { "jiffy", parse_as_string, &jiffy_str, sizeof(jiffy_str) },
         { NULL, NULL, NULL, 0 }
     });
 
@@ -617,6 +620,12 @@ static void parse_action_set(parser_t* parser, void* context, size_t context_siz
         if      (strcmp(machine_str, "superpet") == 0) options.superpet_io = true;
         else if (strcmp(machine_str, "pet") == 0)      options.superpet_io = false;
         else fatal_parse_error(parser, "Invalid machine: '%s' (expected pet or superpet)", machine_str);
+    }
+
+    if (jiffy_str[0] != '\0') {
+        if      (strcmp(jiffy_str, "video-on") == 0)   options.jiffy_source = pet_jiffy_source_video_on;
+        else if (strcmp(jiffy_str, "vert-drive") == 0) options.jiffy_source = pet_jiffy_source_vert_drive;
+        else fatal_parse_error(parser, "Invalid jiffy: '%s' (expected vert-drive or video-on)", jiffy_str);
     }
 
     if (options.columns != 40 && options.columns != 80) {
@@ -827,14 +836,51 @@ static void parse_default(parser_t* parser, void* context, size_t context_size) 
     }
 }
 
+// Verifies the config format before any version-dependent entries are parsed.
+static void parse_format_version(parser_t* parser) {
+    parse_next(parser);
+    if (parser->event.type != YAML_SCALAR_EVENT ||
+        strcmp(get_current_string(parser), "format-version") != 0) {
+        fatal_parse_error(
+            parser,
+            "config.yaml is incompatible with the installed firmware "
+            "(format-version must be the first entry)"
+        );
+    }
+
+    parse_next(parser);
+    if (parser->event.type != YAML_SCALAR_EVENT) {
+        fatal_parse_error(
+            parser,
+            "config.yaml is incompatible with the installed firmware "
+            "(expected scalar format-version %u)",
+            CONFIG_FORMAT_VERSION
+        );
+    }
+
+    const char* const version_text = get_current_string(parser);
+    char* end = NULL;
+    const unsigned long version = strtoul(version_text, &end, 0);
+    if (end == version_text || *end != '\0' || version != CONFIG_FORMAT_VERSION) {
+        fatal_parse_error(
+            parser,
+            "config.yaml is incompatible with the installed firmware "
+            "(expected format-version %u, found '%s')",
+            CONFIG_FORMAT_VERSION,
+            version_text
+        );
+    }
+}
+
 void parse_config_file(const char* filename, const config_sink_t* const sink, int target_index) {
     parser_t parser;
 
     init_parser(&parser, filename, sink, target_index);
 
     parse_expect_type(&parser, YAML_MAPPING_START_EVENT);
-    
-    parse_mapping(&parser, (const map_dispatch_entry_t[]) {
+    parse_format_version(&parser);
+
+    parse_mapping_continued(&parser, (const map_dispatch_entry_t[]) {
         { "configs", parse_config_list, NULL, 0 },
         { "default", parse_default, NULL, 0 },
         { "data", parse_skip, NULL, 0 },

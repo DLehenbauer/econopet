@@ -166,6 +166,25 @@ module video_crtc_reg_tb;
         we = '0;
         config_crt = CONFIG_CRT_CRTC;
 
+        // Test 0: Power-on state initializes all CRTC registers without unknowns
+        $display("[%t]   Test 0: Power-on initial values", $time);
+        for (r = 0; r < CRTC_REG_COUNT; r = r + 1) begin
+            wb.read(common_pkg::wb_crtc_addr(r), data);
+            case (r)
+                CRTC_R0_H_TOTAL:        `assert_exact_equal(data, 8'h31)
+                CRTC_R1_H_DISPLAYED:    `assert_exact_equal(data, 8'h28)
+                CRTC_R2_H_SYNC_POS:     `assert_exact_equal(data, 8'h29)
+                CRTC_R3_SYNC_WIDTH:     `assert_exact_equal(data, 8'h0f)
+                CRTC_R4_V_TOTAL:        `assert_exact_equal(data, 8'h31)
+                CRTC_R5_V_ADJUST:       `assert_exact_equal(data, 8'h00)
+                CRTC_R6_V_DISPLAYED:    `assert_exact_equal(data, 8'h19)
+                CRTC_R7_V_SYNC_POS:     `assert_exact_equal(data, 8'h25)
+                CRTC_R9_MAX_SCAN_LINE:  `assert_exact_equal(data, 8'h07)
+                CRTC_R12_START_ADDR_HI: `assert_exact_equal(data, 8'h10)
+                default:                `assert_exact_equal(data, 8'h00)
+            endcase
+        end
+
         // Test 1: Write and read back all CRTC registers via Wishbone
         $display("[%t]   Test 1: Wishbone write, Wishbone read", $time);
         // Use value (r + 0xA0) for each register - distinct from 9" and 12" defaults

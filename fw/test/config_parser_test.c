@@ -11,21 +11,29 @@
 #include <string.h>
 
 #include "config/config.h"
+#include "diag/log/log.h"
+#include "diskimage_test.h"
 #include "fatal.h"
 #include "global.h"
+#include "hw.h"
+#include "ieee/diskimage.h"
+#include "ieee/ieee_drive.h"
 #include "menu/menu_config.h"
 #include "mock.h"
 #include "sd/sd.h"
-#include "system_state.h"
+#include "system/state.h"
 
 #define TEST_CONFIG_FIRST 0
 #define TEST_CONFIG_SECOND 1
 #define TEST_OVERSIZED_KEY_CAPACITY 951
 #define TEST_OVERSIZED_YAML_CAPACITY 1100
+#define TEST_CATALOG_PAGE_SIZE 4u
+#define TEST_CATALOG_COUNT (3u * TEST_CATALOG_PAGE_SIZE + 1u)
+#define TEST_VROM_SIZE (1u << ECONOPET_BRAM_ADDR_WIDTH)
+#define TEST_VROM_HALF_SIZE (TEST_VROM_SIZE / 2u)
 
 enum test_path_kind {
     TEST_PATH_LOAD,
-    TEST_PATH_KEYMAP,
     TEST_PATH_MOUNT,
     TEST_PATH_KIND_COUNT,
 };
@@ -60,13 +68,16 @@ typedef struct test_context_s {
     char last_mount_file[SD_PATH_MAX];
     uint32_t last_columns;
     uint32_t last_video_ram_mask;
-    char last_usb_keymap[sizeof(((options_t*) 0)->usb_keymap)];
     tape_config_t last_tape;
     bool last_tape_enabled;
+    bool last_superpet_io;
+    pet_jiffy_source_t last_jiffy_source;
     uint32_t last_checksum_start;
     uint32_t last_checksum_end;
     uint32_t last_checksum_fix;
     uint32_t last_checksum_value;
+    uint8_t vrom[TEST_VROM_SIZE];
+    uint8_t vrom_written[TEST_VROM_SIZE];
 } test_context_t;
 
 static test_context_t test_ctx;
@@ -74,6 +85,8 @@ static const char* mounted_image_root = NULL;
 
 // Global shared test state (sink structs with const members must be initialized statically)
 static system_state_t sys_state; // defaults applied in setup()
+static void setup(void);
+static void teardown(void);
 
 // Counts entries into configuration mappings.
 static void test_on_enter_config(void* context) {
@@ -109,6 +122,25 @@ static void test_on_load(void* context, const char* filename, uint32_t address) 
     strncpy(ctx->last_load_file, filename, sizeof(ctx->last_load_file) - 1);
     ctx->last_load_file[sizeof(ctx->last_load_file) - 1] = '\0';
     ctx->last_load_address = address;
+
+    // Track VROM BRAM coverage when validating the shipped config.yaml against media.
+    if (mounted_image_root != NULL &&
+        address >= ECONOPET_WB_BRAM_BASE_ADDR &&
+        address < ECONOPET_WB_BRAM_BASE_ADDR + TEST_VROM_SIZE) {
+        const uint32_t offset = address - ECONOPET_WB_BRAM_BASE_ADDR;
+
+        char rom_path[PATH_MAX];
+        snprintf(rom_path, sizeof(rom_path), "%s%s", mounted_image_root, filename);
+        FILE* const rom = fopen(rom_path, "rb");
+        ck_assert_msg(rom != NULL, "Configured character ROM '%s' is missing", rom_path);
+        const size_t bytes_read = fread(ctx->vrom + offset, 1, TEST_VROM_SIZE - offset, rom);
+        uint8_t extra = 0;
+        const size_t overflow = fread(&extra, 1, 1, rom);
+        fclose(rom);
+        ck_assert_uint_gt(bytes_read, 0u);
+        ck_assert_uint_eq(overflow, 0u);
+        memset(ctx->vrom_written + offset, 1, bytes_read);
+    }
 }
 
 // Records the destination and decoded byte count of the last patch action.
@@ -126,6 +158,24 @@ static void test_on_copy(void* context, uint32_t source, uint32_t destination, u
     ctx->last_copy_source = source;
     ctx->last_copy_dest = destination;
     ctx->last_copy_length = length;
+
+    // Mirror VROM BRAM state when validating copy actions overlapping character ROM BRAM.
+    const uint64_t bram_start = ECONOPET_WB_BRAM_BASE_ADDR;
+    const uint64_t bram_end = bram_start + TEST_VROM_SIZE;
+    const bool src_overlaps = (uint64_t)source < bram_end && (uint64_t)source + length > bram_start;
+    const bool dst_overlaps = (uint64_t)destination < bram_end && (uint64_t)destination + length > bram_start;
+    if (mounted_image_root != NULL && (src_overlaps || dst_overlaps)) {
+        ck_assert_uint_ge(source, ECONOPET_WB_BRAM_BASE_ADDR);
+        ck_assert_uint_ge(destination, ECONOPET_WB_BRAM_BASE_ADDR);
+        const uint32_t src_offset = source - ECONOPET_WB_BRAM_BASE_ADDR;
+        const uint32_t dst_offset = destination - ECONOPET_WB_BRAM_BASE_ADDR;
+        ck_assert_uint_le(src_offset, TEST_VROM_SIZE);
+        ck_assert_uint_le(dst_offset, TEST_VROM_SIZE);
+        ck_assert_uint_le(length, TEST_VROM_SIZE - src_offset);
+        ck_assert_uint_le(length, TEST_VROM_SIZE - dst_offset);
+        memmove(ctx->vrom + dst_offset, ctx->vrom + src_offset, length);
+        memmove(ctx->vrom_written + dst_offset, ctx->vrom_written + src_offset, length);
+    }
 }
 
 // Records a mount request and checks media existence during shipped-config tests.
@@ -142,7 +192,7 @@ static void test_on_mount(void* context, uint32_t device, uint32_t drive, const 
     if (mounted_image_root != NULL) {
         char image_path[PATH_MAX];
         snprintf(image_path, sizeof(image_path), "%s%s%s", mounted_image_root,
-                 sd_dir_prefix(SD_DIR_DISKS), filename);
+                 sd_dir_prefix(SD_DIR_DISK), filename);
         FILE* image = fopen(image_path, "rb");
         ck_assert_msg(image != NULL,
                       "Configured IEEE image '%s' is missing", image_path);
@@ -156,10 +206,10 @@ static void test_on_set_options(void* context, options_t* options) {
     ctx->set_options_count++;
     ctx->last_columns = options->columns;
     ctx->last_video_ram_mask = options->video_ram_mask;
-    strncpy(ctx->last_usb_keymap, options->usb_keymap, sizeof(ctx->last_usb_keymap) - 1);
-    ctx->last_usb_keymap[sizeof(ctx->last_usb_keymap) - 1] = '\0';
     ctx->last_tape = options->tape;
     ctx->last_tape_enabled = options->tape_enabled;
+    ctx->last_superpet_io = options->superpet_io;
+    ctx->last_jiffy_source = options->jiffy_source;
 }
 
 // Records the range, fix address, and target checksum of the last checksum action.
@@ -193,6 +243,63 @@ static const config_sink_t config_sink = {
     .setup = &setup_sink,
 };
 
+typedef struct {
+    unsigned int copies, options, mounts;
+} loader_actions_t;
+
+static void loader_copy(void* context, uint32_t source, uint32_t destination, uint32_t length) {
+    (void)source;
+    (void)destination;
+    (void)length;
+    ++((loader_actions_t*)context)->copies;
+}
+
+static void loader_options(void* context, options_t* options) {
+    (void)options;
+    ++((loader_actions_t*)context)->options;
+}
+
+static void loader_mount(void* context, uint32_t device, uint32_t drive, const char* filename) {
+    ++((loader_actions_t*)context)->mounts;
+    const unsigned int slot = (device - 8) * DOS_MEDIA_SLOTS_PER_UNIT + drive;
+    vet(ieee_drive_try_mount(slot, filename, NULL) == DOS_MEDIA_OK, "configured disk could not mount");
+}
+
+static void configuration_loader_setup(void) {
+    setup();
+    mock_reset();
+    log_init();
+    ieee_drive_init();
+}
+
+static void configuration_loader_teardown(void) {
+    ieee_drive_unmount_all();
+    teardown();
+}
+
+static void register_loader_image(diskimage_type_t type, const char* name) {
+    static const size_t sizes[] = {
+        0, DISKIMAGE_D64_SIZE, DISKIMAGE_D80_SIZE, DISKIMAGE_D82_SIZE
+    };
+    uint8_t* image = type == diskimage_type_d64 ? diskimage_test_make_d64() :
+        diskimage_test_make_d80();
+    if (type == diskimage_type_d82) {
+        uint8_t* const expanded = realloc(image, sizes[type]);
+        ck_assert_ptr_nonnull(expanded);
+        image = expanded;
+        memset(image + DISKIMAGE_D80_SIZE, 0, DISKIMAGE_D80_SIZE);
+    }
+    char path[SD_PATH_MAX];
+    sd_make_path(path, SD_DIR_DISK, name);
+    test_register_binary_file(path, image, sizes[type], false);
+    free(image);
+}
+
+static void mount_loader_image(unsigned int slot, diskimage_type_t type, const char* name) {
+    register_loader_image(type, name);
+    ck_assert_int_eq(ieee_drive_try_mount(slot, name, NULL), DOS_MEDIA_OK);
+}
+
 // Clears callback observations and restores graphics-keyboard/CRTC defaults.
 static void setup(void) {
     // Remove any previously registered mock files
@@ -216,7 +323,7 @@ static void teardown(void) {
 START_TEST(test_parse_minimal_config) {
     // Prepare the smallest valid configuration fixture.
     const char* yaml_content = 
-        "configs:\n"
+        "format-version: 1\nconfigs:\n"
         "  - name: Test Config\n"
         "    setup: []\n";
     
@@ -235,7 +342,7 @@ END_TEST
 START_TEST(test_parse_load_action) {
     // Register a single file-load action.
     const char* yaml_content = 
-        "configs:\n"
+        "format-version: 1\nconfigs:\n"
         "  - name: Load Test\n"
         "    setup:\n"
         "      - action: load\n"
@@ -258,7 +365,7 @@ END_TEST
 START_TEST(test_parse_mount_action) {
     // Register a mount action with explicit coordinates.
     const char* yaml_content =
-        "configs:\n"
+        "format-version: 1\nconfigs:\n"
         "  - name: Mount Test\n"
         "    setup:\n"
         "      - action: mount\n"
@@ -282,7 +389,7 @@ END_TEST
 START_TEST(test_parse_mount_action_defaults) {
     // Register a mount action without device or drive fields.
     const char* yaml_content =
-        "configs:\n"
+        "format-version: 1\nconfigs:\n"
         "  - name: Mount Defaults Test\n"
         "    setup:\n"
         "      - action: mount\n"
@@ -304,7 +411,7 @@ END_TEST
 START_TEST(test_parse_patch_action) {
     // Register a patch action containing a known binary payload.
     const char* yaml_content = 
-        "configs:\n"
+        "format-version: 1\nconfigs:\n"
         "  - name: Patch Test\n"
         "    setup:\n"
         "      - action: patch\n"
@@ -326,7 +433,7 @@ END_TEST
 START_TEST(test_parse_copy_action) {
     // Register a memory-copy action with distinct source and destination.
     const char* yaml_content = 
-        "configs:\n"
+        "format-version: 1\nconfigs:\n"
         "  - name: Copy Test\n"
         "    setup:\n"
         "      - action: copy\n"
@@ -350,7 +457,7 @@ END_TEST
 START_TEST(test_parse_set_action) {
     // Register display options with video RAM left unspecified.
     const char* yaml_content = 
-        "configs:\n"
+        "format-version: 1\nconfigs:\n"
         "  - name: Set Options Test\n"
         "    setup:\n"
         "      - action: set\n"
@@ -372,7 +479,7 @@ END_TEST
 START_TEST(test_parse_set_video_ram_1kb) {
     // Register the monochrome 40-column video RAM configuration.
     const char* yaml_content = 
-        "configs:\n"
+        "format-version: 1\nconfigs:\n"
         "  - name: Video RAM 1KB Test\n"
         "    setup:\n"
         "      - action: set\n"
@@ -392,7 +499,7 @@ END_TEST
 START_TEST(test_parse_set_video_ram_2kb) {
     // Register the monochrome 80-column video RAM configuration.
     const char* yaml_content = 
-        "configs:\n"
+        "format-version: 1\nconfigs:\n"
         "  - name: Video RAM 2KB Test\n"
         "    setup:\n"
         "      - action: set\n"
@@ -412,7 +519,7 @@ END_TEST
 START_TEST(test_parse_set_video_ram_3kb) {
     // Register the split character/color video RAM configuration.
     const char* yaml_content = 
-        "configs:\n"
+        "format-version: 1\nconfigs:\n"
         "  - name: Video RAM 3KB Test\n"
         "    setup:\n"
         "      - action: set\n"
@@ -432,7 +539,7 @@ END_TEST
 START_TEST(test_parse_set_video_ram_4kb) {
     // Register the full four-kilobyte video RAM configuration.
     const char* yaml_content = 
-        "configs:\n"
+        "format-version: 1\nconfigs:\n"
         "  - name: Video RAM 4KB Test\n"
         "    setup:\n"
         "      - action: set\n"
@@ -452,7 +559,7 @@ END_TEST
 START_TEST(test_parse_set_columns_and_video_ram) {
     // Register explicit column count and video RAM settings together.
     const char* yaml_content = 
-        "configs:\n"
+        "format-version: 1\nconfigs:\n"
         "  - name: Combined Options Test\n"
         "    setup:\n"
         "      - action: set\n"
@@ -470,31 +577,11 @@ START_TEST(test_parse_set_columns_and_video_ram) {
 }
 END_TEST
 
-// Test: Parse config with usb-keymap in set action
-START_TEST(test_parse_set_keymap_action) {
-    // Register a custom USB keyboard-map filename.
-    const char* yaml_content = 
-        "configs:\n"
-        "  - name: Set Keymap Test\n"
-        "    setup:\n"
-        "      - action: set\n"
-        "        usb-keymap: custom_keymap.bin\n";
-    
-    test_register_file("/config.yaml", yaml_content);
-    
-    // Execute the fixture and inspect the retained filename.
-    parse_config_file("/config.yaml", &config_sink, TEST_CONFIG_FIRST);
-    
-    ck_assert_int_eq(test_ctx.set_options_count, 1);
-    ck_assert_str_eq(test_ctx.last_usb_keymap, "custom_keymap.bin");
-}
-END_TEST
-
 // Test: Parse config with fix-checksum action
 START_TEST(test_parse_fix_checksum_action) {
     // Register a checksum action with distinct range and fix addresses.
     const char* yaml_content = 
-        "configs:\n"
+        "format-version: 1\nconfigs:\n"
         "  - name: Checksum Test\n"
         "    setup:\n"
         "      - action: fix-checksum\n"
@@ -520,7 +607,7 @@ END_TEST
 START_TEST(test_parse_multiple_configs_select_second) {
     // Register three configurations with distinguishable display settings.
     const char* yaml_content = 
-        "configs:\n"
+        "format-version: 1\nconfigs:\n"
         "  - name: First Config\n"
         "    setup:\n"
         "      - action: set\n"
@@ -552,7 +639,7 @@ END_TEST
 START_TEST(test_parse_conditional_graphics) {
     // Register alternate display settings for graphics and business keyboards.
     const char* yaml_content = 
-        "configs:\n"
+        "format-version: 1\nconfigs:\n"
         "  - name: Conditional Test\n"
         "    setup:\n"
         "      - if: graphics\n"
@@ -578,7 +665,7 @@ END_TEST
 START_TEST(test_parse_conditional_business) {
     // Register alternate display settings for graphics and business keyboards.
     const char* yaml_content = 
-        "configs:\n"
+        "format-version: 1\nconfigs:\n"
         "  - name: Conditional Test\n"
         "    setup:\n"
         "      - if: graphics\n"
@@ -605,7 +692,7 @@ END_TEST
 START_TEST(test_parse_multiple_load_files) {
     // Register a load action containing three separate files.
     const char* yaml_content = 
-        "configs:\n"
+        "format-version: 1\nconfigs:\n"
         "  - name: Multi Load Test\n"
         "    setup:\n"
         "      - action: load\n"
@@ -634,7 +721,7 @@ END_TEST
 START_TEST(test_enumerate_all_configs) {
     // Register two configurations with actions that enumeration must not execute.
     const char* yaml_content = 
-        "configs:\n"
+        "format-version: 1\nconfigs:\n"
         "  - name: Config A\n"
         "    setup:\n"
         "      - action: set\n"
@@ -653,6 +740,111 @@ START_TEST(test_enumerate_all_configs) {
     ck_assert_int_eq(test_ctx.config_enter_count, 2);
     ck_assert_int_eq(test_ctx.config_exit_count, 2);
     ck_assert_int_eq(test_ctx.set_options_count, 0);
+}
+END_TEST
+
+typedef struct {
+    uint32_t addresses[3];
+    size_t count;
+    size_t peak_readers;
+    bool valid;
+} alias_capture_t;
+
+// Records selected action order while observing the real parser's live readers.
+static void capture_alias_load(void* context, const char* filename, uint32_t address) {
+    alias_capture_t* const capture = context;
+    capture->valid &= strcmp(filename, "shared.bin") == 0;
+    if (capture->count >= count_of(capture->addresses)) {
+        capture->valid = false;
+        return;
+    }
+    capture->addresses[capture->count++] = address;
+    if (test_open_file_count() > capture->peak_readers)
+        capture->peak_readers = test_open_file_count();
+}
+
+// Aliases keep independent cursors, restore selection state, and retire every reader.
+START_TEST(test_alias_readers_restore_selected_actions) {
+    test_register_file("/config.yaml",
+        "format-version: 1\n"
+        "configs:\n"
+        "  - id: common\n"
+        "    name: Common\n"
+        "    setup:\n"
+        "      - &load\n"
+        "        action: load\n"
+        "        files: [{file: shared.bin, address: 0x1000}]\n"
+        "  - id: shared\n"
+        "    name: Shared\n"
+        "    setup: &steps\n"
+        "      - *load\n"
+        "      - action: load\n"
+        "        files: [{file: shared.bin, address: 0x2000}]\n"
+        "  - id: first\n"
+        "    name: First\n"
+        "    setup: *steps\n"
+        "  - id: second\n"
+        "    name: Second\n"
+        "    setup:\n"
+        "      - action: load\n"
+        "        files: [{file: shared.bin, address: 0x3000}]\n"
+        "      - *load\n"
+        "      - action: load\n"
+        "        files: [{file: shared.bin, address: 0x4000}]\n");
+    static const uint32_t expected[][3] = {
+        {0x1000, 0x2000}, {0x3000, 0x1000, 0x4000},
+    };
+    for (unsigned int pass = 0; pass < 3; ++pass) {
+        for (int selected = 0; selected < 2; ++selected) {
+            alias_capture_t capture = {.valid = true};
+            const setup_sink_t actions = {
+                .context = &capture, .on_load = capture_alias_load, .system_state = &sys_state,
+            };
+            const config_sink_t sink = {.setup = &actions};
+            parse_config_file("/config.yaml", &sink, selected + 2);
+            const size_t count = selected == 0 ? 2u : 3u;
+            ck_assert(capture.valid);
+            ck_assert_uint_eq(capture.count, count);
+            ck_assert_mem_eq(capture.addresses, expected[selected], count * sizeof(uint32_t));
+            ck_assert_uint_ge(capture.peak_readers, selected == 0 ? 3u : 2u);
+            ck_assert_uint_eq(test_open_file_count(), 0);
+        }
+    }
+}
+END_TEST
+
+// Catalog pages retain exact identities/defaults and stay within the supplied capacity.
+START_TEST(test_catalog_multiple_pages) {
+    char yaml[TEST_CATALOG_COUNT * 128u];
+    int used = snprintf(yaml, sizeof(yaml), "format-version: 1\ndefault: model11\nconfigs:\n");
+    ck_assert_int_gt(used, 0);
+    for (size_t index = 0; index < TEST_CATALOG_COUNT; ++index) {
+        const int written = snprintf(yaml + used, sizeof(yaml) - (size_t)used,
+            "  - id: model%02zu\n    name: Model %02zu\n    setup: []\n", index, index);
+        ck_assert_int_gt(written, 0);
+        ck_assert_uint_lt((size_t)written, sizeof(yaml) - (size_t)used);
+        used += written;
+    }
+    test_register_file("/config.yaml", yaml);
+    struct {
+        char names[TEST_CATALOG_PAGE_SIZE][CONFIG_TEXT_CAPACITY];
+        uint8_t guard[8];
+    } page;
+    for (size_t first = 0; first < TEST_CATALOG_COUNT; first += TEST_CATALOG_PAGE_SIZE) {
+        memset(&page, 0x5a, sizeof(page));
+        const menu_config_catalog_t catalog =
+            menu_config_enumerate(first, TEST_CATALOG_PAGE_SIZE, page.names);
+        ck_assert_uint_eq(catalog.count, TEST_CATALOG_COUNT);
+        ck_assert_int_eq(catalog.default_index, 11);
+        for (size_t row = 0; row < MIN(TEST_CATALOG_PAGE_SIZE, TEST_CATALOG_COUNT - first); ++row) {
+            char expected[CONFIG_TEXT_CAPACITY];
+            snprintf(expected, sizeof(expected), "Model %02zu", first + row);
+            ck_assert_str_eq(page.names[row], expected);
+        }
+        for (size_t index = 0; index < sizeof(page.guard); ++index)
+            ck_assert_uint_eq(page.guard[index], 0x5a);
+        ck_assert_uint_eq(test_open_file_count(), 0);
+    }
 }
 END_TEST
 
@@ -706,21 +898,47 @@ START_TEST(test_validate_sdcard_config_yaml) {
     parse_config_file("/config.yaml", &config_sink, CONFIG_ENUMERATE);
     
     int num_configs = test_ctx.config_exit_count;
-    ck_assert_int_eq(num_configs, 11);  // Six PET, four SuperPET, and one ColourPET configuration.
-    
-    // Load each configuration and require all referenced disk images to exist.
+    ck_assert_int_eq(num_configs, 11);
+    ck_assert_int_eq(menu_config_find_id("pet-80xx-60hz"), 3);
+    ck_assert_int_eq(menu_config_find_id("missing-id"), -1);
+
+    // Load each configuration across both keyboard models and verify media and 4 KiB VROM coverage.
+    const pet_keyboard_model_t saved_keyboard_model = sys_state.pet_keyboard_model;
+    static const pet_keyboard_model_t keyboard_models[] = {
+        pet_keyboard_model_graphics,
+        pet_keyboard_model_business,
+    };
     mounted_image_root = media_root;
-    for (int i = 0; i < num_configs; i++) {
-        memset(&test_ctx, 0, sizeof(test_ctx));
-        parse_config_file("/config.yaml", &config_sink, i);
-        
-        // Should have entered and exited all configs up to and including target
-        ck_assert_int_eq(test_ctx.config_enter_count, num_configs);
-        ck_assert_int_eq(test_ctx.config_exit_count, num_configs);
-        
-        // Should have a valid config name
-        ck_assert_int_gt(strlen(test_ctx.last_config_name), 0);
+    for (size_t k = 0; k < count_of(keyboard_models); ++k) {
+        sys_state.pet_keyboard_model = keyboard_models[k];
+        for (int i = 0; i < num_configs; i++) {
+            memset(&test_ctx, 0, sizeof(test_ctx));
+            memset(test_ctx.vrom, 0xa5, sizeof(test_ctx.vrom));
+            parse_config_file("/config.yaml", &config_sink, i);
+            
+            // Should have entered and exited all configs up to and including target
+            ck_assert_int_eq(test_ctx.config_enter_count, num_configs);
+            ck_assert_int_eq(test_ctx.config_exit_count, num_configs);
+            
+            // Should have a valid config name
+            ck_assert_int_gt(strlen(test_ctx.last_config_name), 0);
+
+            // Every shipped profile must initialize all 4 KiB of character VROM BRAM so TA13=1
+            // or stale SuperPET glyphs cannot leak across configurations.
+            for (size_t offset = 0; offset < TEST_VROM_SIZE; ++offset) {
+                ck_assert_msg(test_ctx.vrom_written[offset] != 0u,
+                              "Config %d left VROM byte 0x%03zx uninitialized", i, offset);
+            }
+            if (test_ctx.last_superpet_io) {
+                ck_assert(memcmp(test_ctx.vrom, test_ctx.vrom + TEST_VROM_HALF_SIZE,
+                                 TEST_VROM_HALF_SIZE) != 0);
+            } else {
+                ck_assert_mem_eq(test_ctx.vrom, test_ctx.vrom + TEST_VROM_HALF_SIZE,
+                                 TEST_VROM_HALF_SIZE);
+            }
+        }
     }
+    sys_state.pet_keyboard_model = saved_keyboard_model;
     mounted_image_root = NULL;
     
     // Clean up
@@ -729,11 +947,76 @@ START_TEST(test_validate_sdcard_config_yaml) {
 }
 END_TEST
 
+// Test: Parse config with jiffy source option and verify REG_VIDEO encoding
+START_TEST(test_parse_set_jiffy_source) {
+    const system_state_t saved_state = system_state;
+
+    // Default when omitted is vert-drive.
+    test_register_file("/config.yaml",
+        "format-version: 1\nconfigs:\n"
+        "  - name: Default Jiffy\n"
+        "    setup:\n"
+        "      - action: set\n"
+        "        columns: 40\n");
+    parse_config_file("/config.yaml", &config_sink, TEST_CONFIG_FIRST);
+    ck_assert_int_eq(test_ctx.last_jiffy_source, pet_jiffy_source_vert_drive);
+    test_unregister_file("/config.yaml");
+
+    // Explicit video-on selects legacy VIDEO ON / SYNC and sets REG_VIDEO bit 3.
+    test_register_file("/config.yaml",
+        "format-version: 1\nconfigs:\n"
+        "  - name: Video On Jiffy\n"
+        "    setup:\n"
+        "      - action: set\n"
+        "        jiffy: video-on\n");
+    parse_config_file("/config.yaml", &config_sink, TEST_CONFIG_FIRST);
+    ck_assert_int_eq(test_ctx.last_jiffy_source, pet_jiffy_source_video_on);
+    test_unregister_file("/config.yaml");
+
+    system_state.pet_display_columns = pet_display_columns_40;
+    system_state_set_video_ram_mask(&system_state, pet_video_ram_mask_1kb);
+    system_state.pet_jiffy_source = pet_jiffy_source_video_on;
+    write_pet_model(&system_state);
+    ck_assert_uint_eq(spi_read_at(ECONOPET_WB_VIDEO_ADDR) & ECONOPET_REG_VIDEO_JIFFY_VIDEO_ON_MASK,
+                      ECONOPET_REG_VIDEO_JIFFY_VIDEO_ON_MASK);
+
+    // Explicit vert-drive clears REG_VIDEO bit 3.
+    test_register_file("/config.yaml",
+        "format-version: 1\nconfigs:\n"
+        "  - name: Vert Drive Jiffy\n"
+        "    setup:\n"
+        "      - action: set\n"
+        "        jiffy: vert-drive\n");
+    parse_config_file("/config.yaml", &config_sink, TEST_CONFIG_FIRST);
+    ck_assert_int_eq(test_ctx.last_jiffy_source, pet_jiffy_source_vert_drive);
+
+    system_state.pet_jiffy_source = pet_jiffy_source_vert_drive;
+    write_pet_model(&system_state);
+    ck_assert_uint_eq(spi_read_at(ECONOPET_WB_VIDEO_ADDR) & ECONOPET_REG_VIDEO_JIFFY_VIDEO_ON_MASK,
+                      0u);
+
+    system_state = saved_state;
+}
+END_TEST
+
+// Verifies invalid jiffy source strings fail with the expected diagnostic.
+START_TEST(test_parser_rejects_invalid_jiffy) {
+    test_register_file("/config.yaml",
+        "format-version: 1\nconfigs:\n"
+        "  - name: Invalid Jiffy\n"
+        "    setup:\n"
+        "      - action: set\n"
+        "        jiffy: invalid\n");
+    test_expect_fatal_message("Invalid jiffy: 'invalid' (expected vert-drive or video-on)");
+    parse_config_file("/config.yaml", &config_sink, TEST_CONFIG_FIRST);
+}
+END_TEST
+
 // Test: Parse config with tape hex blob in set action
 START_TEST(test_parse_set_tape) {
     // Register the ROM 4 tape blob with known code and zero-page addresses.
     const char* yaml_content = 
-        "configs:\n"
+        "format-version: 1\nconfigs:\n"
         "  - name: Tape Test\n"
         "    setup:\n"
         "      - action: set\n"
@@ -766,6 +1049,7 @@ END_TEST
 START_TEST(test_parse_default_config) {
     // Register a default ID before the configuration list.
     const char* yaml_content = 
+        "format-version: 1\n"
         "default: second\n"
         "configs:\n"
         "  - id: first\n"
@@ -790,7 +1074,7 @@ END_TEST
 START_TEST(test_parse_default_after_configs) {
     // Register a default ID after the configuration list.
     const char* yaml_content = 
-        "configs:\n"
+        "format-version: 1\nconfigs:\n"
         "  - id: first\n"
         "    name: First Config\n"
         "    setup: []\n"
@@ -814,7 +1098,7 @@ END_TEST
 START_TEST(test_parse_no_default) {
     // Register a configuration list with no default key.
     const char* yaml_content = 
-        "configs:\n"
+        "format-version: 1\nconfigs:\n"
         "  - id: test\n"
         "    name: Test Config\n"
         "    setup: []\n";
@@ -855,17 +1139,70 @@ START_TEST(test_validate_sdcard_config_yaml_default) {
 }
 END_TEST
 
+// Verifies the required format header follows leading comments.
+START_TEST(test_parse_format_version_after_comment) {
+    test_register_file("/config.yaml",
+        "# The format header may follow comments.\n"
+        "format-version: 1\n"
+        "configs:\n"
+        "  - name: Versioned\n"
+        "    setup: []\n");
+
+    parse_config_file("/config.yaml", &config_sink, TEST_CONFIG_FIRST);
+
+    ck_assert_int_eq(test_ctx.config_exit_count, 1);
+}
+END_TEST
+
+// Verifies legacy files identify their incompatibility with this firmware.
+START_TEST(test_parser_rejects_missing_format_version) {
+    test_register_file("/config.yaml",
+        "# A legacy file without a format header.\n"
+        "configs:\n"
+        "  - name: Legacy\n"
+        "    setup: []\n");
+    test_expect_fatal_message(
+        "config.yaml is incompatible with the installed firmware");
+
+    parse_config_file("/config.yaml", &config_sink, TEST_CONFIG_FIRST);
+}
+END_TEST
+
+// Verifies the format header cannot be moved after another top-level entry.
+START_TEST(test_parser_rejects_late_format_version) {
+    test_register_file("/config.yaml",
+        "configs: []\n"
+        "format-version: 1\n");
+    test_expect_fatal_message(
+        "format-version must be the first entry");
+
+    parse_config_file("/config.yaml", &config_sink, TEST_CONFIG_FIRST);
+}
+END_TEST
+
+// Verifies unsupported format values identify the installed firmware mismatch.
+START_TEST(test_parser_rejects_unknown_format_version) {
+    test_register_file("/config.yaml",
+        "format-version: 2\n"
+        "configs: []\n");
+    test_expect_fatal_message(
+        "expected format-version 1, found '2'");
+
+    parse_config_file("/config.yaml", &config_sink, TEST_CONFIG_FIRST);
+}
+END_TEST
+
 // Verifies semantic failures report the offending scalar's line and column.
 START_TEST(test_parser_error_reports_semantic_location) {
     // Register an unknown action and require its exact semantic diagnostic.
     const char* yaml_content =
-        "configs:\n"
+        "format-version: 1\nconfigs:\n"
         "  - name: Invalid Action\n"
         "    setup:\n"
         "      - action: invalid\n";
 
     test_register_file("/config.yaml", yaml_content);
-    test_expect_fatal_message("Line 4, Column 17:\nUnknown action 'invalid'");
+    test_expect_fatal_message("Line 5, Column 17:\nUnknown action 'invalid'");
 
     // Trigger the parser's fatal path under the suite's expected abort.
     parse_config_file("/config.yaml", &config_sink, TEST_CONFIG_FIRST);
@@ -876,13 +1213,13 @@ END_TEST
 START_TEST(test_parser_error_reports_yaml_problem) {
     // Register an unterminated scalar and require libyaml's exact diagnostic.
     const char* yaml_content =
-        "configs:\n"
+        "format-version: 1\nconfigs:\n"
         "  - name: \"Malformed\n"
         "    setup: []\n";
 
     test_register_file("/config.yaml", yaml_content);
     test_expect_fatal_message(
-        "Line 4, Column 1:\nfound unexpected end of stream"
+        "Line 5, Column 1:\nfound unexpected end of stream"
     );
 
     // Trigger the parser's fatal path under the suite's expected abort.
@@ -901,7 +1238,7 @@ START_TEST(test_parser_error_replaces_oversized_message) {
     const int written = snprintf(
         yaml_content,
         sizeof(yaml_content),
-        "configs:\n"
+        "format-version: 1\nconfigs:\n"
         "  - name: Long Error\n"
         "    setup:\n"
         "      - action: set\n"
@@ -914,7 +1251,7 @@ START_TEST(test_parser_error_replaces_oversized_message) {
     // Require a bounded replacement diagnostic instead of the oversized key.
     test_register_file("/config.yaml", yaml_content);
     test_expect_fatal_message(
-        "Line 5, Column 9:\nerror details too long to display"
+        "Line 6, Column 9:\nerror details too long to display"
     );
 
     // Trigger the parser's fatal path under the suite's expected abort.
@@ -926,7 +1263,7 @@ END_TEST
 START_TEST(test_parser_rejects_short_tape_before_allocation) {
     // Register an undersized tape blob and require its length diagnostic.
     const char* yaml_content =
-        "configs:\n"
+        "format-version: 1\nconfigs:\n"
         "  - name: Short Tape\n"
         "    setup:\n"
         "      - action: set\n"
@@ -944,7 +1281,7 @@ END_TEST
 START_TEST(test_parser_rejects_long_tape_before_allocation) {
     // Register an oversized tape blob and require its length diagnostic.
     const char* yaml_content =
-        "configs:\n"
+        "format-version: 1\nconfigs:\n"
         "  - name: Long Tape\n"
         "    setup:\n"
         "      - action: set\n"
@@ -962,7 +1299,7 @@ END_TEST
 START_TEST(test_parser_rejects_multiline_config_name) {
     // Register a multiline name and require the single-line diagnostic.
     const char* yaml_content =
-        "configs:\n"
+        "format-version: 1\nconfigs:\n"
         "  - name: \"First\\ncontinued\"\n"
         "    setup: []\n";
 
@@ -998,6 +1335,7 @@ START_TEST(test_config_text_capacity_preserves_existing_behavior) {
     char yaml[TEST_OVERSIZED_YAML_CAPACITY];
     const int written = snprintf(
         yaml, sizeof(yaml),
+        "format-version: 1\n"
         "default: '%s%s'\n"
         "configs:\n"
         "  - id: '%s%s'\n"
@@ -1040,6 +1378,7 @@ START_TEST(test_menu_default_text_capacity) {
     char yaml[TEST_OVERSIZED_YAML_CAPACITY];
     const int written = snprintf(
         yaml, sizeof(yaml),
+        "format-version: 1\n"
         "default: '%s%s'\n"
         "configs:\n"
         "  - id: other\n"
@@ -1062,7 +1401,7 @@ START_TEST(test_menu_default_text_capacity) {
     ck_assert_uint_eq(catalog.count, 2);
     ck_assert_int_eq(catalog.default_index, TEST_CONFIG_SECOND);
     ck_assert_uint_eq(test_ctx.set_options_count, 0);
-    load_config(&setup_sink, catalog.default_index, true);
+    load_config(&setup_sink, catalog.default_index);
     ck_assert_uint_eq(test_ctx.set_options_count, 1);
     ck_assert_uint_eq(test_ctx.last_columns, pet_display_columns_80);
 }
@@ -1071,7 +1410,7 @@ END_TEST
 // Rejects late defaults explicitly rather than reparsing to resolve their indices.
 START_TEST(test_menu_rejects_default_after_configs) {
     test_register_file("/config.yaml",
-        "configs:\n"
+        "format-version: 1\nconfigs:\n"
         "  - id: first\n"
         "    name: First\n"
         "    setup: []\n"
@@ -1085,10 +1424,9 @@ END_TEST
 static const char* const expected_sd_prefixes[SD_DIR_COUNT] = {
     [SD_DIR_NONE] = "",
     [SD_DIR_ROOT] = "/",
-    [SD_DIR_DISKS] = "/disks/",
-    [SD_DIR_ROMS] = "/roms/",
-    [SD_DIR_PRGS] = "/prgs/",
-    [SD_DIR_UKM] = "/ukm/",
+    [SD_DIR_DISK] = "/disk/",
+    [SD_DIR_ROM] = "/rom/",
+    [SD_DIR_PRG] = "/prg/",
 };
 
 // Checks the SD layout independently of the production prefix lookup.
@@ -1142,7 +1480,7 @@ END_TEST
 static void register_boundary_path(enum test_path_kind kind, bool oversized,
                                    char* path) {
     const sd_dir_t directory = kind == TEST_PATH_MOUNT
-        ? SD_DIR_DISKS : SD_DIR_NONE;
+        ? SD_DIR_DISK : SD_DIR_NONE;
     const size_t capacity = SD_PATH_MAX - strlen(sd_dir_prefix(directory));
     const size_t length = capacity - 1 + oversized;
     memset(path, 'a', length);
@@ -1152,7 +1490,7 @@ static void register_boundary_path(enum test_path_kind kind, bool oversized,
     const char* format = NULL;
     switch (kind) {
         case TEST_PATH_LOAD:
-            format = "configs:\n"
+            format = "format-version: 1\nconfigs:\n"
                      "  - name: Boundary\n"
                      "    setup:\n"
                      "      - action: load\n"
@@ -1160,15 +1498,8 @@ static void register_boundary_path(enum test_path_kind kind, bool oversized,
                      "          - file: '%s'\n"
                      "            address: 0xC000\n";
             break;
-        case TEST_PATH_KEYMAP:
-            format = "configs:\n"
-                     "  - name: Boundary\n"
-                     "    setup:\n"
-                     "      - action: set\n"
-                     "        usb-keymap: '%s'\n";
-            break;
         case TEST_PATH_MOUNT:
-            format = "configs:\n"
+            format = "format-version: 1\nconfigs:\n"
                      "  - name: Boundary\n"
                      "    setup:\n"
                      "      - action: mount\n"
@@ -1191,7 +1522,6 @@ START_TEST(test_parse_maximum_sd_path) {
     parse_config_file("/config.yaml", &config_sink, TEST_CONFIG_FIRST);
     switch (_i) {
         case TEST_PATH_LOAD: ck_assert_str_eq(test_ctx.last_load_file, path); break;
-        case TEST_PATH_KEYMAP: ck_assert_str_eq(test_ctx.last_usb_keymap, path); break;
         case TEST_PATH_MOUNT: ck_assert_str_eq(test_ctx.last_mount_file, path); break;
         default: ck_abort_msg("invalid boundary path kind");
     }
@@ -1245,6 +1575,146 @@ START_TEST(test_vet_path_length_rejects_overlong_path) {
 }
 END_TEST
 
+static void expect_mount_failure_after_settings(
+    void* context, uint32_t source, uint32_t destination, uint32_t length) {
+    loader_actions_t* const actions = context;
+    loader_copy(context, source, destination, length);
+    ck_assert_int_eq(get_cpu(), CPU_HALT);
+    ck_assert_uint_eq(actions->options, 1);
+    ck_assert_uint_eq(actions->copies, 1);
+    test_expect_fatal_message("configured disk could not mount");
+}
+
+/** A loader failure follows completed option and copy actions without menu policy. */
+START_TEST(test_configuration_mount_failure_is_fatal_after_settings) {
+    mount_loader_image(0, diskimage_type_d64, "old.d64");
+    mount_loader_image(2, diskimage_type_d80, "next.d80");
+    loader_actions_t actions = {0};
+    system_state_t state = {0};
+    const setup_sink_t sink = {
+        .context = &actions,
+        .on_copy = expect_mount_failure_after_settings,
+        .on_set_options = loader_options,
+        .on_mount = loader_mount,
+        .system_state = &state,
+    };
+    test_register_file("/config.yaml",
+        "format-version: 1\nconfigs:\n"
+        "  - id: invalid\n"
+        "    name: Invalid\n"
+        "    setup:\n"
+        "      - action: set\n"
+        "        columns: 80\n"
+        "      - action: copy\n"
+        "        source: 4096\n"
+        "        destination: 8192\n"
+        "        length: 256\n"
+        "      - action: mount\n"
+        "        device: 8\n"
+        "        drive: 0\n"
+        "        file: old.d64\n"
+        "      - action: mount\n"
+        "        device: 8\n"
+        "        drive: 1\n"
+        "        file: missing.d64\n");
+    test_expect_fatal_message("configuration setup actions did not finish");
+    set_cpu(CPU_READY);
+    load_config(&sink, 0);
+    ck_abort_msg("invalid configuration returned instead of reporting a fatal error");
+}
+END_TEST
+
+/** Configuration mounts apply normal partner-ejection policy to existing media. */
+START_TEST(test_configuration_mounts_eject_incompatible_partner) {
+    mount_loader_image(0, diskimage_type_d64, "old.d64");
+    mount_loader_image(1, diskimage_type_d64, "old-partner.d64");
+    register_loader_image(diskimage_type_d80, "system.d80");
+    register_loader_image(diskimage_type_d80, "languages.d80");
+    loader_actions_t actions = {0};
+    system_state_t state = {0};
+    const setup_sink_t sink = {
+        .context = &actions,
+        .on_copy = loader_copy,
+        .on_set_options = loader_options,
+        .on_mount = loader_mount,
+        .system_state = &state,
+    };
+    char yaml[768];
+    const int length = snprintf(yaml, sizeof(yaml),
+        "format-version: 1\nconfigs:\n"
+        "  - name: replace\n"
+        "    setup:\n"
+        "      - action: copy\n"
+        "        source: 4096\n"
+        "        destination: 8192\n"
+        "        length: 256\n"
+        "      - action: mount\n"
+        "        device: 8\n"
+        "        drive: 0\n"
+        "        file: system.d80\n"
+        "      - action: mount\n"
+        "        device: 8\n"
+        "        drive: 1\n"
+        "        file: languages.d80\n"
+        "      - action: set\n"
+        "        columns: 80\n");
+    ck_assert_int_gt(length, 0);
+    ck_assert_uint_lt((size_t)length, sizeof(yaml));
+    test_register_file("/config.yaml", yaml);
+    set_cpu(CPU_READY);
+    load_config(&sink, 0);
+
+    ck_assert_int_eq(get_cpu(), CPU_HALT);
+    ck_assert_uint_eq(actions.copies, 1);
+    ck_assert_uint_eq(actions.options, 1);
+    ck_assert_uint_eq(actions.mounts, 2);
+    ck_assert_str_eq(ieee_drive_filename(0), "system.d80");
+    ck_assert_str_eq(ieee_drive_filename(1), "languages.d80");
+}
+END_TEST
+
+/** A loader retains existing media when its selected setup has no mounts. */
+START_TEST(test_configuration_without_mount_actions_retains_disks) {
+    mount_loader_image(0, diskimage_type_d64, "live.d64");
+    mount_loader_image(1, diskimage_type_d64, "partner.d64");
+    loader_actions_t actions = {0};
+    system_state_t state = {0};
+    const setup_sink_t sink = {
+        .context = &actions,
+        .on_set_options = loader_options,
+        .on_mount = loader_mount,
+        .system_state = &state,
+    };
+    test_register_file("/config.yaml",
+        "format-version: 1\nconfigs:\n  - name: selected\n    setup:\n"
+        "      - action: set\n        columns: 40\n");
+
+    load_config(&sink, 0);
+
+    ck_assert_uint_eq(actions.mounts, 0);
+    ck_assert_str_eq(ieee_drive_filename(0), "live.d64");
+    ck_assert_str_eq(ieee_drive_filename(1), "partner.d64");
+}
+END_TEST
+
+/** A host without mount callbacks also retains previously mounted media. */
+START_TEST(test_configuration_without_mount_callback_retains_disks) {
+    mount_loader_image(0, diskimage_type_d64, "live.d64");
+    const setup_sink_t sink = {
+        .context = &test_ctx,
+        .on_set_options = test_on_set_options,
+        .system_state = &system_state,
+    };
+    test_register_file("/config.yaml",
+        "format-version: 1\nconfigs:\n  - name: selected\n    setup:\n"
+        "      - action: set\n        columns: 40\n");
+
+    load_config(&sink, 0);
+
+    ck_assert_str_eq(ieee_drive_filename(0), "live.d64");
+}
+END_TEST
+
 // Builds the successful parsing and shipped-configuration test suite.
 Suite *config_parser_suite(void) {
     // Create an isolated fixture-backed case for successful parses.
@@ -1265,6 +1735,8 @@ Suite *config_parser_suite(void) {
     
     // Register action, selection, conditional, and shipped-config coverage.
     tcase_add_test(tc_core, test_parse_minimal_config);
+    tcase_add_test(tc_core, test_alias_readers_restore_selected_actions);
+    tcase_add_test(tc_core, test_catalog_multiple_pages);
     tcase_add_test(tc_core, test_parse_load_action);
     tcase_add_test(tc_core, test_parse_mount_action);
     tcase_add_test(tc_core, test_parse_mount_action_defaults);
@@ -1276,7 +1748,6 @@ Suite *config_parser_suite(void) {
     tcase_add_test(tc_core, test_parse_set_video_ram_3kb);
     tcase_add_test(tc_core, test_parse_set_video_ram_4kb);
     tcase_add_test(tc_core, test_parse_set_columns_and_video_ram);
-    tcase_add_test(tc_core, test_parse_set_keymap_action);
     tcase_add_test(tc_core, test_parse_fix_checksum_action);
     tcase_add_test(tc_core, test_parse_multiple_configs_select_second);
     tcase_add_test(tc_core, test_parse_conditional_graphics);
@@ -1284,11 +1755,20 @@ Suite *config_parser_suite(void) {
     tcase_add_test(tc_core, test_parse_multiple_load_files);
     tcase_add_test(tc_core, test_enumerate_all_configs);
     tcase_add_test(tc_core, test_validate_sdcard_config_yaml);
+    tcase_add_test(tc_core, test_parse_set_jiffy_source);
     tcase_add_test(tc_core, test_parse_set_tape);
     tcase_add_test(tc_core, test_parse_default_config);
     tcase_add_test(tc_core, test_parse_default_after_configs);
     tcase_add_test(tc_core, test_parse_no_default);
     tcase_add_test(tc_core, test_validate_sdcard_config_yaml_default);
+    tcase_add_test(tc_core, test_parse_format_version_after_comment);
+
+    TCase* const loader = tcase_create("loader policy");
+    tcase_add_checked_fixture(loader, configuration_loader_setup, configuration_loader_teardown);
+    tcase_add_test(loader, test_configuration_mounts_eject_incompatible_partner);
+    tcase_add_test(loader, test_configuration_without_mount_actions_retains_disks);
+    tcase_add_test(loader, test_configuration_without_mount_callback_retains_disks);
+    suite_add_tcase(s, loader);
     
     suite_add_tcase(s, tc_core);
 
@@ -1320,6 +1800,15 @@ Suite *config_parser_fatal_suite(void) {
     tcase_add_test_raise_signal(tc, test_parser_rejects_short_tape_before_allocation, SIGABRT);
     tcase_add_test_raise_signal(tc, test_parser_rejects_long_tape_before_allocation, SIGABRT);
     tcase_add_test_raise_signal(tc, test_parser_rejects_multiline_config_name, SIGABRT);
+    tcase_add_test_raise_signal(tc, test_parser_rejects_missing_format_version, SIGABRT);
+    tcase_add_test_raise_signal(tc, test_parser_rejects_late_format_version, SIGABRT);
+    tcase_add_test_raise_signal(tc, test_parser_rejects_unknown_format_version, SIGABRT);
+    tcase_add_test_raise_signal(tc, test_parser_rejects_invalid_jiffy, SIGABRT);
+    TCase* const loader = tcase_create("loader failure");
+    tcase_add_checked_fixture(loader, configuration_loader_setup, configuration_loader_teardown);
+    tcase_add_test_raise_signal(loader,
+        test_configuration_mount_failure_is_fatal_after_settings, SIGABRT);
+    suite_add_tcase(s, loader);
     suite_add_tcase(s, tc);
 
     return s;

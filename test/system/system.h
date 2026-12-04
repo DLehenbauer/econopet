@@ -32,7 +32,7 @@
 #include "io.h"
 #include "registers.h"
 #include "roms.h"
-#include "system_state.h"
+#include "system/state.h"
 
 namespace system_detail {
 template <class> struct IsReferenceWrapper : std::false_type {};
@@ -616,7 +616,6 @@ class System {
         bool cpu_nmi_n_i = true;
         bool diag_i = true;
         bool audio_det_i = false;
-        bool config_hz_i = false;
         bool spi1_cs_ni = true;
         bool spi1_sck_i = false;
         bool spi1_sd_i = false;
@@ -636,7 +635,7 @@ class System {
         RawStimulus stimulus;
         bool text_mode_i, via_cb2_i;
         bool sys_clock_i, spi_cs_ni, spi_sck_i, spi_sdo_i;
-        bool config_crt_i, config_keyboard_i, io_irq_ni;
+        bool config_crt_i, config_keyboard_i, config_hz_i, io_irq_ni;
         uint8_t cpu_data_i;
         bool status_no;
         bool cpu_reset_n_o, cpu_reset_n_oe, cpu_be_o, cpu_clock_o, cpu_ready_o;
@@ -659,6 +658,7 @@ class System {
         uint8_t cpu_selection_o;
         econopet::CpuAddress soft6502_addr_o, soft6809_addr_o;
         bool soft6502_fetch_o, soft6809_fetch_o;
+        bool ieee_enabled_o;
         uint8_t ieee_via_orb_o, ieee_pia2_pb_out_o, ieee_bus_dio_o, ieee_device_dio_o;
         bool ieee_cpu_nrfd_no, ieee_cpu_ndac_no, ieee_listening_o, ieee_talking_o;
         bool ieee_rx_ready_o, ieee_bus_dav_no, ieee_bus_atn_no, ieee_device_dav_no, ieee_device_eoi_no;
@@ -670,7 +670,8 @@ class System {
         explicit Snapshot(const Vsystem& p, const RawStimulus& inputs)
             : stimulus(inputs), text_mode_i(p.text_mode_i), via_cb2_i(p.via_cb2_i), sys_clock_i(p.sys_clock_i),
               spi_cs_ni(p.spi_cs_ni), spi_sck_i(p.spi_sck_i), spi_sdo_i(p.spi_sdo_i), config_crt_i(p.config_crt_i),
-              config_keyboard_i(p.config_keyboard_i), io_irq_ni(p.io_irq_ni), cpu_data_i(p.cpu_data_i),
+              config_keyboard_i(p.config_keyboard_i), config_hz_i(p.config_hz_i), io_irq_ni(p.io_irq_ni),
+              cpu_data_i(p.cpu_data_i),
               status_no(p.status_no), cpu_reset_n_o(p.cpu_reset_n_o), cpu_reset_n_oe(p.cpu_reset_n_oe),
               cpu_be_o(p.cpu_be_o), cpu_clock_o(p.cpu_clock_o), cpu_ready_o(p.cpu_ready_o), cpu_addr_o(p.cpu_addr_o),
               cpu_addr_oe(p.cpu_addr_oe), cpu_data_o(p.cpu_data_o), cpu_data_oe(p.cpu_data_oe),
@@ -692,7 +693,8 @@ class System {
               cpu_reset_active_o(p.cpu_reset_active_o), spi_quiescent_o(p.spi_quiescent_o),
               cpu_selection_o(p.cpu_selection_o), soft6502_addr_o(p.soft6502_addr_o),
               soft6809_addr_o(p.soft6809_addr_o), soft6502_fetch_o(p.soft6502_fetch_o),
-              soft6809_fetch_o(p.soft6809_fetch_o), ieee_via_orb_o(p.ieee_via_orb_o),
+              soft6809_fetch_o(p.soft6809_fetch_o), ieee_enabled_o(p.ieee_enabled_o),
+              ieee_via_orb_o(p.ieee_via_orb_o),
               ieee_pia2_pb_out_o(p.ieee_pia2_pb_out_o), ieee_bus_dio_o(p.ieee_bus_dio_o),
               ieee_device_dio_o(p.ieee_device_dio_o), ieee_cpu_nrfd_no(p.ieee_cpu_nrfd_no),
               ieee_cpu_ndac_no(p.ieee_cpu_ndac_no), ieee_listening_o(p.ieee_listening_o),
@@ -716,6 +718,7 @@ class System {
         dut_->io_irq_ni = 1;
         set_display(pet_video_type_crtc);
         set_keyboard(pet_keyboard_model_business);
+        set_refresh(pet_video_refresh_50hz);
         dut_->text_mode_i = 0;
         dut_->via_cb2_i = 1;
         drive_spi(true, false, false);
@@ -737,8 +740,8 @@ class System {
         require_mutable_access();
         const char* media = std::getenv("ECONOPET_MEDIA_DIR");
         if (!media || !*media)
-            throw failure<std::runtime_error>("ROM directory", "ECONOPET_MEDIA_DIR must contain roms/");
-        load_rom_set(set, std::filesystem::path(media) / "roms", overlap);
+            throw failure<std::runtime_error>("ROM directory", "ECONOPET_MEDIA_DIR must contain rom/");
+        load_rom_set(set, std::filesystem::path(media) / "rom", overlap);
     }
     // Commit revision metadata only after all declared images install successfully.
     void load_rom_set(RomSet set, const std::filesystem::path& directory,
@@ -1021,6 +1024,17 @@ class System {
             return;
         }
         throw failure<std::invalid_argument>("keyboard", "unsupported keyboard configuration");
+    }
+    // Set the refresh-rate DIP input using the production configuration enum.
+    void set_refresh(pet_video_refresh_t refresh) {
+        require_mutable_access();
+        switch (refresh) {
+        case pet_video_refresh_60hz:
+        case pet_video_refresh_50hz:
+            dut_->config_hz_i = std::to_underlying(refresh);
+            return;
+        }
+        throw failure<std::invalid_argument>("refresh", "unsupported refresh configuration");
     }
     // Copy fixture-owned levels without retaining their board.
     RawStimulus peek_stimulus() const { return stimulus_; }
@@ -1418,8 +1432,8 @@ class System {
         static constexpr std::pair<const char*, bool RawStimulus::*> boolean_fields[]{
             {"cpu_reset_n_i", &RawStimulus::cpu_reset_n_i}, {"cpu_irq_n_i", &RawStimulus::cpu_irq_n_i},
             {"cpu_nmi_n_i", &RawStimulus::cpu_nmi_n_i},     {"diag_i", &RawStimulus::diag_i},
-            {"audio_det_i", &RawStimulus::audio_det_i},     {"config_hz_i", &RawStimulus::config_hz_i},
-            {"spi1_cs_ni", &RawStimulus::spi1_cs_ni},       {"spi1_sck_i", &RawStimulus::spi1_sck_i},
+            {"audio_det_i", &RawStimulus::audio_det_i},     {"spi1_cs_ni", &RawStimulus::spi1_cs_ni},
+            {"spi1_sck_i", &RawStimulus::spi1_sck_i},
             {"spi1_sd_i", &RawStimulus::spi1_sd_i},         {"spi1_sdo_i", &RawStimulus::spi1_sdo_i},
             {"i2c0_scl_i", &RawStimulus::i2c0_scl_i},       {"i2c0_sda_i", &RawStimulus::i2c0_sda_i},
             {"i2c1_scl_i", &RawStimulus::i2c1_scl_i},       {"i2c1_sda_i", &RawStimulus::i2c1_sda_i},
@@ -1456,7 +1470,6 @@ class System {
         dut_->cpu_nmi_n_i = stimulus.cpu_nmi_n_i;
         dut_->diag_i = stimulus.diag_i;
         dut_->audio_det_i = stimulus.audio_det_i;
-        dut_->config_hz_i = stimulus.config_hz_i;
         dut_->spi1_cs_ni = stimulus.spi1_cs_ni;
         dut_->spi1_sck_i = stimulus.spi1_sck_i;
         dut_->spi1_sd_i = stimulus.spi1_sd_i;
@@ -1509,9 +1522,6 @@ class System {
         if (!dut_->pia2_cs_n_o)
             return io_.pia2().peek(static_cast<econopet::io::PiaRegister>(reg & econopet::io::PiaRegisterMask));
         if (!dut_->via_cs_n_o) {
-            // Reset cancels the unsupported shift read, not SRAM or supported device reads.
-            if (dut_->cpu_reset_active_o && reg == std::to_underlying(econopet::io::ViaRegister::Shift))
-                return econopet::io::PortAllHigh;
             try {
                 return io_.via().peek(static_cast<econopet::io::ViaRegister>(reg));
             } catch (const std::logic_error& error) {

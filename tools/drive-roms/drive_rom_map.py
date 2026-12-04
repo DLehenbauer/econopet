@@ -19,15 +19,15 @@ payload.
 Retain generated source, assembled binaries, and reports in --output-dir.
 Neither mode verifies drive execution, behavioral compatibility, or timing.
 
-Examples (from the repository root, after tools/drive-roms/verify.sh acquires
-the inputs). Each output directory must be new.
+Examples (from the repository root, with installed drive ROMs and the pinned
+source checkout). Each output directory must be new.
 
 Assemble the adapted 4040 revision-2 source and compare emitted ROM bytes:
 
     python3 tools/drive-roms/drive_rom_map.py \
         --mapping 4040-revision2 \
         --source-dir .tmp/ai/cbmsrc/DOS_4040 \
-        --rom-dir .tmp/ai/drive-roms/download \
+        --rom-dir /opt/econopet/drive-roms \
         --manifest tools/drive-roms/drive-emulation-roms.json \
         --output-dir .tmp/ai/drive-roms/out/manual-4040-revision2
 
@@ -35,7 +35,7 @@ Disassemble and reassemble the 4040 controller payload with exact equality:
 
     python3 tools/drive-roms/drive_rom_map.py \
         --binary-map 4040-controller \
-        --rom-dir .tmp/ai/drive-roms/download \
+        --rom-dir /opt/econopet/drive-roms \
         --manifest tools/drive-roms/drive-emulation-roms.json \
         --output-dir .tmp/ai/drive-roms/out/manual-4040-controller
 """
@@ -149,11 +149,7 @@ def approved_rom(manifest, directory, recipe):
     for part in recipe["parts"]:
         if part not in profile["roms"] or part in identities:
             raise ValueError("mapping includes an unapproved or repeated ROM part")
-        item = parts[part]
-        data = (directory / (part + ".bin")).read_bytes()
-        if len(data) != item["size"] or hashlib.sha256(data).hexdigest() != item["sha256"]:
-            raise ValueError(f"ROM identity mismatch: {part}")
-        rom.extend(data)
+        rom.extend(verify.read_rom_chip(directory, parts[part]))
         identities.append(part)
     if recipe["start"] + len(rom) != verify.ADDRESS_SPACE_SIZE:
         raise ValueError("mapped ROM image does not end at $FFFF")

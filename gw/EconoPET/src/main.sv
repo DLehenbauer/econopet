@@ -64,7 +64,7 @@ module main (
     input  logic text_mode_i,       // VIA CA2 pin 39 -> Character ROM A10 (0 = upper/graphics, 1 = upper/lower)
     output logic horiz_drive_o,     // Horizontal drive for native PET video
     output logic vert_drive_o,      // Vertical drive for native PET video
-    output logic jiffy_clock_o,     // Triggers IRQ on falling edge (VIA CB1 pin 37)
+    output logic jiffy_clock_o,     // Triggers IRQ on falling edge (PIA1 CB1 pin 18 / VIA PB5 pin 15)
     output logic video_o,
 
     // Audio
@@ -218,13 +218,18 @@ module main (
     // shared CPU clock.
     assign pia1_clock_o = cpu_clock_o;
 
-    // Physical 6502 bus-enable. In 6809 mode the physical CPU stays socketed
-    // but off the bus (BE low -> its address/data/R-W buffers are high-Z) so
-    // the soft 6809 drives the shared bus instead. In 6502 mode the arbiter's
-    // window (timing_cpu_be) enables the physical CPU to own the bus. See
-    // hw/rev-b/.../CPU.kicad_sch: "When the FPGA drives the bus, it deasserts
-    // BE ... to place the CPU's Address, Data, and R/~W buffers in high-Z."
+    // cpu_bus_be describes physical bus ownership, independent of execution.
+    // The arbiter grants the socketed CPU an address/data window, but a pending
+    // I/O-controller reservation preempts that grant so the FPGA can borrow
+    // the slot. READY is intentionally absent: a stopped W65C02S must retain
+    // bus-buffer ownership until BE preempts it for an I/O bridge transaction.
+    //
+    // cpu_run_be instead describes an active guest access. It combines physical
+    // bus ownership with RDY and is used for all internal decode, strobes, and
+    // peripheral side effects. Thus READY stops execution without making the
+    // FPGA and physical CPU contend for address/R-W ownership.
     wire cpu_bus_be = timing_cpu_be && !io_ctl_bus_reserve;
+    wire cpu_run_be = cpu_bus_be && cpu_ready_o;
     assign cpu_be_o = cpu_soft ? 1'b0 : cpu_bus_be;
 
     //
@@ -288,10 +293,12 @@ module main (
     logic [DATA_WIDTH-1:0] cpu_data_q = '0;
     logic                  cpu_data_strobe_q = 1'b0;
     logic                  cpu_active_data_strobe_q = 1'b0;
-    logic [DATA_WIDTH-1:0] read_data_q = '0;
+    // Preserve cell names for EconoPET.sdc's multicycle crossing to soft CPUs.
+    (* syn_preserve = "true" *) logic [DATA_WIDTH-1:0] read_data_q = '0;
     always_ff @(posedge sys_clock_i) begin
         if (cpu_data_strobe) begin
-            cpu_data_q <= cpu_data_i;
+            // Soft-core writes must not depend on the one-cycle pad-enable feedback path.
+            cpu_data_q <= cpu_write_sel ? active_cpu_dout : cpu_data_i;
             // Injected read data must not race its own pad round trip
             // (hardware-marginal; sim's ideal feedback hides it).
             if (active_be)
@@ -366,12 +373,12 @@ module main (
     // Reset keeps E/Q clocking so the 6809 can sample nRESET. Bridge
     // reservations still block its bus access.
     wire                      active_be          = cpu_is_6809 ? cpu6809_be && !io_ctl_bus_reserve
-                                                               : cpu_bus_be;
+                                                               : cpu_run_be;
     wire                      active_addr_strobe = cpu_is_6809 ? cpu6809_addr_strobe && !io_ctl_bus_reserve
-                                                               : cpu_addr_strobe;
+                                                               : cpu_addr_strobe && cpu_run_be;
     wire                      active_data_strobe = cpu_active_data_strobe_q;
     wire                      active_wr_en       = cpu_is_6809 ? cpu6809_wr_en && !io_ctl_bus_reserve
-                                                               : cpu_wr_en;
+                                                               : cpu_wr_en && cpu_run_be;
 
     wire cpu_wr_strobe = active_data_strobe && active_cpu_we;
 
@@ -418,6 +425,7 @@ module main (
     logic reg_wb_ack;
     logic video_col_80_mode;
     logic [11:10] video_ram_mask;
+    logic video_jiffy_video_on;
 
     // Audio control register.
     logic audio_enable;
@@ -443,6 +451,7 @@ module main (
         .text_mode_i(text_mode_i),
         .config_crt_i(config_crt_i),
         .config_keyboard_i(config_keyboard_i),
+        .config_hz_i(config_hz_i),
 
         // CPU control register
         .cpu_ready_o(reg_cpu_ready),
@@ -459,6 +468,7 @@ module main (
         // Video control register
         .video_col_80_mode_o(video_col_80_mode),
         .video_ram_mask_o(video_ram_mask),
+        .video_jiffy_video_on_o(video_jiffy_video_on),
 
         // Audio control register
         .audio_enable_o(audio_enable)
@@ -562,6 +572,7 @@ module main (
     logic [   DATA_WIDTH-1:0] crtc_wb_din;   // CRTC read back via Wishbone
     logic                     crtc_wb_stall;
     logic                     crtc_wb_ack;
+    logic                     video_on;
 
     video video (
         // Wishbone controller used to fetch VRAM/VROM data
@@ -608,11 +619,14 @@ module main (
         .text_mode_i(text_mode_i),
         .h_sync_o(horiz_drive_o),
         .v_sync_o(vert_drive_o),
+        .video_on_o(video_on),
         .video_o(video_o)
     );
 
-    // For now, always use vert_drive for jiffy interrupt generated by PIA1 CB1.
-    assign jiffy_clock_o = vert_drive_o;
+    // Select VERT DRIVE (CRTC models) or legacy VIDEO ON / SYNC (2001/2001N ROMs)
+    // for both physical PIA1 CB1 / VIA PB5 and virtual VIA PB5 readback.
+    wire jiffy_clock = video_jiffy_video_on ? video_on : vert_drive_o;
+    assign jiffy_clock_o = jiffy_clock;
 
     //
     // Audio
@@ -669,7 +683,6 @@ module main (
 
     keyboard keyboard (
         .reset_i(cpu_reset_o),
-        .physical_reset_i(cpu_reset_i),
         .wb_clock_i(sys_clock_i),
         .wbp_addr_i(wb_addr),
         .wbp_data_i(wb_dout),
@@ -754,9 +767,13 @@ module main (
     logic [DATA_WIDTH-1:0] ieee_wb_din;
     logic                  ieee_wb_stall;
     logic                  ieee_wb_ack;
-
     logic [DATA_WIDTH-1:0] ieee_dout;
     logic                  ieee_doe;
+    // Per-chip external chip-select suppression claims from ieee.sv.
+    logic                  ieee_claim_pia1;
+    logic                  ieee_claim_pia2;
+    logic                  ieee_claim_via_oe;
+    logic                  ieee_claim_via_cs;
 
     ieee ieee (
         .wb_clock_i(sys_clock_i),
@@ -784,9 +801,13 @@ module main (
         .pia2_cs_i(pia2_en),
         .via_cs_i(via_en),
         .rs_i(active_cpu_addr[VIA_RS_WIDTH-1:0]),
+        .claim_pia1_o(ieee_claim_pia1),
+        .claim_pia2_o(ieee_claim_pia2),
+        .claim_via_oe_o(ieee_claim_via_oe),
+        .claim_via_cs_o(ieee_claim_via_cs),
 
         .diag_i(diag_i),
-        .vert_i(vert_drive_o)
+        .vert_i(jiffy_clock)
     );
 
     //
@@ -947,23 +968,33 @@ module main (
     wire cpu_rd_en = active_be && !active_cpu_we;
     wire external_bus_we = io_ctl_bus_own ? io_ctl_we : active_cpu_we;
 
-    // A fabric peripheral claiming the bus (IEEE/ACIA/dongle data_oe) must also
-    // suppress the external I/O chip selects, or the FPGA and a real
-    // PIA/VIA drive the data bus in the same cycle. io_doe (the keyboard
-    // intercept) only shadows PIA1, so pia2/via omit it.
-    assign io_oe_o   = (io_en   && active_be && !io_doe && !ieee_doe && !acia_doe && !dongle_doe) || io_ctl_oe;
-    assign pia1_cs_o = (pia1_en && active_be && !io_doe && !ieee_doe && !acia_doe && !dongle_doe) || io_ctl_pia1_cs;
-    assign pia2_cs_o = (pia2_en && active_be && !ieee_doe && !acia_doe && !dongle_doe) || io_ctl_pia2_cs;
-    assign via_cs_o  = ( via_en && active_be && !ieee_doe && !acia_doe && !dongle_doe) || io_ctl_via_cs;
+    // A fabric peripheral claiming the bus (IEEE/ACIA/dongle) mutes external
+    // transceiver U8 (/IO_OE) so the FPGA and a real PIA/VIA never drive CPU/D
+    // in the same cycle. External chip-selects stay enabled on PIA1/VIA reads
+    // (clearing Cassette #1/#2 IRQ flags behind muted U8) and suppress only
+    // PIA2 accesses and VIA $E842 DDRB writes. Pre-combine sys_clock_i-registered
+    // terms so late-arriving active_be traverses only one LUT to each output pad.
+    (* syn_keep = "true" *) wire ext_pia1_cs_sel = pia1_en && !io_doe && !acia_doe && !dongle_doe;
+    (* syn_keep = "true" *) wire ext_pia1_oe_sel = ext_pia1_cs_sel && !ieee_claim_pia1;
+    (* syn_keep = "true" *) wire ext_pia2_sel    = pia2_en && !ieee_claim_pia2 && !acia_doe && !dongle_doe;
+    (* syn_keep = "true" *) wire ext_via_cs_sel  = via_en  && !ieee_claim_via_cs && !acia_doe && !dongle_doe;
+    (* syn_keep = "true" *) wire ext_via_oe_sel  = via_en  && !ieee_claim_via_oe && !acia_doe && !dongle_doe;
+    (* syn_keep = "true" *) wire ext_io_sel      = ext_pia1_oe_sel || ext_pia2_sel || ext_via_oe_sel;
+
+    assign io_oe_o   = (active_be && ext_io_sel)      || io_ctl_oe;
+    assign pia1_cs_o = (active_be && ext_pia1_cs_sel) || io_ctl_pia1_cs;
+    assign pia2_cs_o = (active_be && ext_pia2_sel)    || io_ctl_pia2_cs;
+    assign via_cs_o  = (active_be && ext_via_cs_sel)  || io_ctl_via_cs;
 
     assign ram_oe_o  = (cpu_rd_en && ram_en) || ram_ctl_oe;
     assign ram_we_o  = (active_wr_en && active_cpu_we && ram_en && !is_readonly
                         && !superpet_wp) || ram_ctl_we;
 
-    // A soft core has no bus pins, so the FPGA drives the address during its
-    // window and during every WB<->RAM bridge slot. With the physical 6502
-    // selected, the FPGA drives only the bridge slots.
-    assign cpu_addr_oe = cpu_soft || !active_be;
+    // A soft core has no bus pins, so the FPGA always drives its address bus
+    // window and every WB<->RAM slot. With the physical 6502 selected, address
+    // ownership follows cpu_bus_be, not cpu_run_be: clearing READY pauses the
+    // CPU's effects but does not transfer its address-buffer ownership.
+    assign cpu_addr_oe = cpu_soft || !cpu_bus_be;
 
     // SRAM A12-A14 have no dedicated FPGA pins -- they are wired to the shared
     // bus. With the soft 6809 the FPGA drives the bus anyway, so 16-bank
@@ -1067,6 +1098,9 @@ module main (
 
         assert(!io_ctl_bus_own || (!active_be && !cpu_be_o))
             else $fatal(1, "I/O bridge owns the bus while a CPU is enabled");
+        assert(!ieee_doe || !active_be || active_cpu_we
+               || (pia1_en && ieee_claim_pia1) || (pia2_en && ieee_claim_pia2) || (via_en && ieee_claim_via_oe))
+            else $fatal(1, "ieee_doe asserted without matching /IO_OE mute claim");
         assert($onehot0(dbg_io_selects))
             else $fatal(1, "Multiple physical I/O devices selected");
         assert($onehot0(dbg_data_bus_drivers)) else $fatal(1, "Multiple drivers on CPU data bus: {physical CPU, ram, io, fpga}=%b", dbg_data_bus_drivers);

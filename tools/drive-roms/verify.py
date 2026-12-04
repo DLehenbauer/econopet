@@ -17,13 +17,13 @@ as a negative control, not pass as equivalent to the approved revision.
 
 Keep reconstructed source, assembled images, reports, logs, and summary.json
 under --output-dir. These are static byte checks, not drive execution tests.
-Inputs must already exist (verify.sh acquires them and invokes this runner).
+Inputs must already exist (verify.sh acquires the source and uses installed ROMs).
 
 Example from the repository root, using acquired inputs and a new output:
 
     python3 tools/drive-roms/verify.py \
         --source-root .tmp/ai/cbmsrc \
-        --rom-dir .tmp/ai/drive-roms/download \
+        --rom-dir /opt/econopet/drive-roms \
         --output-dir .tmp/ai/drive-roms/out/manual-checks
 """
 

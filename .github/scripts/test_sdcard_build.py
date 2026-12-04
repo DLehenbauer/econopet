@@ -4,6 +4,7 @@
 
 """Exercise SD-card staging across builds without reconfiguring."""
 
+import os
 import shutil
 import struct
 import subprocess
@@ -20,6 +21,72 @@ ROOT = Path(__file__).resolve().parents[2]
 class SdcardBuildTests(unittest.TestCase):
     """Build packages with small stand-ins for firmware, gateware, and media."""
 
+    def test_empty_asset_paths_resolve_without_replacing_explicit_overrides(self):
+        """Resolve preset-created empty cache entries before deriving package and ROM paths."""
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            assets = root / "assets"
+            media = root / "custom-media"
+            explicit = root / "explicit"
+            cases = (
+                ("assets environment", {"ECONOPET_ASSETS_DIR": str(assets)},
+                 ("", "", ""), (assets / "media", assets, assets / "drive-roms")),
+                ("media environment", {"ECONOPET_MEDIA_DIR": str(media)},
+                 ("", "", ""), (media, root, root / "drive-roms")),
+                ("cache assets only", {}, ("", str(explicit), ""),
+                 (explicit / "media", explicit, explicit / "drive-roms")),
+                ("cache assets beat asset environment", {"ECONOPET_ASSETS_DIR": str(assets)},
+                 ("", str(explicit), ""), (explicit / "media", explicit, explicit / "drive-roms")),
+                ("media environment overrides cache asset default", {"ECONOPET_MEDIA_DIR": str(media)},
+                 ("", str(explicit), ""), (media, explicit, explicit / "drive-roms")),
+                ("cache overrides", {"ECONOPET_ASSETS_DIR": str(assets)},
+                 (str(explicit / "media"), str(explicit), str(explicit / "chips")),
+                 (explicit / "media", explicit, explicit / "chips")),
+            )
+            variables = ("ECONOPET_MEDIA_DIR", "ECONOPET_ASSETS_DIR", "ECONOPET_DRIVE_ROMS_DIR")
+            for name, overrides, cached, expected in cases:
+                with self.subTest(name=name):
+                    environment = os.environ.copy()
+                    for variable in variables:
+                        environment.pop(variable, None)
+                    environment.update(overrides)
+                    build = root / name.replace(" ", "-")
+                    result = subprocess.run(
+                        ["cmake", "--preset", "default", "-B", str(build),
+                         *[f"-D{variable}:PATH={value}" for variable, value in zip(variables, cached)],
+                         *[f"-DBUILD_{component}=OFF" for component in
+                           ("ROM", "FPGA", "FIRMWARE", "BOOTLOADER", "TESTS",
+                            "SYSTEM_TESTS", "PRGS", "SDCARD")]],
+                        cwd=ROOT, env=environment, capture_output=True, text=True, timeout=120,
+                    )
+                    self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                    cache = (build / "CMakeCache.txt").read_text()
+                    for variable, value in zip(variables, expected):
+                        self.assertIn(f"{variable}:PATH={value}\n", cache)
+                    self.assertIn(f"ECONOPET_ROMS_DIR={expected[0] / 'rom'}", result.stdout)
+
+    def test_sdcard_configures_without_prgs_target(self):
+        """Allow SD-card configuration when standalone PET programs are disabled."""
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            build = root / "build"
+            bootloader = root / "bootloader.uf2"
+            bootloader.write_bytes(b"bootloader")
+            result = subprocess.run(
+                ["cmake", "-S", str(ROOT), "-B", str(build), "-G", "Ninja",
+                 f"-DECONOPET_MEDIA_DIR={root / 'media'}",
+                 f"-DBOOTLOADER_UF2={bootloader}",
+                 "-DBUILD_ROM=OFF", "-DBUILD_FPGA=ON", "-DBUILD_FIRMWARE=ON",
+                 "-DBUILD_BOOTLOADER=OFF", "-DBUILD_TESTS=OFF", "-DBUILD_SYSTEM_TESTS=OFF",
+                 "-DBUILD_PRGS=OFF", "-DBUILD_SDCARD=ON"],
+                capture_output=True, text=True, timeout=120,
+            )
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            ninja = (build / "build.ninja").read_text()
+            self.assertIn("build sdcard_project:", ninja)
+            self.assertNotIn("prgs_project", ninja)
+            self.assertNotIn("DRIVE_TEST_PRG", ninja)
+
     def test_incremental_package_refreshes_and_removes_assets(self):
         """Refresh all asset classes and discover ROM changes at build time."""
         with tempfile.TemporaryDirectory() as directory:
@@ -31,7 +98,7 @@ class SdcardBuildTests(unittest.TestCase):
             shutil.copyfile(ROOT / "tools/fpga_image.py", source / "tools/fpga_image.py")
             shutil.copyfile(ROOT / "NOTICE.md", source / "NOTICE.md")
             media = root / "media"
-            for name in ("roms", "disks"):
+            for name in ("rom", "disk"):
                 (media / name).mkdir(parents=True)
             build = root / "build"
             roms = build / "rom" / "bin"
@@ -51,20 +118,20 @@ class SdcardBuildTests(unittest.TestCase):
                 source / "sdcard/config.yaml": "config.yaml",
                 source / "sdcard/README.md": "README.md",
                 source / "NOTICE.md": "NOTICE.md",
-                source / "sdcard/prgs/README.md": "prgs/README.md",
-                source / "sdcard/ukm/us.bin": "ukm/us.bin",
-                media / "roms/basic.bin": "roms/basic.bin",
-                media / "disks/test.d64": "disks/test.d64",
-                roms / "edit.bin": "roms/edit.bin",
+                source / "sdcard/prg/README.md": "prg/README.md",
+                media / "rom/basic.bin": "rom/basic.bin",
+                media / "disk/test.d64": "disk/test.d64",
+                roms / "edit.bin": "rom/edit.bin",
             }
             for path in assets:
                 path.write_bytes(b"old")
-            stale = media / "disks/removed.d64"
+            stale = media / "disk/removed.d64"
             stale.write_bytes(b"remove me")
             removed_rom = roms / "removed.bin"
             removed_rom.write_bytes(b"remove me")
-            removed_keymap = source / "sdcard/ukm/removed.bin"
-            removed_keymap.write_bytes(b"remove me")
+            stale_test_dir = build / "sdcard/sdcard_root/test"
+            stale_test_dir.mkdir(parents=True)
+            (stale_test_dir / "drive-test.prg").write_bytes(b"stale")
             configure = ["cmake", "-S", str(source / "sdcard"), "-B", str(build / "sdcard"),
                          "-G", "Ninja", f"-DECONOPET_MEDIA_DIR={media}",
                          f"-DFIRMWARE_UF2={firmware}", f"-DFPGA_BITSTREAM={fpga}"]
@@ -74,7 +141,8 @@ class SdcardBuildTests(unittest.TestCase):
             subprocess.run(configure + [f"-DBOOTLOADER_UF2={bootloader}"],
                            check=True, capture_output=True)
             command = ["cmake", "--build", str(build / "sdcard")]
-            subprocess.run(command, check=True, capture_output=True)
+            packaged = subprocess.run(command, capture_output=True, text=True)
+            self.assertEqual(packaged.returncode, 0, packaged.stdout + packaged.stderr)
 
             # Keep source timestamps older than outputs to catch timestamp-only refresh.
             for path in assets:
@@ -82,28 +150,71 @@ class SdcardBuildTests(unittest.TestCase):
                 shutil.copystat(firmware, path)
             stale.unlink()
             removed_rom.unlink()
-            removed_keymap.unlink()
             (roms / "late.bin").write_bytes(b"late")
             (roms / "menu.rom").write_bytes(b"not packaged")
-            (media / "roms/edit.bin").write_bytes(b"bad")
-            shutil.copystat(roms / "edit.bin", media / "roms/edit.bin")
             fpga.write_bytes(b"updated fpga")
             bootloader.write_bytes(b"updated bootloader")
             stale_fpga = build / "sdcard/sdcard_root/fpga"
             stale_fpga.mkdir()
             (stale_fpga / "old.bin").write_bytes(b"stale")
-            subprocess.run(command, check=True, capture_output=True)
+
+            # Reject same-name ROMs regardless of contents without clearing the previous staging tree.
+            conflicting_rom = media / "rom/edit.bin"
+            for contents in ((roms / "edit.bin").read_bytes(), b"conflicting"):
+                conflicting_rom.write_bytes(contents)
+                shutil.copystat(roms / "edit.bin", conflicting_rom)
+                conflict = subprocess.run(command, capture_output=True, text=True)
+                self.assertNotEqual(conflict.returncode, 0)
+                output = " ".join((conflict.stdout + conflict.stderr).split())
+                self.assertIn("ROM filename conflict", output)
+                self.assertIn(str(roms / "edit.bin"), output)
+                self.assertIn(str(conflicting_rom), output)
+                self.assertEqual((stale_fpga / "old.bin").read_bytes(), b"stale")
+            conflicting_rom.unlink()
+
+            # FAT32 treats generated and media ROM names as equal regardless of letter case.
+            case_conflict = media / "rom/EDIT.BIN"
+            case_conflict.write_bytes(b"case conflict")
+            case_variant = subprocess.run(command, capture_output=True, text=True)
+            self.assertNotEqual(case_variant.returncode, 0)
+            self.assertIn("ROM filename conflict", case_variant.stdout + case_variant.stderr)
+            self.assertIn(str(case_conflict), case_variant.stdout + case_variant.stderr)
+            self.assertEqual((stale_fpga / "old.bin").read_bytes(), b"stale")
+            case_conflict.unlink()
+
+            # Case variants within either source tree also collide on FAT32.
+            media_case_conflict = media / "rom/BASIC.BIN"
+            media_case_conflict.write_bytes(b"media case conflict")
+            media_case_variant = subprocess.run(command, capture_output=True, text=True)
+            self.assertNotEqual(media_case_variant.returncode, 0)
+            self.assertIn("ROM filename conflict", media_case_variant.stdout + media_case_variant.stderr)
+            self.assertEqual((stale_fpga / "old.bin").read_bytes(), b"stale")
+            media_case_conflict.unlink()
+
+            generated_case_conflict = roms / "EDIT.bin"
+            generated_case_conflict.write_bytes(b"generated case conflict")
+            generated_case_variant = subprocess.run(command, capture_output=True, text=True)
+            self.assertNotEqual(generated_case_variant.returncode, 0)
+            self.assertIn("ROM filename conflict", generated_case_variant.stdout + generated_case_variant.stderr)
+            self.assertEqual((stale_fpga / "old.bin").read_bytes(), b"stale")
+            generated_case_conflict.unlink()
+
+            packaged = subprocess.run(command, capture_output=True, text=True)
+            self.assertEqual(packaged.returncode, 0, packaged.stdout + packaged.stderr)
 
             with zipfile.ZipFile(next((build / "sdcard").glob("*.zip"))) as archive:
+                names = [name.removeprefix("./") for name in archive.namelist()]
                 contents = {name.removeprefix("./"): archive.read(name)
                             for name in archive.namelist() if not name.endswith("/")}
             for relative in assets.values():
                 self.assertEqual(contents[relative], b"new", relative)
-            self.assertNotIn("disks/removed.d64", contents)
-            self.assertNotIn("roms/removed.bin", contents)
-            self.assertNotIn("ukm/removed.bin", contents)
-            self.assertEqual(contents["roms/late.bin"], b"late")
-            self.assertNotIn("roms/menu.rom", contents)
+            self.assertNotIn("prg/drive-test.prg", contents)
+            self.assertFalse(any(name == "test" or name.startswith("test/") for name in names))
+            self.assertFalse(any(name.startswith("disk/drive-test/") for name in contents))
+            self.assertNotIn("disk/removed.d64", contents)
+            self.assertNotIn("rom/removed.bin", contents)
+            self.assertEqual(contents["rom/late.bin"], b"late")
+            self.assertNotIn("rom/menu.rom", contents)
             self.assertFalse(any(name.startswith("fpga/") for name in contents))
             self.assertEqual(firmware.read_bytes(), original_firmware)
             self.assertEqual(contents["bootloader.uf2"], b"updated bootloader")

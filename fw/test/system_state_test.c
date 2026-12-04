@@ -6,7 +6,8 @@
 
 #include "hardware_contract.h"
 #include "sd/sd.h"
-#include "system_state.h"
+#include "system/state.h"
+#include "usb/keymap.h"
 
 // Check independent wire levels and enum encodings.
 START_TEST(test_configuration_pin_levels) {
@@ -14,10 +15,14 @@ START_TEST(test_configuration_pin_levels) {
     ck_assert_uint_eq(ECONOPET_CONFIG_CRT_FIXED, 1u);
     ck_assert_uint_eq(ECONOPET_CONFIG_KEYBOARD_BUSINESS, 0u);
     ck_assert_uint_eq(ECONOPET_CONFIG_KEYBOARD_GRAPHICS, 1u);
+    ck_assert_uint_eq(ECONOPET_CONFIG_HZ_60, 0u);
+    ck_assert_uint_eq(ECONOPET_CONFIG_HZ_50, 1u);
     ck_assert_int_eq(pet_video_type_crtc, ECONOPET_CONFIG_CRT_CRTC);
     ck_assert_int_eq(pet_video_type_fixed, ECONOPET_CONFIG_CRT_FIXED);
     ck_assert_int_eq(pet_keyboard_model_business, ECONOPET_CONFIG_KEYBOARD_BUSINESS);
     ck_assert_int_eq(pet_keyboard_model_graphics, ECONOPET_CONFIG_KEYBOARD_GRAPHICS);
+    ck_assert_int_eq(pet_video_refresh_60hz, ECONOPET_CONFIG_HZ_60);
+    ck_assert_int_eq(pet_video_refresh_50hz, ECONOPET_CONFIG_HZ_50);
 }
 END_TEST
 
@@ -25,27 +30,17 @@ END_TEST
 START_TEST(test_default_models) {
     ck_assert_int_eq(system_state.pet_keyboard_model, pet_keyboard_model_graphics);
     ck_assert_int_eq(system_state.pet_video_type, pet_video_type_fixed);
+    ck_assert_int_eq(system_state.pet_video_refresh, pet_video_refresh_50hz);
+    ck_assert_uint_eq(system_state.pet_crtc_registers[CRTC_R4_V_TOTAL], 0x31u);
+    ck_assert_uint_eq(system_state.pet_crtc_registers[CRTC_R5_V_ADJUST], 0x00u);
+    ck_assert_uint_eq(system_state.pet_crtc_registers[CRTC_R7_V_SYNC_POS], 0x25u);
 }
 END_TEST
 
-// Load the shipped keymap directly and check independent PET matrix coordinates.
-START_TEST(test_packaged_keymap_model_order) {
-    const char* const root = getenv("ECONOPET_TEST_SDCARD_ROOT");
-    ck_assert_ptr_nonnull(root);
-    char path[SD_PATH_MAX];
-    const int length = snprintf(path, sizeof(path), "%s/ukm/us.bin", root);
-    ck_assert_int_ge(length, 0);
-    ck_assert_uint_lt((size_t)length, sizeof(path));
-
-    // Reject partial or extended files before interpreting the packed firmware array.
-    FILE* const file = fopen(path, "rb");
-    ck_assert_ptr_nonnull(file);
+// Restore the embedded keymap and check independent PET matrix coordinates.
+START_TEST(test_embedded_keymap_model_order) {
     system_state_t state = { 0 };
-    ck_assert_uint_eq(fread(state.usb_keymap_data, 1, sizeof(state.usb_keymap_data), file),
-        sizeof(state.usb_keymap_data));
-    ck_assert_int_eq(fgetc(file), EOF);
-    ck_assert_int_eq(ferror(file), 0);
-    ck_assert_int_eq(fclose(file), 0);
+    usb_keymap_reset(&state);
 
     // These keys distinguish both keyboard models and symbolic/positional tables.
     const size_t hid_backspace = 0x2a;
@@ -80,7 +75,7 @@ Suite* system_state_suite(void) {
     TCase* const model = tcase_create("configuration");
     tcase_add_test(model, test_configuration_pin_levels);
     tcase_add_test(model, test_default_models);
-    tcase_add_test(model, test_packaged_keymap_model_order);
+    tcase_add_test(model, test_embedded_keymap_model_order);
     suite_add_tcase(suite, model);
     return suite;
 }

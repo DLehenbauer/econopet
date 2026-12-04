@@ -8,26 +8,78 @@
 #include "driver.h"
 #include "dvi/dvi.h"
 #include "fatal.h"
-#include "system_state.h"
+#include "roms/roms.h"
+#include "system/state.h"
+#include "ui/terminal.h"
+#include "window.h"
 
-#define VIDEO_RAM_ADDRESS 0x8000u
-#define VIDEO_RAM_UNIT_BYTES 0x400u
-#define VIDEO_COLOR_OFFSET (2u * VIDEO_RAM_UNIT_BYTES)
+/** Canonical 50 Hz 12" CRTC state for 40-column upper/graphics mode (edit-4-40-n-50Hz.901498-01). */
+static const uint8_t firmware_crtc_50hz[CRTC_REG_COUNT] = CRTC_DEFAULTS_50HZ_INIT;
 
-// Terminal escape sequences
-static const char* const term_home = "\e[H";
-static const char* const term_reverse_off = "\e[m";
-static const char* const term_reverse_on = "\e[7m";
-static const char* const term_cursor_off = "\e[?25l";
-static const char* const term_cursor_on = "\e[?25h";
-static const char* const term_enter_alternate = "\e[?1049h";
-static const char* const term_exit_alternate = "\e[?1049l";
-static const char* const term_clear_screen = "\e[2J\e[H";
-static const char* const term_echo_off = "\e[12l";
-static const char* const term_echo_on = "\e[12h";
+/** Canonical 60 Hz 12" CRTC state for 40-column upper/graphics mode (edit-4-40-n-60Hz.901499-01). */
+static const uint8_t firmware_crtc_60hz[CRTC_REG_COUNT] = {
+    [CRTC_R0_H_TOTAL] = 0x31,
+    [CRTC_R1_H_DISPLAYED] = DISPLAY_COLS_40,
+    [CRTC_R2_H_SYNC_POS] = 0x29,
+    [CRTC_R3_SYNC_WIDTH] = 0x0f,
+    [CRTC_R4_V_TOTAL] = 0x28,
+    [CRTC_R5_V_ADJUST] = 0x05,
+    [CRTC_R6_V_DISPLAYED] = DISPLAY_ROWS,
+    [CRTC_R7_V_SYNC_POS] = 0x21,
+    [CRTC_R9_MAX_SCAN_LINE] = 0x07,
+    [CRTC_R12_START_ADDR_HI] = 0x10,
+    [CRTC_R13_START_ADDR_LO] = 0,
+};
 
-static const uint screen_width  = 40;
-static const uint screen_height = 25;
+/** Select the 40-column upper/graphics CRTC defaults matching the S3 refresh-rate DIP switch. */
+static const uint8_t* firmware_crtc_defaults(void) {
+    vet(system_state.pet_video_refresh == pet_video_refresh_50hz ||
+            system_state.pet_video_refresh == pet_video_refresh_60hz,
+        "invalid pet_video_refresh: %d", (int)system_state.pet_video_refresh);
+    return system_state.pet_video_refresh == pet_video_refresh_60hz ? firmware_crtc_60hz : firmware_crtc_50hz;
+}
+
+window_t display_window(void) {
+    assert(system_state.pet_display_columns == pet_display_columns_40 ||
+           system_state.pet_display_columns == pet_display_columns_80);
+    return window_create_color(system_state.video_char_buffer,
+                               system_state.video_char_buffer + VIDEO_COLOR_OFFSET,
+                               system_state.pet_display_columns, DISPLAY_ROWS, VIDEO_DEFAULT_ATTRIBUTE);
+}
+
+window_t display_init_local(pet_display_columns_t columns, uint8_t attr) {
+    vet(columns == pet_display_columns_40 || columns == pet_display_columns_80,
+        "invalid display columns: %d", (int)columns);
+    // Reset the local renderer without relying on FPGA access.
+    roms_use_builtin_char_rom();
+    memcpy(system_state.pet_crtc_registers, firmware_crtc_defaults(), CRTC_REG_COUNT);
+    system_state.pet_display_columns = columns;
+    system_state.video_text_mode = video_text_mode_lower;
+    memset(system_state.video_char_buffer, VROM_SPACE, VIDEO_PLANE_CAPACITY);
+    memset(system_state.video_char_buffer + VIDEO_COLOR_OFFSET, attr, VIDEO_COLOR_CAPACITY);
+    return window_create_color(system_state.video_char_buffer,
+                               system_state.video_char_buffer + VIDEO_COLOR_OFFSET,
+                               columns, DISPLAY_ROWS, attr);
+}
+
+void display_reset_crtc(void) {
+    // Synchronize local DVI geometry and FPGA CRTC registers to the DIP-selected 50/60 Hz 40-column defaults.
+    const uint8_t* const defaults = firmware_crtc_defaults();
+    memcpy(system_state.pet_crtc_registers, defaults, CRTC_REG_COUNT);
+    spi_write(ECONOPET_WB_CRTC_BASE_ADDR, defaults, CRTC_REG_COUNT);
+}
+
+window_t display_init_firmware(pet_display_columns_t columns, uint8_t attr) {
+    const window_t window = display_init_local(columns, attr);
+    // Configure the FPGA display path and reset CRTC registers to firmware defaults.
+    system_state.video_source = video_source_firmware;
+    system_state_set_video_ram_mask(&system_state, columns == pet_display_columns_80
+                                    ? pet_video_ram_mask_2kb : pet_video_ram_mask_1kb);
+    spi_write(ECONOPET_WB_BRAM_BASE_ADDR, rom_chars_e800, sizeof(rom_chars_e800));
+    write_pet_model(&system_state);
+    display_reset_crtc();
+    return window;
+}
 
 bool display_term_video_active(void) {
     return system_state.terminal_session == terminal_session_remote;
@@ -38,19 +90,17 @@ void display_init(void) {
 }
 
 void display_term_begin(void) {
-    fputs(term_enter_alternate, stdout);
-    fputs(term_echo_off, stdout);
-    fputs(term_cursor_off, stdout);
-    fputs(term_reverse_off, stdout);
-    fputs(term_clear_screen, stdout);
+    fputs(TERM_ALTERNATE_ENTER, stdout);
+    fputs(TERM_ECHO_OFF, stdout);
+    fputs(TERM_CURSOR_HIDE, stdout);
+    fputs(TERM_ATTRIBUTES_RESET, stdout);
+    fputs(TERM_CLEAR_SCREEN, stdout);
     fflush(stdout);
 }
 
 void display_term_end(void) {
-    fputs(term_reverse_off, stdout);
-    fputs(term_cursor_on, stdout);
-    fputs(term_echo_on, stdout);
-    fputs(term_exit_alternate, stdout);
+    // Preserve the cursor restored from the primary screen when leaving remote mode.
+    fputs(TERM_ALTERNATE_EXIT TERM_CLI_PROMPT_NORMALIZE, stdout);
     fflush(stdout);
 }
 
@@ -58,19 +108,20 @@ void display_term_end(void) {
 static void display_term_render(void) {
     bool reverse = false;
 
-    fputs(term_home, stdout);
+    fputs(TERM_HOME, stdout);
 
-    const unsigned int cols = screen_width;
-    const unsigned int rows = screen_height;
+    const unsigned int cols = system_state.pet_display_columns;
+    const unsigned int rows = DISPLAY_ROWS;
+    assert(cols == DISPLAY_COLS_40 || cols == DISPLAY_COLS_80);
     uint8_t* char_buffer = system_state.video_char_buffer;
 
     for (unsigned int r = 0; r < rows; r++) {
         for (unsigned int c = 0; c < cols; c++) {
-            const char ch = *char_buffer++;
+            const uint8_t ch = *char_buffer++;
 
-            if (reverse != ((ch & 0x80) != 0)) {
+            if (reverse != ((ch & VROM_REVERSE_MASK) != 0)) {
                 reverse = !reverse;
-                fputs(reverse ? term_reverse_on : term_reverse_off, stdout);
+                fputs(reverse ? TERM_REVERSE_ON : TERM_ATTRIBUTES_RESET, stdout);
             }
 
             fputs(vrom_to_term(ch), stdout);
@@ -100,7 +151,15 @@ static void display_sync_range(const video_source_t video_source, const size_t o
     }
 }
 
-void display_task(void) {
+void display_clear(void) {
+    memset(system_state.video_char_buffer, VROM_SPACE, VIDEO_PLANE_CAPACITY);
+    display_sync_range(video_source_firmware, 0, VIDEO_PLANE_CAPACITY);
+    if (display_term_video_active()) {
+        display_term_refresh();
+    }
+}
+
+void display_flush(void) {
     const video_source_t video_source = system_state.video_source;
     assert(video_source == video_source_pet || video_source == video_source_firmware);
 
@@ -130,41 +189,6 @@ void display_task(void) {
     }
 }
 
-// Window-based terminal display for fatal/config error screens
-void display_window_begin(const window_t* window) {
-    fputs(term_enter_alternate, stdout);
-    fputs(term_echo_off, stdout);
-    fputs(term_cursor_off, stdout);
-    fputs(term_reverse_off, stdout);
-    fputs(term_clear_screen, stdout);
-    fflush(stdout);
-
-    window_fill(window, CH_SPACE);
-}
-
-// Render a window to the terminal
-void display_window_show(const window_t* window) {
-    bool reverse = false;
-
-    fputs(term_home, stdout);
-
-    const unsigned int cols = window->width;
-    const unsigned int rows = window->height;
-    uint8_t* char_buffer = window->start;
-
-    for (unsigned int r = 0; r < rows; r++) {
-        for (unsigned int c = 0; c < cols; c++) {
-            const char ch = *char_buffer++;
-
-            if (reverse != ((ch & 0x80) != 0)) {
-                reverse = !reverse;
-                fputs(reverse ? term_reverse_on : term_reverse_off, stdout);
-            }
-
-            fputs(vrom_to_term(ch), stdout);
-        }
-        fputs("\r\n", stdout);
-    }
-
-    fflush(stdout);
+void display_task(void) {
+    display_flush();
 }

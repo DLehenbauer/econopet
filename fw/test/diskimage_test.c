@@ -5,11 +5,14 @@
 #include "diskimage_test.h"
 
 #include <limits.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 #include "d64_fixture.h"
 #include "ieee/diskimage.h"
+#include "ieee/diskimage_file.h"
 
 uint32_t diskimage_test_d64_offset(unsigned int track, unsigned int sector) {
     size_t offset;
@@ -37,13 +40,34 @@ uint8_t* diskimage_test_make_d64(void) {
 uint8_t* diskimage_test_make_d80(void) {
     uint8_t* image = calloc(1, DISKIMAGE_D80_SIZE);
     ck_assert_ptr_nonnull(image);
+    const size_t header = (39u - 1u) * 29u * DISKIMAGE_SECTOR_SIZE;
+    image[header + 0] = 38;
+    image[header + 1] = 0;
+    image[header + 2] = 'C';
+    memset(image + header + 6, DISKIMAGE_FILENAME_PADDING, 27);
+    image[header + 24] = '0';
+    image[header + 25] = '0';
+    image[header + 27] = '2';
+    image[header + 28] = 'C';
+    const size_t bam0 = (38u - 1u) * 29u * DISKIMAGE_SECTOR_SIZE;
+    image[bam0 + 0] = 38;
+    image[bam0 + 1] = 3;
+    image[bam0 + 2] = 'C';
+    image[bam0 + 4] = 1;
+    image[bam0 + 5] = 51;
+    const size_t bam1 = ((38u - 1u) * 29u + 3u) * DISKIMAGE_SECTOR_SIZE;
+    image[bam1 + 0] = 39;
+    image[bam1 + 1] = 1;
+    image[bam1 + 2] = 'C';
+    image[bam1 + 4] = 51;
+    image[bam1 + 5] = 78;
     const size_t directory = ((39u - 1) * 29 + 1) * DISKIMAGE_SECTOR_SIZE;
     image[directory + 1] = 0xff;
     image[directory + 2] = 0x82;
-    image[directory + 3] = 38;
+    image[directory + 3] = 37;
     memset(image + directory + 5, DISKIMAGE_FILENAME_PADDING, DISKIMAGE_FILENAME_SIZE);
     memcpy(image + directory + 5, "BASIC", 5);
-    const size_t sector = (38u - 1) * 29 * DISKIMAGE_SECTOR_SIZE;
+    const size_t sector = (37u - 1) * 29 * DISKIMAGE_SECTOR_SIZE;
     image[sector + 1] = 5;
     for (size_t index = 0; index < 4; ++index) image[sector + 2 + index] = 0x80 + index;
     return image;
@@ -162,6 +186,46 @@ START_TEST(test_disk_geometry_rejects_invalid_inputs) {
 }
 END_TEST
 
+/** Shared blank-disk creation writes exact zero-filled containers and rejects bad inputs. */
+START_TEST(test_diskimage_size_and_create_file) {
+    // Verify container byte sizes and reject NULL, empty, or unreachable output paths.
+    ck_assert_uint_eq(diskimage_size(diskimage_type_none), 0);
+    ck_assert_uint_eq(diskimage_size(diskimage_type_d64), DISKIMAGE_D64_SIZE);
+    ck_assert_uint_eq(diskimage_size(diskimage_type_d80), DISKIMAGE_D80_SIZE);
+    ck_assert_uint_eq(diskimage_size(diskimage_type_d82), DISKIMAGE_D82_SIZE);
+    ck_assert(!diskimage_create_file(NULL, diskimage_type_d64));
+    ck_assert(!diskimage_create_file("", diskimage_type_d64));
+    ck_assert(!diskimage_create_file("/nonexistent_dir_xyz/blank.d64", diskimage_type_d64));
+
+    // Create a temporary directory and write a blank D80 container (after rejecting type_none).
+    char dir_template[] = "/tmp/econopet-diskimage-XXXXXX";
+    const char* const dir = mkdtemp(dir_template);
+    ck_assert_ptr_nonnull(dir);
+
+    char path[256];
+    snprintf(path, sizeof(path), "%s/blank.d80", dir);
+    ck_assert(!diskimage_create_file(path, diskimage_type_none));
+    ck_assert(diskimage_create_file(path, diskimage_type_d80));
+
+    // Confirm the created file has the exact D80 byte size and contains only zero bytes.
+    FILE* const file = fopen(path, "rb");
+    ck_assert_ptr_nonnull(file);
+    ck_assert_int_eq(fseek(file, 0, SEEK_END), 0);
+    ck_assert_int_eq(ftell(file), (long)DISKIMAGE_D80_SIZE);
+    rewind(file);
+    uint8_t buf[1024];
+    size_t read_bytes;
+    while ((read_bytes = fread(buf, 1, sizeof(buf), file)) > 0) {
+        for (size_t i = 0; i < read_bytes; ++i) {
+            ck_assert_uint_eq(buf[i], 0);
+        }
+    }
+    fclose(file);
+    ck_assert_int_eq(remove(path), 0);
+    ck_assert_int_eq(rmdir(dir), 0);
+}
+END_TEST
+
 Suite* diskimage_suite(void) {
     Suite* suite = suite_create("diskimage");
     TCase* test_case = tcase_create("geometry");
@@ -169,6 +233,7 @@ Suite* diskimage_suite(void) {
     tcase_add_test(test_case, test_disk_geometry_matches_rom_zones);
     tcase_add_test(test_case, test_d82_geometry_covers_two_exact_native_sides);
     tcase_add_test(test_case, test_disk_geometry_rejects_invalid_inputs);
+    tcase_add_test(test_case, test_diskimage_size_and_create_file);
     suite_add_tcase(suite, test_case);
     return suite;
 }

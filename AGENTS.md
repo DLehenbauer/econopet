@@ -55,6 +55,7 @@ cmake --preset default              # Configure (run first)
 cmake --build --preset fw           # Build firmware only
 cmake --build --preset fw-test      # Build firmware tests
 ctest --preset fw --parallel        # Run firmware tests
+ctest --preset fw-soak --parallel   # 4-unit DOS differential soak
 ctest --preset gw --parallel        # Run gateware simulations (fast)
 cmake --build --preset gw           # Build FPGA bitstream (slow, ~2 min)
 cmake --build --preset sys-test     # Build host fixtures and hardware contract tests
@@ -99,5 +100,6 @@ Include the SPDX license header in all new source files (see `fw/src/main.c` for
 
 | Variable | Purpose |
 |----------|---------|
-| `ECONOPET_MEDIA_DIR` | Path to the directory containing `roms/` and `disks/` for the SD-card package |
+| `ECONOPET_ASSETS_DIR` | Path to the developer asset root (`/opt/econopet`) containing `media/` and `drive-roms/`. |
+| `ECONOPET_MEDIA_DIR` | Path to the developer media root containing `rom/` and `disk/` for the SD-card package. |
 | `PICO_SDK_PATH` | Path to Raspberry Pi Pico SDK (typically `/opt/pico-sdk`). Read files here to understand Pico SDK APIs, even though it is outside the workspace. |

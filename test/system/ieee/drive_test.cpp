@@ -31,7 +31,7 @@ constexpr size_t DirectoryStartTrack = 3;
 constexpr size_t DirectoryStartSector = 4;
 constexpr size_t D80SectorsPerTrack = 29;
 constexpr size_t D80DirectoryTrack = 39;
-constexpr uint8_t D80DataTrack = 38;
+constexpr uint8_t D80DataTrack = 37;
 constexpr size_t SequentialFixtureLimit = 3 * DISKIMAGE_SECTOR_PAYLOAD_SIZE;
 constexpr econopet::Cycles RomServicePeriod = 1000;
 constexpr econopet::Cycles TerminalRomBudget = 12'000'000;
@@ -50,6 +50,34 @@ size_t sequential_first_sector(const std::vector<uint8_t>& image, bool d80) {
     return d80 ? ((track - 1) * D80SectorsPerTrack + sector) * DISKIMAGE_SECTOR_SIZE : D64::offset(track, sector);
 }
 
+// Populate DOS 2.7 directory-header and BAM-chain links required by native AUTOI/INITDR.
+void populate_dos27_bam_headers(std::vector<uint8_t>& image, bool d82) {
+    constexpr size_t BamTrack = 38, TracksPerPart = 50;
+    constexpr size_t BamSectorStride = 3, BamLinkTrack = 0, BamLinkSector = 1;
+    constexpr size_t BamFormat = 2, BamRangeStart = 4, BamRangeEnd = 5;
+    const size_t bam_offset = (BamTrack - 1) * D80SectorsPerTrack * DISKIMAGE_SECTOR_SIZE;
+    const size_t header_offset = (D80DirectoryTrack - 1) * D80SectorsPerTrack * DISKIMAGE_SECTOR_SIZE;
+    image[header_offset + BamLinkTrack] = BamTrack;
+    image[header_offset + BamLinkSector] = 0;
+    image[header_offset + BamFormat] = 'C';
+    std::fill_n(image.begin() + header_offset + 6, 27, 0xa0);
+    image[header_offset + 24] = '0';
+    image[header_offset + 25] = '0';
+    image[header_offset + 27] = '2';
+    image[header_offset + 28] = 'C';
+    const size_t parts = d82 ? 4 : 2;
+    const size_t tracks = d82 ? DISKIMAGE_D82_TRACK_COUNT : DISKIMAGE_D80_TRACK_COUNT;
+    for (size_t part = 0; part < parts; ++part) {
+        const size_t offset = bam_offset + part * BamSectorStride * DISKIMAGE_SECTOR_SIZE;
+        std::fill_n(image.begin() + offset, DISKIMAGE_SECTOR_SIZE, 0);
+        image[offset + BamLinkTrack] = part + 1 < parts ? BamTrack : D80DirectoryTrack;
+        image[offset + BamLinkSector] = part + 1 < parts ? (part + 1) * BamSectorStride : 1;
+        image[offset + BamFormat] = 'C';
+        image[offset + BamRangeStart] = part * TracksPerPart + 1;
+        image[offset + BamRangeEnd] = std::min((part + 1) * TracksPerPart + 1, tracks + 1);
+    }
+}
+
 // Build bounded SEQ fixtures without using the production geometry or parser.
 std::vector<uint8_t> sequential_image(bool d80, const std::vector<uint8_t>& payload) {
     if (payload.size() < 2 || payload.size() > SequentialFixtureLimit)
@@ -57,6 +85,7 @@ std::vector<uint8_t> sequential_image(bool d80, const std::vector<uint8_t>& payl
     if (!d80)
         return D64{}.seq("BASIC", payload).bytes();
     std::vector<uint8_t> image(DISKIMAGE_D80_SIZE);
+    populate_dos27_bam_headers(image, false);
     const auto directory = sequential_directory(true);
     constexpr uint8_t ClosedSequentialFile = 0x80 | DISKIMAGE_FTYPE_SEQ;
     constexpr size_t FileTypeOffset = 2, FilenameOffset = 5, FilenameLength = 16;
@@ -181,7 +210,7 @@ TEST_F(SystemTest, DirtyWriterTeardownExceptionDetachesStorageWithoutSpi) {
             }
         }
         ASSERT_EQ(test_open_file_count(), 0u);
-        EXPECT_FALSE(test_file_registered("/disks/test.d64"));
+        EXPECT_FALSE(test_file_registered("/disk/test.d64"));
         System other;
         FirmwareSession replacement(other);
         replacement.mount(D64::empty());
@@ -279,41 +308,16 @@ class DriveLifecycleTest : public FirmwareTest, public testing::WithParamInterfa
 // Select exact raw geometry without borrowing the production geometry helpers.
 std::vector<uint8_t> lifecycle_image(int format, const std::vector<uint8_t>& payload) {
     auto image = sequential_image(format != 0, payload);
-    if (format == 2)
+    if (format == 2) {
         image.resize(DISKIMAGE_D82_SIZE);
+        populate_dos27_bam_headers(image, true);
+    }
     return image;
 }
 
 // Supply readable files and bounded native BAM ranges for INITIALIZE on each model.
 std::vector<uint8_t> command_image(const int format) {
-    auto image = lifecycle_image(format, {0x41, 0x42, 0x43, 0x44});
-    if (format == 0) {
-        return image;
-    }
-    constexpr size_t BamTrack = 38, DataTrack = 37, TracksPerPart = 50;
-    constexpr size_t BamSectorStride = 3, BamLinkTrack = 0, BamLinkSector = 1;
-    constexpr size_t BamFormat = 2, BamRangeStart = 4, BamRangeEnd = 5;
-    const size_t data_offset = (DataTrack - 1) * D80SectorsPerTrack * DISKIMAGE_SECTOR_SIZE;
-    const size_t bam_offset = (BamTrack - 1) * D80SectorsPerTrack * DISKIMAGE_SECTOR_SIZE;
-    const size_t header_offset = (D80DirectoryTrack - 1) * D80SectorsPerTrack * DISKIMAGE_SECTOR_SIZE;
-    std::copy_n(image.begin() + bam_offset, DISKIMAGE_SECTOR_SIZE, image.begin() + data_offset);
-    image[sequential_directory(true) + DirectoryStartTrack] = DataTrack;
-    image[header_offset + BamLinkTrack] = BamTrack;
-    image[header_offset + BamLinkSector] = 0;
-    image[header_offset + BamFormat] = 'C';
-    const size_t parts = format == 1 ? 2 : 4;
-    const size_t tracks = format == 1 ? DISKIMAGE_D80_TRACK_COUNT : DISKIMAGE_D82_TRACK_COUNT;
-    // The remaining sectors are deliberately allocated, with consistent zero free counts.
-    for (size_t part = 0; part < parts; ++part) {
-        const size_t offset = bam_offset + part * BamSectorStride * DISKIMAGE_SECTOR_SIZE;
-        std::fill_n(image.begin() + offset, DISKIMAGE_SECTOR_SIZE, 0);
-        image[offset + BamLinkTrack] = part + 1 < parts ? BamTrack : D80DirectoryTrack;
-        image[offset + BamLinkSector] = part + 1 < parts ? (part + 1) * BamSectorStride : 1;
-        image[offset + BamFormat] = 'C';
-        image[offset + BamRangeStart] = part * TracksPerPart + 1;
-        image[offset + BamRangeEnd] = std::min((part + 1) * TracksPerPart + 1, tracks + 1);
-    }
-    return image;
+    return lifecycle_image(format, {0x41, 0x42, 0x43, 0x44});
 }
 
 // Give copy commands writable data space without changing the initialize-only fixture.
@@ -335,7 +339,7 @@ std::vector<uint8_t> copy_image(const int format) {
 
 // Every public media mutation must retain a busy source and ordered receive work.
 void reject_media_mutations() {
-    EXPECT_EQ(ieee_drive_try_mount(0, "next.img"), DOS_MEDIA_BUSY);
+    EXPECT_EQ(ieee_drive_try_mount(0, "next.img", nullptr), DOS_MEDIA_BUSY);
     EXPECT_FALSE(ieee_drive_unmount_all());
 }
 } // namespace
@@ -364,8 +368,8 @@ TEST_P(DriveWriteTest, OrdinaryWritesPersistBothDisksAndRetainInterruptedReadbac
         payload.insert(payload.end(), suffix.begin(), suffix.end());
     }
     ASSERT_TRUE(ieee_drive_unmount_all());
-    ASSERT_EQ(ieee_drive_try_mount(0, "write0.d64"), DOS_MEDIA_OK);
-    ASSERT_EQ(ieee_drive_try_mount(1, "write1.d64"), DOS_MEDIA_OK);
+    ASSERT_EQ(ieee_drive_try_mount(0, "write0.d64", nullptr), DOS_MEDIA_OK);
+    ASSERT_EQ(ieee_drive_try_mount(1, "write1.d64", nullptr), DOS_MEDIA_OK);
     for (const auto& [name, expected] : std::vector<std::pair<std::string, std::vector<uint8_t>>>{
              {slot == 0 ? "0:F?L*,S,R" : selected + ",S,R", payload}, {peer + ",S,R", peer_payload}}) {
         open_file(system, controller, Input, name);
@@ -564,7 +568,7 @@ TEST_P(DriveLifecycleTest, RemountDiscardsOldSourcesAndReopensReplacement) {
     EXPECT_EQ(controller.receive(), data('0'));
     controller.command(Untalk);
     service_rx(system, firmware, "remount old status retained");
-    ASSERT_EQ(ieee_drive_try_mount(0, "next.img"), DOS_MEDIA_OK);
+    ASSERT_EQ(ieee_drive_try_mount(0, "next.img", nullptr), DOS_MEDIA_OK);
     EXPECT_EQ(receive_status(system, firmware, controller, Drive),
               format == 0 ? "73,CBM DOS V2,00,00\r" : "73,CBM DOS V2.7,00,00,0\r");
     controller.command(Talk(Drive));
@@ -581,6 +585,51 @@ TEST_P(DriveLifecycleTest, RemountDiscardsOldSourcesAndReopensReplacement) {
     receive_payload(system, firmware, controller, {data(0x91), data(0x92, Eoi::Last)});
     controller.command(Untalk);
     service_rx(system, firmware, "remount replacement UNTALK");
+}
+
+// A host move retires the old source's staged bytes without resetting an unrelated reader.
+TEST_P(DriveLifecycleTest, MovingImageRetiresSourceAndPreservesUnrelatedReader) {
+    constexpr Device Destination{DeviceAddress}, Source{9}, Other{10};
+    IeeeController controller(system);
+    const int format = GetParam();
+    firmware.mount(lifecycle_image(format, {0x41, 0x42}), "old.img");
+    firmware.mount(lifecycle_image(format, {0x91, 0x92}), "moving.img", 2);
+    firmware.mount(lifecycle_image(format, {0x61, 0x62, 0x63}), "unrelated.img", 4);
+    open_file(system, controller, Channel{DataChannel}, "BASIC,SEQ,R", Other);
+    service_rx(system, firmware, "move unrelated OPEN");
+    controller.command(Talk(Other));
+    controller.command(Secondary(Channel{DataChannel}));
+    service_rx(system, firmware, "move unrelated TALK");
+    EXPECT_EQ(controller.receive(), data(0x61));
+    controller.command(Untalk);
+    service_rx(system, firmware, "move unrelated cursor retained");
+    open_file(system, controller, Channel{DataChannel}, "BASIC,SEQ,R", Source);
+    service_rx(system, firmware, "move source OPEN");
+    controller.command(Talk(Source));
+    controller.command(Secondary(Channel{DataChannel}));
+    service_rx(system, firmware, "move source TALK");
+    EXPECT_EQ(controller.receive(), data(0x91));
+    controller.command(Untalk);
+    service_rx(system, firmware, "move source suffix staged");
+
+    ASSERT_EQ(ieee_drive_try_mount(0, "moving.img", nullptr), DOS_MEDIA_OK);
+    EXPECT_STREQ(ieee_drive_filename(2), "");
+    EXPECT_STREQ(ieee_drive_filename(0), "moving.img");
+    EXPECT_STREQ(ieee_drive_filename(4), "unrelated.img");
+    open_file(system, controller, Channel{DataChannel}, "BASIC,SEQ,R", Destination);
+    service_rx(system, firmware, "moved destination OPEN");
+    controller.command(Talk(Destination));
+    controller.command(Secondary(Channel{DataChannel}));
+    service_rx(system, firmware, "moved destination TALK");
+    receive_payload(system, firmware, controller, {data(0x91), data(0x92, Eoi::Last)});
+    controller.command(Untalk);
+    service_rx(system, firmware, "moved destination UNTALK");
+    controller.command(Talk(Other));
+    controller.command(Secondary(Channel{DataChannel}));
+    service_rx(system, firmware, "unrelated cursor after move");
+    receive_payload(system, firmware, controller, {data(0x62), data(0x63, Eoi::Last)});
+    controller.command(Untalk);
+    service_rx(system, firmware, "unrelated cursor after move UNTALK");
 }
 
 // The drive-reset API retires RX/FIFO/channel state but retains both file owners.
@@ -741,7 +790,7 @@ TEST_P(NativeDriveTest, NativeRelPublicCreatePositionCopyAndRemount) {
 
     // Reload actual backing bytes rather than relying on any resident REL page.
     ASSERT_TRUE(ieee_drive_unmount_all());
-    ASSERT_EQ(ieee_drive_try_mount(slot, "public-rel.img"), DOS_MEDIA_OK);
+    ASSERT_EQ(ieee_drive_try_mount(slot, "public-rel.img", nullptr), DOS_MEDIA_OK);
     open_file(system, controller, Reader, prefix + "COPY");
     service_rx(system, firmware, "REL copied remount OPEN");
     EXPECT_EQ(receive_status(system, firmware, controller, Drive), "00, OK,00,00" + suffix);
@@ -798,7 +847,7 @@ TEST_P(NativeDriveTest, NativeRelOverflowCloseAllAndPersistedBytes) {
     controller.command(Untalk);
     service_rx(system, firmware, "REL closed source UNTALK");
     ASSERT_TRUE(ieee_drive_unmount_all());
-    ASSERT_EQ(ieee_drive_try_mount(slot, "rel-overflow.img"), DOS_MEDIA_OK);
+    ASSERT_EQ(ieee_drive_try_mount(slot, "rel-overflow.img", nullptr), DOS_MEDIA_OK);
     open_file(system, controller, Reader, prefix + "REL");
     service_rx(system, firmware, "REL overflow persisted OPEN");
     controller.command(Talk(Drive));
@@ -938,8 +987,8 @@ TEST_P(DriveLifecycleTest, RenamePreservesBothDisksAndReopensPersistedName) {
                   std::string(expected) + (format == 0 ? "\r" : ",0\r"));
     }
     ASSERT_TRUE(ieee_drive_unmount_all());
-    ASSERT_EQ(ieee_drive_try_mount(0, "rename0.img"), DOS_MEDIA_OK);
-    ASSERT_EQ(ieee_drive_try_mount(1, "rename1.img"), DOS_MEDIA_OK);
+    ASSERT_EQ(ieee_drive_try_mount(0, "rename0.img", nullptr), DOS_MEDIA_OK);
+    ASSERT_EQ(ieee_drive_try_mount(1, "rename1.img", nullptr), DOS_MEDIA_OK);
     open_file(system, controller, First, "0:NEW,S,R");
     service_rx(system, firmware, "rename persisted OPEN");
     controller.command(Talk(Drive));
@@ -997,8 +1046,8 @@ TEST_P(DriveLifecycleTest, ScratchProtectsReadersAndPersistsSelectedDeletion) {
     controller.command(Untalk);
     service_rx(system, firmware, "scratch peer UNTALK");
     ASSERT_TRUE(ieee_drive_unmount_all());
-    ASSERT_EQ(ieee_drive_try_mount(0, "scratch0.img"), DOS_MEDIA_OK);
-    ASSERT_EQ(ieee_drive_try_mount(1, "scratch1.img"), DOS_MEDIA_OK);
+    ASSERT_EQ(ieee_drive_try_mount(0, "scratch0.img", nullptr), DOS_MEDIA_OK);
+    ASSERT_EQ(ieee_drive_try_mount(1, "scratch1.img", nullptr), DOS_MEDIA_OK);
     open_file(system, controller, First, "0:BASIC,S,R");
     service_rx(system, firmware, "scratch persisted missing OPEN");
     EXPECT_EQ(receive_status(system, firmware, controller, Drive),
@@ -1060,8 +1109,8 @@ TEST_P(DriveLifecycleTest, CopyConcatenatesAcrossDisksAndPersistsAfterAppend) {
         service_rx(system, firmware, "copy retained UNTALK");
     }
     ASSERT_TRUE(ieee_drive_unmount_all());
-    ASSERT_EQ(ieee_drive_try_mount(0, "copy0.img"), DOS_MEDIA_OK);
-    ASSERT_EQ(ieee_drive_try_mount(1, "copy1.img"), DOS_MEDIA_OK);
+    ASSERT_EQ(ieee_drive_try_mount(0, "copy0.img", nullptr), DOS_MEDIA_OK);
+    ASSERT_EQ(ieee_drive_try_mount(1, "copy1.img", nullptr), DOS_MEDIA_OK);
     open_file(system, controller, First, "0:PERSIST,S,R");
     service_rx(system, firmware, "copy persisted OPEN");
     controller.command(Talk(Drive));
@@ -1164,8 +1213,8 @@ TEST_P(DriveLifecycleTest, CopyAllRetainsPeersAndPersistsEveryCompletedFile) {
 
     // Actual remount must expose all payloads and native singleton/EOI behavior.
     ASSERT_TRUE(ieee_drive_unmount_all());
-    ASSERT_EQ(ieee_drive_try_mount(0, "copy-all-target.img"), DOS_MEDIA_OK);
-    ASSERT_EQ(ieee_drive_try_mount(1, "copy-all-source.img"), DOS_MEDIA_OK);
+    ASSERT_EQ(ieee_drive_try_mount(0, "copy-all-target.img", nullptr), DOS_MEDIA_OK);
+    ASSERT_EQ(ieee_drive_try_mount(1, "copy-all-source.img", nullptr), DOS_MEDIA_OK);
     for (const auto name : {"0:PAGED,P,R", "1:PAGED,P,R"}) {
         open_file(system, controller, Reader, name);
         service_rx(system, firmware, "copy-all remounted paged OPEN");
@@ -1273,8 +1322,8 @@ TEST_P(DriveLifecycleTest, PatternCopyRetainsPeersAndPersistsOnlySelectedFiles) 
 
     // Remount both real backing files and read copied, recovered and preserved data.
     ASSERT_TRUE(ieee_drive_unmount_all());
-    ASSERT_EQ(ieee_drive_try_mount(0, "pattern-target.img"), DOS_MEDIA_OK);
-    ASSERT_EQ(ieee_drive_try_mount(1, "pattern-source.img"), DOS_MEDIA_OK);
+    ASSERT_EQ(ieee_drive_try_mount(0, "pattern-target.img", nullptr), DOS_MEDIA_OK);
+    ASSERT_EQ(ieee_drive_try_mount(1, "pattern-source.img", nullptr), DOS_MEDIA_OK);
     for (const auto filename : {"0:ONE,U,R", "0:AFTER,U,R", "1:ONE,U,R", "0:BASIC,S,R"}) {
         SCOPED_TRACE(filename);
         open_file(system, controller, Reader, filename);
@@ -1341,8 +1390,8 @@ TEST_P(DriveLifecycleTest, ValidateRebuildsMapsAndAbandonsOnlySelectedDisk) {
     controller.command(Untalk);
     service_rx(system, firmware, "validate retained UNTALK");
     ASSERT_TRUE(ieee_drive_unmount_all());
-    ASSERT_EQ(ieee_drive_try_mount(0, "validate0.img"), DOS_MEDIA_OK);
-    ASSERT_EQ(ieee_drive_try_mount(1, "validate1.img"), DOS_MEDIA_OK);
+    ASSERT_EQ(ieee_drive_try_mount(0, "validate0.img", nullptr), DOS_MEDIA_OK);
+    ASSERT_EQ(ieee_drive_try_mount(1, "validate1.img", nullptr), DOS_MEDIA_OK);
     open_file(system, controller, First, "0:UNCLOSED,S,R");
     service_rx(system, firmware, "validate removed splat OPEN");
     EXPECT_EQ(receive_status(system, firmware, controller, Drive),
@@ -1387,7 +1436,7 @@ TEST_P(DriveLifecycleTest, QuickAndFullFormatPersistNativeHeadersAndFreeCounts) 
         EXPECT_EQ(receive_status(system, firmware, controller, Drive),
                   GetParam() == 0 ? "00, OK,00,00\r" : "00, OK,00,00,0\r");
         ASSERT_TRUE(ieee_drive_unmount_all());
-        ASSERT_EQ(ieee_drive_try_mount(0, name), DOS_MEDIA_OK);
+        ASSERT_EQ(ieee_drive_try_mount(0, name, nullptr), DOS_MEDIA_OK);
 
         // Independently encode the entire empty BASIC directory, including EOI.
         std::vector<uint8_t> listing(64);
@@ -1480,8 +1529,8 @@ TEST_P(DriveLifecycleTest, DuplicateCopiesRawSectorsWithoutResettingOtherUnits) 
 
     // Both persisted local images remain readable after their real handle teardown.
     ASSERT_TRUE(ieee_drive_unmount_all());
-    ASSERT_EQ(ieee_drive_try_mount(0, "duplicate-target.img"), DOS_MEDIA_OK);
-    ASSERT_EQ(ieee_drive_try_mount(1, "duplicate-source.img"), DOS_MEDIA_OK);
+    ASSERT_EQ(ieee_drive_try_mount(0, "duplicate-target.img", nullptr), DOS_MEDIA_OK);
+    ASSERT_EQ(ieee_drive_try_mount(1, "duplicate-source.img", nullptr), DOS_MEDIA_OK);
     for (const auto* const name : {"0:BASIC,S,R", "1:BASIC,S,R"}) {
         open_file(system, controller, Reader, name);
         service_rx(system, firmware, "duplicate remounted OPEN");
@@ -1500,6 +1549,10 @@ TEST_P(DriveLifecycleTest, DirectLoadAndSaveRetainTheirNativePreparedBytes) {
     constexpr uint8_t FirstBuffer = DOS_BUFFER_COUNT - 1;
     firmware.mount(copy_image(GetParam()), "direct-special.img");
     IeeeController controller(system);
+    if (GetParam() == 0) {
+        open_file(system, controller, Channel{CommandChannel}, "I0");
+        service_rx(system, firmware, "direct special 4040 I0");
+    }
     for (const uint8_t secondary : {IEEE_LOAD_CHANNEL, IEEE_SAVE_CHANNEL}) {
         const Channel direct{secondary};
         open_file(system, controller, direct, "#");
@@ -1627,7 +1680,7 @@ TEST_P(DriveLifecycleTest, DirectBufferWrapRetainsPeerAndSurvivesRepeatedEoi) {
     controller.command(Untalk);
     service_rx(system, firmware, "direct reuse UNTALK");
     ASSERT_TRUE(ieee_drive_unmount_all());
-    ASSERT_EQ(ieee_drive_try_mount(0, "direct0.img"), DOS_MEDIA_OK);
+    ASSERT_EQ(ieee_drive_try_mount(0, "direct0.img", nullptr), DOS_MEDIA_OK);
     open_file(system, controller, Direct, "0:BASIC,S,R");
     service_rx(system, firmware, "direct persisted image OPEN");
     controller.command(Talk(Drive));
@@ -1744,6 +1797,10 @@ TEST_P(DriveLifecycleTest, BlockReadsReplaceStagedBytesAndRetainPeer) {
     std::copy(page.begin(), page.end(), image.begin());
     firmware.mount(image, "block-read0.img");
     firmware.mount(image, "block-read1.img", 1);
+    if (GetParam() == 0) {
+        open_file(system, controller, Command, "I0");
+        service_rx(system, firmware, "block read 4040 I0");
+    }
     open_file(system, controller, Direct, "#");
     service_rx(system, firmware, "block direct OPEN");
     open_file(system, controller, Peer, "1:BASIC,S,R");
@@ -1831,6 +1888,10 @@ TEST_P(DriveLifecycleTest, BlockWritesPreserveStateAndPersistAfterRemount) {
     std::fill_n(image.begin() + DISKIMAGE_SECTOR_SIZE, DISKIMAGE_SECTOR_SIZE, 0);
     firmware.mount(image, "block-write0.img");
     firmware.mount(image, "block-write1.img", 1);
+    if (GetParam() == 0) {
+        open_file(system, controller, Command, "I0");
+        service_rx(system, firmware, "block write 4040 I0");
+    }
     open_file(system, controller, Direct, "#");
     service_rx(system, firmware, "block write direct OPEN");
     open_file(system, controller, Peer, "1:BASIC,S,R");
@@ -1888,7 +1949,11 @@ TEST_P(DriveLifecycleTest, BlockWritesPreserveStateAndPersistAfterRemount) {
 
     // Reopen the backing file and compare the entire destination, including unused tail bytes.
     ASSERT_TRUE(ieee_drive_unmount_all());
-    ASSERT_EQ(ieee_drive_try_mount(0, "block-write0.img"), DOS_MEDIA_OK);
+    ASSERT_EQ(ieee_drive_try_mount(0, "block-write0.img", nullptr), DOS_MEDIA_OK);
+    if (GetParam() == 0) {
+        open_file(system, controller, Command, "I0");
+        service_rx(system, firmware, "block write remounted 4040 I0");
+    }
     open_file(system, controller, Direct, "#");
     service_rx(system, firmware, "block write remounted direct");
     open_file(system, controller, Command, "U1:2,0,1,1");
@@ -1919,6 +1984,10 @@ TEST_P(DriveLifecycleTest, BlockMapSuggestionsAndFreesPersistAfterRemount) {
     image[bam + entry + 1] = 3;
     firmware.mount(image, "block-map0.img");
     firmware.mount(image, "block-map1.img", 1);
+    if (GetParam() == 0) {
+        open_file(system, controller, Command, "I0");
+        service_rx(system, firmware, "block map 4040 I0");
+    }
     open_file(system, controller, Direct, "#");
     service_rx(system, firmware, "block map direct OPEN");
     open_file(system, controller, Peer, "1:BASIC,S,R");
@@ -1960,7 +2029,11 @@ TEST_P(DriveLifecycleTest, BlockMapSuggestionsAndFreesPersistAfterRemount) {
     controller.command(Unlisten);
     service_rx(system, firmware, "block map direct CLOSE");
     ASSERT_TRUE(ieee_drive_unmount_all());
-    ASSERT_EQ(ieee_drive_try_mount(0, "block-map0.img"), DOS_MEDIA_OK);
+    ASSERT_EQ(ieee_drive_try_mount(0, "block-map0.img", nullptr), DOS_MEDIA_OK);
+    if (GetParam() == 0) {
+        open_file(system, controller, Command, "I0");
+        service_rx(system, firmware, "block map remounted 4040 I0");
+    }
     open_file(system, controller, Direct, "#");
     service_rx(system, firmware, "block map remounted direct");
     open_file(system, controller, Command, GetParam() == 0 ? "U1:2,0,18,0" : "U1:2,0,38,0");
@@ -2056,7 +2129,11 @@ TEST_P(DriveLifecycleTest, BlockWriteVersionsRejectForeignAndAcceptZero) {
 
         // Reload the backing file so RAM-only rejection cannot masquerade as persisted data.
         ASSERT_TRUE(ieee_drive_unmount_all());
-        ASSERT_EQ(ieee_drive_try_mount(0, path0.c_str()), DOS_MEDIA_OK);
+        ASSERT_EQ(ieee_drive_try_mount(0, path0.c_str(), nullptr), DOS_MEDIA_OK);
+        if (GetParam() == 0) {
+            open_file(system, controller, Command, "I0");
+            service_rx(system, firmware, "version remounted 4040 I0");
+        }
         open_file(system, controller, Direct, "#");
         service_rx(system, firmware, "version remounted direct");
         open_file(system, controller, Command, "U1:2,0,1,1");
@@ -2287,6 +2364,8 @@ TEST_P(DriveLifecycleTest, ReaderBlockReadsRetainSequentialEofAndIndependentSour
     };
 
     // Pause local and independent-unit readers before crossing the edited reader's page.
+    open_file(system, controller, Command, "I1");
+    service_rx(system, firmware, "reader block target I1");
     open_file(system, controller, Peer, "0:BASIC,S,R");
     service_rx(system, firmware, "reader block peer OPEN");
     read(Peer, {data(0), data(0x20)});
@@ -2322,8 +2401,10 @@ TEST_P(DriveLifecycleTest, ReaderBlockReadsRetainSequentialEofAndIndependentSour
 
     // CLOSE and actual remount must neither write the borrowed page nor alter the file.
     ASSERT_TRUE(ieee_drive_unmount_all());
-    ASSERT_EQ(ieee_drive_try_mount(0, "reader-block-source.img"), DOS_MEDIA_OK);
-    ASSERT_EQ(ieee_drive_try_mount(1, "reader-block-target.img"), DOS_MEDIA_OK);
+    ASSERT_EQ(ieee_drive_try_mount(0, "reader-block-source.img", nullptr), DOS_MEDIA_OK);
+    ASSERT_EQ(ieee_drive_try_mount(1, "reader-block-target.img", nullptr), DOS_MEDIA_OK);
+    open_file(system, controller, Command, "I1");
+    service_rx(system, firmware, "reader block remounted target I1");
     open_file(system, controller, Reader, "0:BASIC,S,R");
     service_rx(system, firmware, "reader block remounted OPEN");
     read(Reader, {data(0), data(0x20), data(0), data(1)});
@@ -2386,6 +2467,8 @@ TEST_P(DriveLifecycleTest, ReaderBlockWritesPersistNativePagesWithoutGrantingLis
                   GetParam() == 0 ? "00, OK,00,00\r" : "00, OK,00,00,1\r");
     };
     // Keep local and independent-unit readers partially consumed during every edit.
+    open_file(system, controller, Command, "I1");
+    service_rx(system, firmware, "reader write target I1");
     open_file(system, controller, Peer, "0:BASIC,S,R");
     service_rx(system, firmware, "reader write peer OPEN");
     read(Peer, {data(0), data(0x20)});
@@ -2429,8 +2512,10 @@ TEST_P(DriveLifecycleTest, ReaderBlockWritesPersistNativePagesWithoutGrantingLis
 
     // Reopen actual backing files and compare all persisted page bytes, including tails.
     ASSERT_TRUE(ieee_drive_unmount_all());
-    ASSERT_EQ(ieee_drive_try_mount(0, "reader-write-source.img"), DOS_MEDIA_OK);
-    ASSERT_EQ(ieee_drive_try_mount(1, "reader-write-target.img"), DOS_MEDIA_OK);
+    ASSERT_EQ(ieee_drive_try_mount(0, "reader-write-source.img", nullptr), DOS_MEDIA_OK);
+    ASSERT_EQ(ieee_drive_try_mount(1, "reader-write-target.img", nullptr), DOS_MEDIA_OK);
+    open_file(system, controller, Command, "I1");
+    service_rx(system, firmware, "reader write remounted target I1");
     open_file(system, controller, Reader, "#");
     service_rx(system, firmware, "reader write remounted direct");
     for (unsigned int sector = 0; sector < 5; ++sector) {
@@ -2561,8 +2646,8 @@ TEST_P(DriveLifecycleTest, UserInterruptRetainsSourcesWriterAndDirtyMap) {
         service_rx(system, firmware, "interrupt retained channel CLOSE");
     }
     ASSERT_TRUE(ieee_drive_unmount_all());
-    ASSERT_EQ(ieee_drive_try_mount(0, "user-interrupt0.img"), DOS_MEDIA_OK);
-    ASSERT_EQ(ieee_drive_try_mount(1, "user-interrupt1.img"), DOS_MEDIA_OK);
+    ASSERT_EQ(ieee_drive_try_mount(0, "user-interrupt0.img", nullptr), DOS_MEDIA_OK);
+    ASSERT_EQ(ieee_drive_try_mount(1, "user-interrupt1.img", nullptr), DOS_MEDIA_OK);
     open_file(system, controller, Reader, "1:IRQFILE,S,R");
     service_rx(system, firmware, "interrupt persisted writer OPEN");
     controller.command(Talk(Drive));
@@ -2573,6 +2658,8 @@ TEST_P(DriveLifecycleTest, UserInterruptRetainsSourcesWriterAndDirtyMap) {
         {data('W'), data('R'), data('I'), data('T'), data('D'), data('O'), data('N'), data('E', Eoi::Last)});
     controller.command(Untalk);
     service_rx(system, firmware, "interrupt persisted writer UNTALK");
+    open_file(system, controller, Command, "I0");
+    service_rx(system, firmware, "interrupt remounted target I0");
     open_file(system, controller, Direct, "#");
     service_rx(system, firmware, "interrupt remounted direct");
     open_file(system, controller, Command, GetParam() == 0 ? "U1:2,0,18,0" : "U1:2,0,38,0");
@@ -2684,7 +2771,11 @@ TEST_P(DriveLifecycleTest, WarmResetRetainsPagesAndDefersModelSpecificMapReload)
 
     // Reload actual backing media to distinguish a retained claim from abandoned RAM.
     ASSERT_TRUE(ieee_drive_unmount_all());
-    ASSERT_EQ(ieee_drive_try_mount(0, "warm-reset.img"), DOS_MEDIA_OK);
+    ASSERT_EQ(ieee_drive_try_mount(0, "warm-reset.img", nullptr), DOS_MEDIA_OK);
+    if (GetParam() == 0) {
+        open_file(system, controller, Command, "I0");
+        service_rx(system, firmware, "warm remounted 4040 I0");
+    }
     open_file(system, controller, Direct, "#");
     service_rx(system, firmware, "warm remounted direct");
     open_file(system, controller, Command, GetParam() == 0 ? "U1:2,0,18,0" : "U1:2,0,38,0");
@@ -2734,6 +2825,7 @@ TEST_P(NativeDriveTest, ReplacementReadsAndConsumesStatusThroughProductionSpi) {
     auto image = sequential_image(format != 0, payload);
     if (format == 2) {
         image.resize(DISKIMAGE_D82_SIZE);
+        populate_dos27_bam_headers(image, true);
         const size_t first = sequential_first_sector(image, true);
         const size_t sectors = (payload.size() + DISKIMAGE_SECTOR_PAYLOAD_SIZE - 1) / DISKIMAGE_SECTOR_PAYLOAD_SIZE;
         for (size_t index = 0; index < sectors; ++index) {
@@ -2782,7 +2874,7 @@ TEST_F(FirmwareTest, NativeRejectedMountRetainsCursorBeforeSequentialReload) {
     EXPECT_EQ(controller.receive(), data(payload[0]));
     controller.command(Untalk);
     service_rx(system, firmware, "retained UNTALK");
-    EXPECT_EQ(ieee_drive_try_mount(0, "does-not-exist.d82"), DOS_MEDIA_IO_ERROR);
+    EXPECT_EQ(ieee_drive_try_mount(0, "does-not-exist.d82", nullptr), DOS_MEDIA_IO_ERROR);
     controller.command(Talk(Drive));
     controller.command(Secondary(Channel{DataChannel}));
     service_rx(system, firmware, "retained suffix");
@@ -2790,10 +2882,10 @@ TEST_F(FirmwareTest, NativeRejectedMountRetainsCursorBeforeSequentialReload) {
         EXPECT_EQ(controller.receive(), data(payload[index], index + 1 == payload.size() ? Eoi::Last : Eoi::More));
     controller.command(Untalk);
     service_rx(system, firmware, "retained suffix UNTALK");
-    ASSERT_EQ(ieee_drive_try_mount(1, "next.d80"), DOS_MEDIA_OK);
+    ASSERT_EQ(ieee_drive_try_mount(1, "next.d80", nullptr), DOS_MEDIA_OK);
     EXPECT_STREQ(ieee_drive_filename(0), "");
     EXPECT_STREQ(ieee_drive_filename(1), "next.d80");
-    EXPECT_STREQ(ieee_drive_filename(2), "next.d80");
+    EXPECT_STREQ(ieee_drive_filename(2), "");
     EXPECT_EQ(receive_status(system, firmware, controller, Drive), "73,CBM DOS V2.7,00,00,0\r");
     EXPECT_EQ(receive_status(system, firmware, controller, Drive), "00, OK,00,00,0\r");
     open_file(system, controller, Channel{DataChannel}, "1:BASIC,SEQ,R");
@@ -2820,7 +2912,7 @@ TEST_F(FirmwareTest, NativeUnitRemovalPreservesPeerGetCursorAndStatus) {
     EXPECT_EQ(controller.receive(), data(payload[0]));
     controller.command(Untalk);
     service_rx(system, firmware, "peer interrupted");
-    ASSERT_EQ(ieee_drive_try_mount(0, nullptr), DOS_MEDIA_OK);
+    ASSERT_EQ(ieee_drive_try_mount(0, nullptr, nullptr), DOS_MEDIA_OK);
     controller.command(Talk(Peer));
     controller.command(Secondary(Channel{DataChannel}));
     service_rx(system, firmware, "peer resumed");
@@ -3076,9 +3168,15 @@ TEST_P(DriveStatusTest, PreservesModelSpecificStatusAndUnitDriveIdentity) {
     const unsigned peer_slot = (peer.value() - DeviceAddress) * DrivesPerUnit + peer_drive;
     const char* const name = d80 ? "status.d80" : "status.d64";
     IeeeController controller(system);
-    firmware.mount(d80 ? std::vector<uint8_t>(DISKIMAGE_D80_SIZE) : D64::empty().bytes(), name);
-    ASSERT_EQ(ieee_drive_try_mount(slot, name), DOS_MEDIA_OK);
-    ASSERT_EQ(ieee_drive_try_mount(peer_slot, name), DOS_MEDIA_OK);
+    std::vector<uint8_t> empty_d80(DISKIMAGE_D80_SIZE);
+    if (d80) {
+        populate_dos27_bam_headers(empty_d80, false);
+        empty_d80[sequential_directory(true) + 1] = 0xff;
+    }
+    firmware.mount(d80 ? empty_d80 : D64::empty().bytes(), name);
+    ASSERT_EQ(ieee_drive_try_mount(slot, name, nullptr), DOS_MEDIA_OK);
+    firmware.mount(d80 ? empty_d80 : D64::empty().bytes(),
+                   "peer-status.img", peer_slot);
     open_file(system, controller, Channel{DataChannel}, std::to_string(drive) + ":MISSING", device);
     service_rx(system, firmware, "selected-unit missing file");
     open_file(system, controller, Channel{DataChannel}, std::to_string(peer_drive) + ":MISSING", peer);
@@ -3100,11 +3198,12 @@ TEST_F(FirmwareTest, UnimplementedDriveFeaturesCannotFallBack) {
     constexpr Device Drive{DeviceAddress};
     IeeeController controller(system);
     firmware.mount(D64{}.prg("BASIC", {0x42, 0x43}));
-    for (const auto name : {"#A", "BASIC,L"}) {
+    for (const auto name : {"#1,2,3,4,5,6", "BASIC,L"}) {
         open_file(system, controller, Channel{DataChannel}, name);
         service_rx(system, firmware, "unsupported OPEN");
         EXPECT_EQ(receive_status(system, firmware, controller, Drive),
-                  name == std::string_view{"#A"} ? "30,SYNTAX ERROR,00,00\r" : "64, FILE TYPE MISMATCH,00,00\r");
+                  name == std::string_view{"#1,2,3,4,5,6"} ? "30,SYNTAX ERROR,00,00\r"
+                                                           : "64, FILE TYPE MISMATCH,00,00\r");
         controller.command(Talk(Drive));
         controller.command(Secondary(Channel{DataChannel}));
         service_rx(system, firmware, "unsupported TALK");

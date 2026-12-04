@@ -105,39 +105,41 @@ void fatal_halt(fatal_error_t error, const char* message) {
     fatal_repeat(entry, message);
 }
 
-// Host targets provide fatal() and vetted_malloc() through their existing mocks.
-#if defined(PICO_RP2040)
+// System-test host firmware uses only the display-independent diagnostics.
+#if defined(PICO_RP2040) || defined(ECONOPET_TEST_FATAL_DISPLAY)
 #include "display/display.h"
+#include "display/dvi/dvi.h"
 #include "display/window.h"
 #include "driver.h"
 #include "roms/roms.h"
-#include "system_state.h"
+#include "system/state.h"
+#include "system/system.h"
 
-#define FATAL_COLUMNS 40
-#define FATAL_ROWS    25
 #define FATAL_PREFIX  "E: "
 #define FATAL_MESSAGE_SIZE \
-    (FATAL_COLUMNS * FATAL_ROWS - (sizeof(FATAL_PREFIX) - 1) + 1)
+    (DISPLAY_COLS_40 * DISPLAY_ROWS - (sizeof(FATAL_PREFIX) - 1) + 1)
 
 // Render fatal details without allocating storage. Core 1 keeps driving DVI.
-static void fatal_display_message(const char* const message) {
+void fatal_display_message(const char* const message) {
+    system_takeover();
+    spi_write_at(ECONOPET_WB_AUDIO_ADDR, ECONOPET_REG_AUDIO_ENABLE_MASK);
     start_menu_rom(MENU_ROM_BOOT_ERROR);
 
-    const window_t window = window_create(system_state.video_char_buffer, FATAL_COLUMNS, FATAL_ROWS);
-    display_window_begin(&window);
+    // Reset local geometry, font, and colors.
+    const window_t window = display_init_local(pet_display_columns_40, VIDEO_DEFAULT_ATTRIBUTE);
+    system_state.video_source = video_source_firmware;
+    system_state_set_video_ram_mask(&system_state, pet_video_ram_mask_1kb);
 
     uint8_t* const pOut = window_puts(&window, window.start, FATAL_PREFIX);
-    window_reverse(&window, window.start, 2);
+    window_reverse_at(&window, 0, 0, 2);
     window_puts(&window, pOut, message);
-    
-    system_state.video_source = video_source_firmware;  // Copy from `video_char_buffer` to $8000
-    system_state.video_text_mode = video_text_mode_lower;
-
     // Present the final error directly on both displays before entering the fatal loop.
-    spi_write(0x8000, system_state.video_char_buffer, PET_MAX_VIDEO_RAM_BYTES);
-    display_window_show(&window);
+    display_flush();
 }
+#endif
 
+// Host targets provide fatal() and vetted_malloc() through their existing mocks.
+#if defined(PICO_RP2040)
 // Funnel formatted errors and allocation failures through the same Morse endpoint.
 static void __attribute__((noreturn)) fatal_no_alloc(const char* message) {
     static bool rendering;

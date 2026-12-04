@@ -23,6 +23,7 @@ module register_file_tb;
     logic text_mode;
     logic config_crt;
     logic config_keyboard;
+    logic config_hz;
 
     // CPU control register
     logic cpu_ready;
@@ -57,6 +58,7 @@ module register_file_tb;
         .text_mode_i(text_mode),
         .config_crt_i(config_crt),
         .config_keyboard_i(config_keyboard),
+        .config_hz_i(config_hz),
 
         // CPU control register
         .cpu_ready_o(cpu_ready),
@@ -92,12 +94,13 @@ module register_file_tb;
         assert (stall == 0) else $fatal(1, "Register access must not stall Wishbone bus");
     end
 
-    task test_status(input bit text, input bit crt, input bit keyboard);
+    task test_status(input bit text, input bit crt, input bit keyboard, input bit hz);
         byte data;
 
         text_mode = text;
         config_crt = crt;
         config_keyboard = keyboard;
+        config_hz = hz;
         bp_halted = 1'b0;
 
         // Register file copies updated status to BRAM on idle clock cycles.
@@ -109,7 +112,8 @@ module register_file_tb;
         `assert_equal(data[REG_STATUS_CRT_BIT], config_crt);
         `assert_equal(data[REG_STATUS_KEYBOARD_BIT], config_keyboard);
         `assert_equal(data[REG_STATUS_BP_HALT_BIT], 1'b0);
-        `assert_equal(data[7:4], 4'b0000);
+        `assert_equal(data[REG_STATUS_HZ_BIT], config_hz);
+        `assert_equal(data[7:5], 3'b000);
     endtask
 
     task test_reg(input logic [REG_ADDR_WIDTH-1:0] addr, input logic [DATA_WIDTH-1:0] data);
@@ -166,10 +170,10 @@ module register_file_tb;
         test_video_reg(/* col_80_mode: */ 1'b0, /* ram_mask: */ 2'b00);
 
         // Configuration status must preserve every pair of named raw pin levels.
-        test_status(1'b0, CONFIG_CRT_CRTC, CONFIG_KEYBOARD_GRAPHICS);
-        test_status(1'b0, CONFIG_CRT_FIXED, CONFIG_KEYBOARD_BUSINESS);
-        test_status(1'b0, CONFIG_CRT_FIXED, CONFIG_KEYBOARD_GRAPHICS);
-        test_status(1'b1, CONFIG_CRT_CRTC, CONFIG_KEYBOARD_BUSINESS);
+        test_status(1'b0, CONFIG_CRT_CRTC, CONFIG_KEYBOARD_GRAPHICS, CONFIG_HZ_50);
+        test_status(1'b0, CONFIG_CRT_FIXED, CONFIG_KEYBOARD_BUSINESS, CONFIG_HZ_60);
+        test_status(1'b0, CONFIG_CRT_FIXED, CONFIG_KEYBOARD_GRAPHICS, CONFIG_HZ_50);
+        test_status(1'b1, CONFIG_CRT_CRTC, CONFIG_KEYBOARD_BUSINESS, CONFIG_HZ_60);
 
         // Breakpoint: BP_HALT appears in status register
         bp_halted = 1'b1;

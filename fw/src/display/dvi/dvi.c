@@ -5,9 +5,10 @@
 #include "dvi.h"
 
 #include "crtc.h"
+#include "display/display.h"
 #include "pet.h"
 #include "roms/roms.h"
-#include "system_state.h"
+#include "system/state.h"
 #include "tmds_encode.h"
 
 // Define VIDEO_CORE1_LOOP to use a tight loop in core1_main() like the colour_terminal
@@ -47,6 +48,7 @@ static const uint8_t c128_palette[16] = {
     0xB6, // 14: Light Gray
     0xFF  // 15: White
 };
+_Static_assert(count_of(c128_palette) == DISPLAY_COLOR_COUNT, "DVI palette out of sync");
 
 // Color buffer: one byte per character position
 // High nibble (bits 7:4) = background palette index (0-15)
@@ -183,7 +185,7 @@ static inline void __not_in_flash_func(prepare_scanline)(uint16_t y) {
     static const uint8_t* p_char_rom = rom_chars_e800;
 
     uint8_t* const video_char_buffer = system_state.video_char_buffer;
-    uint8_t* const colorbuf = video_char_buffer + 0x800;
+    uint8_t* const colorbuf = video_char_buffer + VIDEO_COLOR_OFFSET;
 
     // For convenience, remap local `y` so that `y == 0` is the first visible scan line.
     // Because `y` is unsigned, the top blank area wraps around to a large integer.
@@ -340,7 +342,7 @@ void video_init() {
     queue_remove_blocking(&dvi0.q_tmds_free, &blank_tmdsbuf);
 
     uint8_t* const video_char_buffer = system_state.video_char_buffer;
-    uint8_t* const colorbuf = video_char_buffer + 0x800;
+    uint8_t* const colorbuf = video_char_buffer + VIDEO_COLOR_OFFSET;
     
     // Initialize the palette (using CGA palette for both fg and bg colors)
     set_palette(c128_palette, c128_palette);

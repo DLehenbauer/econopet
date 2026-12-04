@@ -19,6 +19,7 @@
 #include "trace.h"
 
 extern "C" {
+#include "ieee/ieee_drive.h"
 #include "ieee/ieee_protocol.h"
 }
 
@@ -473,5 +474,306 @@ TEST_P(KernalReset, FetchesRomResetVector) {
 }
 INSTANTIATE_TEST_SUITE_P(Pet, KernalReset, testing::Values(System::RomSet::Upgrade, System::RomSet::Rom4),
                          rom_revision_name);
+
+// Exercises shared cassette and vertical-retrace I/O on PIA1/VIA while a virtual IEEE disk is mounted.
+class CommodoreRomSharedIo : public CommodoreRomIeee {
+  protected:
+    struct TapeRomAddresses {
+        econopet::CpuAddress bsiv;
+        econopet::CpuAddress newch;
+        econopet::CpuAddress read_isr;
+    };
+
+    // Return verified ROM 2 (901465-03) and ROM 4 (901465-22) tape read setup and ISR entry points.
+    // ROM sources:
+    // https://github.com/mist64/cbmsrc/blob/01bd60f162ef92212ef0cb67546ae8f42be34168/KERNAL_PET_4.0_REC/ob5src#L2-L24
+    // https://github.com/mist64/cbmsrc/blob/01bd60f162ef92212ef0cb67546ae8f42be34168/KERNAL_PET_4.0_REC/ob5src#L272-L279
+    // https://github.com/mist64/cbmsrc/blob/01bd60f162ef92212ef0cb67546ae8f42be34168/KERNAL_PET_4.0_REC/ob6src#L133-L137
+    // https://github.com/mist64/cbmsrc/blob/01bd60f162ef92212ef0cb67546ae8f42be34168/KERNAL_PET_4.0_REC/ob6src#L180-L181
+    TapeRomAddresses tape_addresses() const {
+        if (GetParam() == System::RomSet::Upgrade) {
+            return {
+                .bsiv = econopet::CpuAddress{0xfc9b},
+                .newch = econopet::CpuAddress{0xfb84},
+                .read_isr = econopet::CpuAddress{0xf931},
+            };
+        }
+        return {
+            .bsiv = econopet::CpuAddress{0xfce0},
+            .newch = econopet::CpuAddress{0xfbc9},
+            .read_isr = econopet::CpuAddress{0xf976},
+        };
+    }
+};
+
+// Cassette #2 read IRQs (VIA CB1) clear IFR[4] via BIT $E840 inside the KERNAL tape read ISR
+// (ROM 2 $F958, ROM 4 $F99D). Mounting a virtual IEEE drive must not suppress VIA read CS on $E840.
+TEST_P(CommodoreRomSharedIo, Cassette2ReadIsrClearsViaCb1WhileVirtualDriveMounted) {
+    constexpr uint8_t TapeReadVectorIndex = 0x0e;
+    constexpr uint8_t ViaIerEnableCb1 = 0x90;
+    constexpr uint8_t ViaIfrClearAll = 0x7f;
+    constexpr econopet::CpuAddress TapeBlockCountAddr{0x00de};
+    constexpr econopet::CpuAddress TapeSyncStateAddr{0x00c2};
+    constexpr econopet::Cycles PulseDelay{64 * 24};
+    constexpr econopet::Cycles PulseWidth{64 * 4};
+    constexpr econopet::Cycles ResumeBudget{64 * 2000};
+
+    auto& rom = selected_rom();
+    const auto tape = tape_addresses();
+    const uint8_t rom_irq_lo = system.peek(econopet::SramAddress{pet::Irq6502.value()});
+    const uint8_t rom_irq_hi = system.peek(econopet::SramAddress{(pet::Irq6502 + 1).value()});
+    system.io().via().inputs([](econopet::io::Inputs& in) { in.cb1 = true; });
+
+    auto test = rom.program(test_asm::ProgramMode::Phased);
+    const auto finished = test.byte("finished");
+    const std::vector<uint8_t> nop_sled(64, 0xeau);
+    auto armed = test.within(KernalBudget).pause([&](auto& p) {
+        rom.init_ieee(p);
+        // Mask jiffy IRQ on PIA1 CB1 so only the Cassette #2 VIA CB1 pulse triggers IRQ.
+        p.lda(imm(PiaC2High.bits()))
+            .sta(pet::Pia1ControlA)
+            .sta(pet::Pia1ControlB)
+            .ldx(imm(TapeReadVectorIndex))
+            .jsr(tape.bsiv)
+            .lda(imm(0x02))
+            .sta(zp(TapeBlockCountAddr))
+            .lda(imm(0xff))
+            .sta(zp(TapeSyncStateAddr))
+            .jsr(tape.newch)
+            .lda(imm(0x00))
+            .sta(pet::ViaPcr)
+            .lda(imm(ViaIfrClearAll))
+            .sta(pet::ViaIfr)
+            .lda(imm(ViaIerEnableCb1))
+            .sta(pet::ViaIer)
+            .lda(imm(0xff))
+            .sta(pet::ViaTimer2High)
+            .pause("armed")
+            .cli()
+            .raw_bytes(nop_sled)
+            .sei()
+            .lda(imm(1))
+            .sta(finished);
+    });
+
+    // Restore the native ROM hardware IRQ vector ($E61B / $E442) before enabling interrupts.
+    system.poke(econopet::SramAddress{pet::Irq6502.value()}, rom_irq_lo);
+    system.poke(econopet::SramAddress{(pet::Irq6502 + 1).value()}, rom_irq_hi);
+    const uint64_t checkpoint = system.cpu().peek_fetch_checkpoint();
+
+    RunConfiguration resume_cfg(system);
+    resume_cfg.within(ResumeBudget)
+        .after(PulseDelay, [](System& board) { board.io().via().inputs([](auto& in) { in.cb1 = false; }); })
+        .after(PulseDelay + PulseWidth, [](System& board) { board.io().via().inputs([](auto& in) { in.cb1 = true; }); });
+    auto done = test.resume(armed, resume_cfg);
+    const auto captured = test.capture(done);
+
+    EXPECT_EQ(captured[finished], 1u);
+    EXPECT_TRUE(system.cpu(CPU_SOFT_6502).peek_fetched_at(tape.read_isr, checkpoint))
+        << "KERNAL tape read ISR was never entered on VIA CB1 falling edge";
+    EXPECT_EQ(system.io().via().peek(econopet::io::ViaRegister::Ifr) & M6522_IRQ_CB1, 0u)
+        << "BIT $E840 in KERNAL tape read ISR failed to clear VIA CB1 interrupt flag";
+    EXPECT_TRUE(system.snapshot().io_irq_ni);
+}
+
+// Cassette #1 read IRQs (PIA1 CA1) clear CRA[7] via BIT $E810 inside the KERNAL tape read ISR
+// (ROM 2 $F95B, ROM 4 $F9A0). Even when an unclosed virtual talker holds DAV low (claiming $E810),
+// BIT $E810 must still clear physical PIA1 CRA[7] without corrupting the pending virtual byte.
+TEST_P(CommodoreRomSharedIo, Cassette1ReadIsrClearsPia1Ca1WhileVirtualTalkerHoldsDavLow) {
+    constexpr uint8_t TapeReadVectorIndex = 0x0e;
+    constexpr uint8_t Pia1CraCass1IrqEnable = 0x3d;
+    constexpr uint8_t ViaIfrClearAll = 0x7f;
+    constexpr econopet::CpuAddress TapeBlockCountAddr{0x00de};
+    constexpr econopet::CpuAddress TapeSyncStateAddr{0x00c2};
+    constexpr econopet::Cycles PulseDelay{64 * 24};
+    constexpr econopet::Cycles PulseWidth{64 * 4};
+    constexpr econopet::Cycles ResumeBudget{64 * 4000};
+    constexpr econopet::Cycles ServicePeriod{1000};
+
+    // Reset both IFC and firmware DOS state only if an assertion/timeout unwinds mid-TALK.
+    struct TalkCleanup {
+        System& sys;
+        FirmwareSession& fw;
+        bool completed = false;
+        ~TalkCleanup() {
+            if (!completed) {
+                sys.cpu().assert_reset();
+                sys.tick(econopet::Cycles{64});
+                ieee_drive_reset();
+                fw.service();
+            }
+        }
+    } cleanup{system, firmware};
+
+    auto& rom = selected_rom();
+    const auto tape = tape_addresses();
+    const uint8_t rom_irq_lo = system.peek(econopet::SramAddress{pet::Irq6502.value()});
+    const uint8_t rom_irq_hi = system.peek(econopet::SramAddress{(pet::Irq6502 + 1).value()});
+    system.io().pia1().inputs([](econopet::io::Inputs& in) { in.ca1 = true; });
+
+    auto test = rom.program(test_asm::ProgramMode::Phased);
+    const auto dav_via_pb = test.byte("dav_via_pb");
+    const auto status_first_byte = test.byte("status_first_byte");
+    const std::vector<uint8_t> nop_sled(64, 0xeau);
+    auto talking = test.within(KernalBudget)
+                       .every(ServicePeriod, ServiceTiming::AfterSlice, firmware.service_adapter())
+                       .pause([&](auto& p) {
+                           rom.init_ieee(p);
+                           rom.device(p);
+                           // Address unit 8 as talker on status channel 15 and release NRFD so virtual DAV asserts low.
+                           p.jsr(rom.entry(KernalRoutine::Talk))
+                               .lda(imm(IEEE_CMD_SECONDARY(CommandChannel)))
+                               .jsr(rom.entry(KernalRoutine::Tksa))
+                               .lda(imm(ViaIdle))
+                               .sta(pet::ViaPortB)
+                               .pause("talking")
+                               .lda(pet::ViaPortB)
+                               .sta(dav_via_pb)
+                               .lda(imm(ViaIfrClearAll))
+                               .sta(pet::ViaIer)
+                               .sta(pet::ViaIfr)
+                               .lda(imm(PiaC2High.bits()))
+                               .sta(pet::Pia1ControlB)
+                               .ldx(imm(TapeReadVectorIndex))
+                               .jsr(tape.bsiv)
+                               .lda(imm(0x02))
+                               .sta(zp(TapeBlockCountAddr))
+                               .lda(imm(0xff))
+                               .sta(zp(TapeSyncStateAddr))
+                               .jsr(tape.newch)
+                               .lda(imm(0xff))
+                               .sta(pet::ViaTimer2High)
+                               .lda(pet::Pia1PortA)
+                               .lda(imm(Pia1CraCass1IrqEnable))
+                               .sta(pet::Pia1ControlA)
+                               .pause("armed")
+                               .cli()
+                               .raw_bytes(nop_sled)
+                               .sei()
+                               .lda(imm(PiaC2High.bits()))
+                               .sta(pet::Pia1ControlA)
+                               .jsr(rom.entry(KernalRoutine::Acptr))
+                               .sta(status_first_byte)
+                               .jsr(rom.entry(KernalRoutine::Untalk));
+                       });
+
+    // Pump firmware across a few bus cycles so DOS stages "73,CBM DOS V2,00,00" and ieee.sv asserts DAV low.
+    for (int i = 0; i < 16; ++i) {
+        firmware.service();
+        system.tick(econopet::Cycles{64});
+    }
+    RunConfiguration arm_cfg(system);
+    arm_cfg.within(KernalBudget).every(ServicePeriod, ServiceTiming::AfterSlice, firmware.service_adapter());
+    auto armed = test.resume(talking, arm_cfg);
+
+    system.poke(econopet::SramAddress{pet::Irq6502.value()}, rom_irq_lo);
+    system.poke(econopet::SramAddress{(pet::Irq6502 + 1).value()}, rom_irq_hi);
+    const uint64_t checkpoint = system.cpu().peek_fetch_checkpoint();
+
+    RunConfiguration resume_cfg(system);
+    resume_cfg.within(ResumeBudget)
+        .every(ServicePeriod, ServiceTiming::AfterSlice, firmware.service_adapter())
+        .after(PulseDelay, [](System& board) { board.io().pia1().inputs([](auto& in) { in.ca1 = false; }); })
+        .after(PulseDelay + PulseWidth,
+               [](System& board) { board.io().pia1().inputs([](auto& in) { in.ca1 = true; }); });
+    auto done = test.resume(armed, resume_cfg);
+    const auto captured = test.capture(done);
+
+    EXPECT_EQ(captured[dav_via_pb] & pet::Dav, 0u) << "virtual talker was not holding DAV low during test";
+    EXPECT_TRUE(system.cpu(CPU_SOFT_6502).peek_fetched_at(tape.read_isr, checkpoint))
+        << "KERNAL tape read ISR was never entered on PIA1 CA1 falling edge";
+    EXPECT_EQ(system.io().pia1().state().pa.cr & M6520_CR_IRQ1, 0u)
+        << "BIT $E810 in KERNAL tape read ISR failed to clear PIA1 CA1 interrupt flag while DAV was low";
+    EXPECT_TRUE(system.snapshot().io_irq_ni);
+    EXPECT_EQ(captured[status_first_byte], static_cast<uint8_t>('7'));
+    cleanup.completed = true;
+}
+
+// Physical VIA PB5 receives jiffy_clock_o (vert_drive_o: 1 during active scan, 0 during VSYNC) non-inverted.
+// Claimed $E840 reads with a virtual drive mounted must report the identical PB5 polarity in both video phases.
+TEST_P(CommodoreRomSharedIo, ViaPortB5MatchesPhysicalVerticalSyncPolarityWhenMounted) {
+    constexpr uint8_t ViaPortBVertMask = 0x20;
+    constexpr econopet::Cycles FrameBudget{25000 * 64};
+
+    auto& rom = selected_rom();
+    auto test = rom.program(test_asm::ProgramMode::Phased);
+    const auto active_via_pb = test.byte("active_via_pb");
+    const auto sync_via_pb = test.byte("sync_via_pb");
+    auto ready = test.within(KernalBudget).pause([&](auto& p) {
+        rom.init_ieee(p);
+        p.pause("sample_active")
+            .lda(pet::ViaPortB)
+            .sta(active_via_pb)
+            .pause("sample_sync")
+            .lda(pet::ViaPortB)
+            .sta(sync_via_pb);
+    });
+
+    // Align to the rising edge of vert_drive_o so the active-scan read sits well inside the 15,847-cycle high window.
+    system.run_until([](const System& b) { return !b.snapshot().vert_drive_o; }, FrameBudget, "await VSYNC low");
+    system.run_until([](const System& b) { return b.snapshot().vert_drive_o; }, FrameBudget, "await active scan high");
+    auto after_active = test.resume(ready, KernalBudget);
+    ASSERT_TRUE(system.snapshot().vert_drive_o);
+
+    // Align to the falling edge of vert_drive_o so the sync read sits inside the 800-cycle VSYNC pulse.
+    system.run_until([](const System& b) { return !b.snapshot().vert_drive_o; }, FrameBudget, "await VSYNC pulse");
+    auto done = test.resume(after_active, KernalBudget);
+    ASSERT_FALSE(system.snapshot().vert_drive_o);
+
+    const auto captured = test.capture(done);
+    EXPECT_EQ(captured[active_via_pb] & ViaPortBVertMask, ViaPortBVertMask)
+        << "mounted $E840 read inverted VIA PB5 to 0 during active video scan";
+    EXPECT_EQ(captured[sync_via_pb] & ViaPortBVertMask, 0u)
+        << "mounted $E840 read inverted VIA PB5 to 1 during vertical sync";
+}
+INSTANTIATE_TEST_SUITE_P(Pet, CommodoreRomSharedIo, testing::Values(System::RomSet::Upgrade, System::RomSet::Rom4),
+                         rom_revision_name);
+
+// PET Upgrade Editor ROM 901447-24 ($E6EA: TAY / LDA $E840 / AND #$20 / BNE $E6EB / ... / STA ($C4),Y / RTS)
+// waits while PB5 == 1 (active scan) and pokes screen RAM only when PB5 == 0 (vertical blank).
+TEST_F(CommodoreRomRevision, UpgradeEditorScreenPokeWaitsForVerticalBlankWhenMounted) {
+    constexpr econopet::CpuAddress EditorSnowFreePoke{0xe6ea};
+    constexpr econopet::CpuAddress ScreenLinePtrLo{0x00c4};
+    constexpr econopet::CpuAddress ScreenLinePtrHi{0x00c5};
+    constexpr econopet::CpuAddress ScreenColumnOffset{0x00c6};
+    constexpr econopet::CpuAddress VideoRamStart{0x8000};
+    constexpr uint8_t PokedChar = 0x2a;
+    constexpr econopet::Cycles FrameBudget{25000 * 64};
+
+    KernalFixture rom(system, System::RomSet::Upgrade);
+    system.poke(econopet::SramAddress{VideoRamStart.value()}, 0x20u);
+
+    auto test = rom.program(test_asm::ProgramMode::Phased);
+    auto armed = test.within(KernalBudget).pause([&](auto& p) {
+        rom.init_ieee(p);
+        p.lda(imm(static_cast<uint8_t>(VideoRamStart.value())))
+            .sta(zp(ScreenLinePtrLo))
+            .lda(imm(static_cast<uint8_t>(VideoRamStart.value() >> 8)))
+            .sta(zp(ScreenLinePtrHi))
+            .lda(imm(0x00))
+            .sta(zp(ScreenColumnOffset))
+            .pause("active_scan_start")
+            .lda(imm(PokedChar))
+            .jsr(EditorSnowFreePoke);
+    });
+
+    // Enter active scan right after VSYNC ends so $E6EA must wait ~15,800 cycles for vertical blanking.
+    system.run_until([](const System& b) { return !b.snapshot().vert_drive_o; }, FrameBudget, "await VSYNC low");
+    system.run_until([](const System& b) { return b.snapshot().vert_drive_o; }, FrameBudget, "enter active scan");
+
+    std::optional<bool> vert_at_screen_write;
+    auto observer = system.observe([&](const System& board) {
+        if (!vert_at_screen_write.has_value() &&
+            board.peek(econopet::SramAddress{VideoRamStart.value()}) == PokedChar) {
+            vert_at_screen_write = board.snapshot().vert_drive_o;
+        }
+    });
+
+    auto done = test.resume(armed, FrameBudget);
+    (void)test.capture(done);
+    ASSERT_TRUE(vert_at_screen_write.has_value());
+    EXPECT_FALSE(*vert_at_screen_write)
+        << "Editor ROM $E6EA wrote screen RAM during active scan instead of waiting for vertical blank";
+}
 
 } // namespace

@@ -19,6 +19,18 @@ ROOT = Path(__file__).resolve().parents[2]
 class CiBuildTests(unittest.TestCase):
     """Execute the workflow's setup and build preamble in a clean checkout."""
 
+    def test_unarchived_package_overwrite_targets_the_uploaded_name(self):
+        """Use the ZIP basename for both v7 overwrite deletion and unarchived upload."""
+        workflow = (ROOT / ".github/workflows/ci.yml").read_text()
+        upload = workflow.split("- name: Upload Firmware Package", 1)[1]
+        inputs = dict(re.findall(r"^          ([\w-]+): (.+)$", upload, re.MULTILINE))
+        package = "${{ steps.package.outputs.name }}"
+        path = inputs["path"].replace(package, "econopet-test-package")
+        deletion_name = inputs.get("name", "artifact").replace(package, "econopet-test-package")
+        self.assertEqual(inputs["archive"], "false")
+        self.assertEqual(inputs["overwrite"], "true")
+        self.assertEqual(deletion_name, Path(path).name)
+
     def test_mount_override_is_restored_before_configuration(self):
         """Consume the CI mount override, then recover clean build inputs."""
         workflow = (ROOT / ".github/workflows/ci.yml").read_text()

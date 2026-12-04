@@ -62,7 +62,7 @@ This prevents dangling process-global bindings without forcing unsafe drive
 cleanup inside observation, input-edit, stimulus, or selected-SPI callbacks.
 
 `mount()` copies bytes from a vector or checked D64 into drive slot zero using
-the production `/disks/` path helper and mount implementation. Names must be
+the production `/disk/` path helper and mount implementation. Names must be
 nonempty, fit `SD_PATH_MAX`, and not already be registered. The shared registry
 is checked before the session records ownership, so collisions with another
 fixture report a recoverable mount error without replacing or deleting that
@@ -312,10 +312,12 @@ All Commodore source links below select `mist64/cbmsrc` revision
 
 | Behavior | Target peripheral/ROM | Primary source and routine | Required observable result | EconoPET code and test | Corroboration |
 |---|---|---|---|---|---|
-| Single-character filename wildcard | 4040 DOS 2 and shared full-size 8050/8250 DOS 2.7 | [4040 `lookup`](https://github.com/mist64/cbmsrc/blob/01bd60f162ef92212ef0cb67546ae8f42be34168/DOS_4040/lookup) and [8250 `lookup`](https://github.com/mist64/cbmsrc/blob/01bd60f162ef92212ef0cb67546ae8f42be34168/DOS_8250/lookup): `COMPAR`, `CP30` through `CP40`. Respective `open`: `OP20` calls `FFST`, and `OP90` through `OPREAD` use the matched file | `?` consumes exactly one non-`$A0` filename byte. Pattern completion requires name completion or the end of the 16-byte field. `*` immediately accepts the remainder, ignoring subsequent pattern bytes | [`name_matches`](../../fw/src/ieee/dos.c), [`FirmwareTest.UnimplementedDriveFeaturesCannotFallBack`](ieee/drive_test.cpp) (basic `B?SIC` OPEN smoke coverage), and [`test_open_native_wildcard_boundaries`](../../fw/test/dos_test.c#L1466) (public D64/D80 boundary coverage) | [Pinned VICE `cbmdos_parse_wildcard_compare`](https://github.com/VICE-Team/svn-mirror/blob/3723f8a012ec9a24073ee6010e0a2d3342fb63b6/vice/src/cbmdos.c) independently rejects `?` against `$A0`, advances one byte otherwise, and immediately accepts `*` |
-| Raw native filename bytes | 4040 DOS 2 and shared DOS 2.7, single-sided 8050 media mode | Same pinned `lookup` sources: `CP30` uses direct `CMP (DIRBUF)Y`, accepts `?` only when the directory byte is not `$A0`, and `CP34` tests `$A0` or the 16-byte boundary | `BAS?C` rejects `BaSIC`. `A?B` accepts `$41,$00,$42,$A0...`, but `A` rejects it. A zero in the first or sixteenth name byte remains consumable by `?` | [`name_matches`](../../fw/src/ieee/dos.c) and [`test_open_native_wildcard_boundaries`](../../fw/test/dos_test.c#L1466) (raw `$00`, `$A0` padding, and literal-case vectors through public D64/D80 OPEN/read) | Same pinned VICE comparator compares literals without folding case and treats only `$A0`, not `$00`, as filename padding |
-| Native pattern length limit | 4040 DOS 2 and shared DOS 2.7, single-sided 8050 media mode | [4040 `trnsfr`](https://github.com/mist64/cbmsrc/blob/01bd60f162ef92212ef0cb67546ae8f42be34168/DOS_4040/trnsfr) and [8250 `trnsfr`](https://github.com/mist64/cbmsrc/blob/01bd60f162ef92212ef0cb67546ae8f42be34168/DOS_8250/trnsfr): `FNDLMT` increments `STRSIZ` and exits when `15 < STRSIZ`, leaving `LIMIT` immediately after byte 16. Respective `lookup`: `CP33` branches to `CP34`, which accepts `Y >= 19` | Seventeen question marks and `ABCDEFGHIJKLMNOPX` both select `ABCDEFGHIJKLMNOP`. A mismatch within the first 16 bytes or padding before byte 16 still rejects the name | [`name_matches`](../../fw/src/ieee/dos.c) and [`test_open_native_wildcard_boundaries`](../../fw/test/dos_test.c#L1466) (17-byte pattern truncation through public D64/D80 OPEN/read) | Same pinned VICE `cbmdos_dir_slot_create` limits the pattern to `CBMDOS_SLOT_NAME_LENGTH`, then `cbmdos_parse_wildcard_compare` compares those 16 bytes |
+| Single-character filename wildcard | 4040 DOS 2 and shared full-size 8050/8250 DOS 2.7 | [4040 `lookup`](https://github.com/mist64/cbmsrc/blob/01bd60f162ef92212ef0cb67546ae8f42be34168/DOS_4040/lookup) and [8250 `lookup`](https://github.com/mist64/cbmsrc/blob/01bd60f162ef92212ef0cb67546ae8f42be34168/DOS_8250/lookup): `COMPAR`, `CP30` through `CP40`. Respective `open`: `OP20` calls `FFST`, and `OP90` through `OPREAD` use the matched file | `?` consumes exactly one non-`$A0` filename byte. Pattern completion requires name completion or the end of the 16-byte field. `*` immediately accepts the remainder, ignoring subsequent pattern bytes | [`dos_compar`](../../fw/src/ieee/dos_lookup.c), [`FirmwareTest.UnimplementedDriveFeaturesCannotFallBack`](ieee/drive_test.cpp) (basic `B?SIC` OPEN smoke coverage), and [`test_open_native_wildcard_boundaries`](../../fw/test/dos_test.c#L1466) (public D64/D80 boundary coverage) | [Pinned VICE `cbmdos_parse_wildcard_compare`](https://github.com/VICE-Team/svn-mirror/blob/3723f8a012ec9a24073ee6010e0a2d3342fb63b6/vice/src/cbmdos.c) independently rejects `?` against `$A0`, advances one byte otherwise, and immediately accepts `*` |
+| Raw native filename bytes | 4040 DOS 2 and shared DOS 2.7, single-sided 8050 media mode | Same pinned `lookup` sources: `CP30` uses direct `CMP (DIRBUF)Y`, accepts `?` only when the directory byte is not `$A0`, and `CP34` tests `$A0` or the 16-byte boundary | `BAS?C` rejects `BaSIC`. `A?B` accepts `$41,$00,$42,$A0...`, but `A` rejects it. A zero in the first or sixteenth name byte remains consumable by `?` | [`dos_compar`](../../fw/src/ieee/dos_lookup.c) and [`test_open_native_wildcard_boundaries`](../../fw/test/dos_test.c#L1466) (raw `$00`, `$A0` padding, and literal-case vectors through public D64/D80 OPEN/read) | Same pinned VICE comparator compares literals without folding case and treats only `$A0`, not `$00`, as filename padding |
+| Native pattern length limit | 4040 DOS 2 and shared DOS 2.7, single-sided 8050 media mode | [4040 `trnsfr`](https://github.com/mist64/cbmsrc/blob/01bd60f162ef92212ef0cb67546ae8f42be34168/DOS_4040/trnsfr) and [8250 `trnsfr`](https://github.com/mist64/cbmsrc/blob/01bd60f162ef92212ef0cb67546ae8f42be34168/DOS_8250/trnsfr): `FNDLMT` increments `STRSIZ` and exits when `15 < STRSIZ`, leaving `LIMIT` immediately after byte 16. Respective `lookup`: `CP33` branches to `CP34`, which accepts `Y >= 19` | Seventeen question marks and `ABCDEFGHIJKLMNOPX` both select `ABCDEFGHIJKLMNOP`. A mismatch within the first 16 bytes or padding before byte 16 still rejects the name | [`dos_fndlmt`](../../fw/src/ieee/dos_trnsfr.c), [`dos_compar`](../../fw/src/ieee/dos_lookup.c), and [`test_open_native_wildcard_boundaries`](../../fw/test/dos_test.c#L1466) (17-byte pattern truncation through public D64/D80 OPEN/read) | Same pinned VICE `cbmdos_dir_slot_create` limits the pattern to `CBMDOS_SLOT_NAME_LENGTH`, then `cbmdos_parse_wildcard_compare` compares those 16 bytes |
 | Unsupported image rejection | EconoPET mount policy, not native ROM behavior | Not applicable (image validation in [`mount_image`](../../fw/src/ieee/ieee_drive.c)) | Reject unsupported image sizes without replacing an existing native mount or channel | [`test_unsupported_mount_preserves_native_channel`](../../fw/test/ieee_drive_test.c) | Invalid-sized candidates across all eight device/drive coordinates, with retained D64 REL data and status checks |
+| Unassigned `DBLBUF` slot guard | EconoPET host memory-safety policy, not native ROM behavior | [4040 `tst2`](https://github.com/mist64/cbmsrc/blob/01bd60f162ef92212ef0cb67546ae8f42be34168/DOS_4040/tst2#L45) and [8250 `tst2`](https://github.com/mist64/cbmsrc/blob/01bd60f162ef92212ef0cb67546ae8f42be34168/DOS_8250/tst2#L5): native `DBLBUF` toggles `$FF -> $7F` (`GETACT = $3F`) and overruns `BUFTAB+$7E` in 6532 zero-page if `FREICH` closed `IRSA` mid-`LOAD "$"` | Restore `BUF0`/`BUF1` flags and unwind cleanly with `61, FILE NOT OPEN`, releasing the talker channel without out-of-bounds host RAM access | [`dos_dblbuf`](../../fw/src/ieee/dos_tst2.c) and `det_edge_and_recovery_paths` in [`dos_deterministic_test.c`](../../fw/test/dos_deterministic_test.c) | Verified leak-free and bounds-clean under `ASan` + `UBSan` across 4040, 8050, and 8250 profiles |
+| Zero-fill of 6504 formatter and diagnostic upload buffers | EconoPET non-redistribution policy (`drive-emulation-roms.json`), not native ROM behavior | [4040 `duplct`](https://github.com/mist64/cbmsrc/blob/01bd60f162ef92212ef0cb67546ae8f42be34168/DOS_4040/duplct#L122), [8250 `duplct`](https://github.com/mist64/cbmsrc/blob/01bd60f162ef92212ef0cb67546ae8f42be34168/DOS_8250/duplct#L135), and [8250 `dskint`](https://github.com/mist64/cbmsrc/blob/01bd60f162ef92212ef0cb67546ae8f42be34168/DOS_8250/dskint#L175): native `FORMAT` copies 6504 machine code into `BUFS[0..2]` (4040 `FMT102`) or `VBAMS` `BUFS[0..3]` (DOS 2.7), and `DSKINT:CTEST1` copies `CNTLRI` into `BUFS[0]` | Zero `BUFS[0..2]` (4040) / `BUFS[0..3]` (DOS 2.7) on `FORMAT` and zero `BUFS[0]` on `DSKINT`/`UJ` without redistributing Commodore 6504 binary payloads | [`dos_start_format`](../../fw/src/ieee/dos_duplct.c), [`dos_init`](../../fw/src/ieee/dos_dskint.c), and [`rom_oracle.c`](../../fw/test/rom_oracle.c) | Verified against real 6504 controller ROM execution (`901466-04` and `901869-01`) in `dos-oracle-test` |
 | ATN before NRFD-triggered prefetch (#52) | 4040 DOS 2 and shared 8050/8250 DOS 2.7 IEEE handshake | [4040 `ieee`](https://github.com/mist64/cbmsrc/blob/01bd60f162ef92212ef0cb67546ae8f42be34168/DOS_4040/ieee), [8250 `ieee`](https://github.com/mist64/cbmsrc/blob/01bd60f162ef92212ef0cb67546ae8f42be34168/DOS_8250/ieee): `ATNIRQ`, `TALK1`, `TLK20` | With NRFD released and NDAC asserted, `TLK20` has not entered `GET`. ATN preserves X, regardless of a private PET read | `ieee.sv`, `IeeeAbortBeforeNrfdPreservesSampledByte` and its unread control | [IEEE handshake description](https://github.com/mist64/cbmbus_doc/blob/master/1%20IEEE-488.md) distinguishes NRFD from NDAC. [MAME RIOT input wiring](https://github.com/mamedev/mame/blob/master/src/devices/bus/ieee488/c2040.cpp) exposes NRFD on bit 7 and NDAC on bit 6, not PET reads |
 | ATN after NRFD-triggered prefetch | Same drive ROMs, ordinary nonfinal byte with settled prefetch | Same `ieee` sources: `TLK20` (`BIT PBD2; BPL TLK30`), `TLK30` (`JSR GET`), `TLK35` (NDAC wait) | Asserted NRFD reaches `GET` before NDAC release. After prefetch, ATN resumes at Y, with or without a private PET read | `IeeeAbortAfterNrfdPrefetchesUnreadByte` and its sampled control | Same MAME NRFD/NDAC wiring corroborates the input bits. IEEE bus acceptance alone does not define the ROM's internal prefetch point |
 | Counted-read termination control | SuperPET Waterloo `970019-12`, fast FPGA talker | [Revision-12 binary](https://www.zimmers.net/anonftp/pub/cbm/firmware/computers/pet/SuperPET/waterloo-c000-dfff.970019-12.bin), `$C14F-$C16D` | NRFD release precedes NDAC release, DAV release precedes ATN. Unread next byte remains queued | `IeeeWaterlooCountedTerminationPreservesUnreadByte` | [Binary-derived navigation](https://github.com/prachwal/personal-004/blob/main/docs/pet/disassembly/waterloo-c000-dfff.asm) and the same independent IEEE handshake description |
@@ -1027,11 +1029,11 @@ FIFO drains check byte/ATN records independently of passive DAV-edge wire
 traces, which additionally check EOI. Neither observation substitutes for
 executing a Commodore drive ROM.
 
-Set `ECONOPET_MEDIA_DIR` to a media directory containing `roms/`. The complete
+Set `ECONOPET_MEDIA_DIR` to a media directory containing `rom/`. The complete
 `Upgrade` and `Rom4` manifests in [`roms.h`](roms.h) select the corrected
 `901465-03` KERNAL and `901465-22` KERNAL, with editors `901447-24` and
 `901447-29`. ROM 4 command transport also uses `901465-21`. The
-[PET ROM ledger](../../.github/instructions/ieee.instructions.md) records the
+[PET ROM ledger](../../docs/dev/PET/ieee-pet-rom.md) records the
 binary identities, entry bytes, reconstructed source and calling prerequisites.
 The tests load media only during fixture setup or test bodies, so discovery
 requires no ROMs. Execution without required media fails explicitly rather
@@ -1124,14 +1126,14 @@ at `$C000-$DFFF` and `970034-12` at `$E000-$FFFF`. The respective MD5 identities
 are `84cb402449c6107b7d2b636cb28f0042`, `0f9bd7123d99892ce80f1e7e438c2194`
 and `c03098d26dbb1a23737d3286f264bc97`.
 The production decoder preserves physical I/O at `$E800-$EFFF`.
-The [revision-12 evidence ledger](../../.github/instructions/ieee.instructions.md#superpet-waterloo-6809-controller-behavior)
+The [revision-12 evidence ledger](../../docs/dev/PET/ieee-waterloo-rom.md)
 links the pinned binaries and reachable entry paths. Generated disassemblies
 are navigation aids, not original source or independent revision authorities.
 
 | Behavior | Target peripheral/ROM | Primary source and routine | Required observable result | EconoPET code and test | Corroboration |
 |----------|-----------------------|----------------------------|----------------------------|------------------------|---------------|
 | Native IEEE initialization | Waterloo `970019-12` | [Pinned C-ROM binary](https://www.zimmers.net/anonftp/pub/cbm/firmware/computers/pet/SuperPET/waterloo-c000-dfff.970019-12.bin), IEEEInit `$C188` | Return with VIA ORB equal to the fixture's idle mask `$06` | [`WaterlooFixture`](ieee/fixture.h), [`waterloo_ieee_init_case`](ieee/waterloo_rom_test.cpp) | [Binary-derived C-ROM navigation](https://github.com/prachwal/personal-004/blob/main/docs/pet/disassembly/waterloo-c000-dfff.asm) |
-| ATN assertion and release | Waterloo `970019-12`, PIA2 and VIA | Same pinned binary, ATNDown `$C14F` and ATNUp `$C16E` | ATNDown returns with masked VIA ORB `$02` and PIA2 CA2 mode set. ATNUp releases ATN after the explicit `$02` ORB precondition | [`waterloo_atn_down_case` and `waterloo_atn_up_case`](ieee/waterloo_rom_test.cpp) | Reachable callers and archived labels in the [entry ledger](../../.github/instructions/ieee.instructions.md#revision-12-ieee-routine-map) |
+| ATN assertion and release | Waterloo `970019-12`, PIA2 and VIA | Same pinned binary, ATNDown `$C14F` and ATNUp `$C16E` | ATNDown returns with masked VIA ORB `$02` and PIA2 CA2 mode set. ATNUp releases ATN after the explicit `$02` ORB precondition | [`waterloo_atn_down_case` and `waterloo_atn_up_case`](ieee/waterloo_rom_test.cpp) | Reachable callers and archived labels in the [entry ledger](../../docs/dev/PET/ieee-waterloo-rom.md#revision-12-ieee-routine-map) |
 | EOI assertion and release | Waterloo `970019-12`, PIA1 CA2 | Same pinned binary, EOIDown `$C176` clears CRA bit 3 and EOIUp `$C17E` sets it | EOIDown returns with C2 mode cleared. The paired calls preserve the intermediate RAM marker and return with C2 mode set | [`waterloo_eoi_cases`](ieee/waterloo_rom_test.cpp) | [Binary-derived C-ROM navigation](https://github.com/prachwal/personal-004/blob/main/docs/pet/disassembly/waterloo-c000-dfff.asm) and the PIA model's control-bit definitions |
 | Absent-device output | Waterloo revision-12 A/C ROMs | [Pinned A-ROM binary](https://www.zimmers.net/anonftp/pub/cbm/firmware/computers/pet/SuperPET/waterloo-a000-bfff.970018-12.bin), `$BE6F` branches through `$BE90`; `$BE96` targets `$BEE4`, setting active-block status 3. `$B653` also sets global status | Both block status and global `$006A` equal 3, with no DAV/wire/FIFO bytes. Fetch `$BE90`, not timeout call `$BEE1` | `Waterloo_BE6F_absent_device` runs serviced native code and checks both statuses, instruction fetches and empty transport | Revision-12 ledger and independently observed physical IEEE wire |
 | Serviced native REL position and read | Waterloo revision-12 controller, selected 4040 target | Same A-ROM binary, `$BF98` sends `50 62 03 00 00`, with EOI on final position byte, then UNLISTEN. Selected 4040 `record` treats position 0 as byte 1 | Serviced native OPEN, BF98 and input return exactly `$05,$06`, with EOI only on the second byte and no block error. IDLE dispatch occurs after UNLISTEN's ATN release | `Waterloo_BF98_REL_position` checks actual record effects, per-byte EOI, consumed RX and independent wire framing | Selected drive RECORD source plus independent physical-SPI and DAV-edge observations |
@@ -1398,8 +1400,6 @@ Remove invalid stimulus before releasing reset. A zero-cycle tick does not
 recover the clock.
 Reset does not override normal SRAM or FPGA bus resolution, so SPI memory
 inspection remains available while either reset driver holds the CPU.
-Only an unsupported VIA shift-register read canceled by reset is treated as
-undriven data instead of rejecting recovery.
 
 Use `drive_physical_cpu`, external reset/interrupt setters, and
 `raw_stimulus(callback)` for pin-level setup. Raw edits commit only after
@@ -1510,8 +1510,19 @@ PIA/VIA control and GPIO pin encodings must also match (checked at compile time)
 edge polarities, interrupt flags/enables, and fixed/handshake/pulse C2 outputs.
 `Via6522` models unlatched GPIO, T1 one-shot/free-running timers, timed or
 PB6-counted T2, IFR/IER, control-input interrupts, and fixed/handshake C2
-outputs. VIA shift-register accesses, input latching, PB7 timer output, and C2
-pulse-output modes throw before changing device state or write observations.
+outputs. The project-owned adapter also models SR storage, external input with
+SR interrupts disabled, and mode 4 (T2 free-running, MSB-first output on CB2).
+The serial clock toggles every `T2LL + 2` PHI2 cycles, with data updated one
+PHI2 after its falling edge. The byte recirculates without an SR interrupt.
+SR accesses do not restart an active divider, low-latch changes apply at reload,
+and reset disables shifting while retaining SR data. Serial outputs own CB1/CB2
+independently of PCR and external levels. T2 still borrows into its high byte
+and raises its one-shot interrupt. These contracts follow the
+[R6522 datasheet](https://archive.org/details/R6522_Versatile_Interface_Adapter_VIA_Data_Sheet),
+SR modes 0/4 and Figures 20, 25 and 31f.
+Other active shift modes, simultaneous serial/PB6 counting, input latching,
+PB7 timer output, and C2 pulse-output modes throw before changing device state
+or write observations.
 These are digital models, not analog loading or propagation-delay models.
 T2 pulse counting observes the resolved PB6 pin: DDR selects the external
 input or output latch. External transitions cannot count while PB6 is driven
@@ -1757,7 +1768,7 @@ allowed, and all physical SRAM banks are available.
 
 ```cpp
 system.load_rom("custom.bin", econopet::SramAddress{0xc000}, 4096);
-system.load_rom_set(System::RomSet::Upgrade, "/local/media/roms",
+system.load_rom_set(System::RomSet::Upgrade, "/local/media/rom",
                     System::FixtureOverlap::Replace);
 ```
 
@@ -1765,7 +1776,7 @@ Supported complete manifests and revision entry metadata are declared in
 [`roms.h`](roms.h). Each immutable descriptor binds metadata to static image
 arrays. `images(set)` returns a read-only span with static lifetime rather
 than allocating a container. The directory-free `load_rom_set(set)` resolves
-`$ECONOPET_MEDIA_DIR/roms` only when called, never during test discovery.
+`$ECONOPET_MEDIA_DIR/rom` only when called, never during test discovery.
 Synthetic loader tests require no ROM media. Pure manifest and complete
 routine-entry checks in [`rom_catalog_test.cpp`](rom_catalog_test.cpp) run in
 the host target with `BUILD_BOARD_TESTS=OFF`, without Verilator. Both supported
@@ -1863,7 +1874,7 @@ Use `WaterlooBudget` for native setup (one million system cycles). The ROM's
 128-byte hook-clear loop alone exceeds the former 100000-cycle fixture budget.
 
 Set `ECONOPET_MEDIA_DIR` to a local directory containing the catalog's exact
-`roms/` files before running ROM fixture tests. Media is never read during
+`rom/` files before running ROM fixture tests. Media is never read during
 GoogleTest discovery. Host tests and firmware-session tests need no ROM media.
 The fixture tests execute both supported PET editors, Waterloo's hook clear and
 IEEEInit, and native Waterloo UNTALK. The latter verifies native hook dispatch
@@ -1872,10 +1883,10 @@ do not establish full disk-drive compatibility.
 
 | Behavior | Target peripheral/ROM | Primary source and routine | Required observable result | EconoPET code and test | Corroboration |
 |----------|-----------------------|----------------------------|----------------------------|------------------------|---------------|
-| Callable revision binding | PET KERNAL `901465-03` and `901465-22`, Waterloo revision 12 | [Exact routine ledger](../../.github/instructions/ieee.instructions.md) and pinned installed binaries | CIOUT is available in both PET revisions, TRANS1 only in ROM 4. Wrong revisions are rejected, byte patches preserve declared identity | [`routine`](ieee/fixture.h), [`ResolvesEntriesAndRejectsUnsupportedRoutines`](ieee/fixture_test.cpp) | [PET symbol map](../../docs/dev/PET/memorymap-gen.csv), archived Waterloo labels cited by the ledger |
+| Callable revision binding | PET KERNAL `901465-03` and `901465-22`, Waterloo revision 12 | [PET ROM reference](../../docs/dev/PET/ieee-pet-rom.md), [Waterloo ROM reference](../../docs/dev/PET/ieee-waterloo-rom.md), and pinned installed binaries | CIOUT is available in both PET revisions, TRANS1 only in ROM 4. Wrong revisions are rejected, byte patches preserve declared identity | [`routine`](ieee/fixture.h), [`ResolvesEntriesAndRejectsUnsupportedRoutines`](ieee/fixture_test.cpp) | [PET symbol map](../../docs/dev/PET/memorymap-gen.csv), archived Waterloo labels cited by the reference |
 | Explicit PET initialization and file workspace | PET editor `901447-24` or `901447-29`, corresponding KERNAL | [CINT source](https://github.com/mist64/cbmsrc/blob/master/KERNAL_PET_4.0_1979-10-23/oa1src), pinned editor bytes and KERNAL FNLEN/FA/SA/FNADR accesses | CINT executes only on request. Harness then sets VIA ORB `$06`, DIO `$FF`, ST zero and literal file parameters with a little-endian pointer | [`init_ieee` and `file`](ieee/fixture.h), [`ExplicitSetupEmitsRealFileAndDeviceInstructions`](ieee/fixture_test.cpp) | [PET symbol map](../../docs/dev/PET/memorymap-gen.csv) identifies `$03FC` as BOB (IEEE timeout defeat), not an IRQ flag |
 | Explicit focused initialization | Waterloo `970019-12`, IEEEInit `$C188-$C1C7` | [Binary-derived navigation](https://github.com/prachwal/personal-004/blob/main/docs/pet/disassembly/waterloo-c000-dfff.asm), checked against pinned ROM bytes | `init_ieee_lines` emits one JSR `$C188`, preserves hooks and is never implicit on construction or resume | [`init_ieee_lines`](ieee/fixture.h), [`WaterlooFixtureFocusedSetupHasOneExplicitInitializerCall`](ieee/fixture_test.cpp), [`WaterlooFixtureFocusedInitializerPreservesHooks`](ieee/fixture_test.cpp) | [Waterloo investigation guide](https://github.com/prachwal/personal-004/blob/main/docs/pet/waterloo-investigation.md), IEEE ledger's `sysioini` call site |
-| Native I/O hook dispatch and UNTALK | Waterloo revision 12, `970034-12` and `970019-12` | Pinned `$E76B` dispatcher and `$E77A-$E791` clear loop, `$C13C` UNTALK. [E-ROM navigation](https://github.com/prachwal/personal-004/blob/main/docs/pet/disassembly/waterloo-e000-ffff.asm) checked against MD5 `c03098d26dbb1a23737d3286f264bc97` | Clear exactly `$0580-$05FF` before IEEEInit. Native dispatch returns instead of following `$EAEA`, and UNTALK sends `$5F` under ATN without EOI | [`init_ieee` and `waterloo_layout`](ieee/fixture.h), [`WaterlooFixtureNativeHooksPermitRealUntalkTransport`](ieee/fixture_test.cpp) | [Repository ROM ledger](../../.github/instructions/ieee.instructions.md), Waterloo `sysioini` hook-clear call and investigation guide |
+| Native I/O hook dispatch and UNTALK | Waterloo revision 12, `970034-12` and `970019-12` | Pinned `$E76B` dispatcher and `$E77A-$E791` clear loop, `$C13C` UNTALK. [E-ROM navigation](https://github.com/prachwal/personal-004/blob/main/docs/pet/disassembly/waterloo-e000-ffff.asm) checked against MD5 `c03098d26dbb1a23737d3286f264bc97` | Clear exactly `$0580-$05FF` before IEEEInit. Native dispatch returns instead of following `$EAEA`, and UNTALK sends `$5F` under ATN without EOI | [`init_ieee` and `waterloo_layout`](ieee/fixture.h), [`WaterlooFixtureNativeHooksPermitRealUntalkTransport`](ieee/fixture_test.cpp) | [Waterloo ROM reference](../../docs/dev/PET/ieee-waterloo-rom.md), Waterloo `sysioini` hook-clear call and investigation guide |
 | Prepared Waterloo transport fields | Waterloo revision 12, LISTEN `$C072`, OPEN `$BCD0`, REL OPEN `$BD51`, CLOSE `$BD11` | Pinned binaries and [A-ROM](https://github.com/prachwal/personal-004/blob/main/docs/pet/disassembly/waterloo-a000-bfff.asm)/[C-ROM](https://github.com/prachwal/personal-004/blob/main/docs/pet/disassembly/waterloo-c000-dfff.asm) navigation | Active parameter pointer at `$02`, cursor at `$68`, device/channel at block+9/+10. Block+5 is a record-size word, block+12 uses disk mask `$40` (not record length) | [`WaterlooWorkspace` and `file`](ieee/fixture.h), [`WaterlooFixtureProgramOwnsCpuStackAndExplicitFileSetup`](ieee/fixture_test.cpp) | Ledger's parameter-block versus FCB calling contract and Waterloo investigation guide |
 
 ## Owned traces
@@ -2629,7 +2640,7 @@ to obtain elapsed cycles. Stream diagnostics include units.
 
 Use the production `cpu_type_t` from [`driver.h`](../../fw/src/driver.h) and
 `pet_video_type_t` and `pet_keyboard_model_t` from
-[`system_state.h`](../../fw/src/system_state.h) directly. Hardware CPU-selection
+[`system_state.h`](../../fw/src/system/state.h) directly. Hardware CPU-selection
 APIs must reject `CPU_AUTO`, which is firmware policy, and reserved values.
 USB keymap files use
 business-first, graphics-second model order and firmware indexes them directly
