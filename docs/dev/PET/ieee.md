@@ -52,8 +52,20 @@ IFC is tied to RESB
 
 ### Virtual drive reset, physical bus isolation, and status
 
-When any virtual IEEE-488 unit (8-11) has mounted media, EconoPET isolates the
-external IEEE-488 connector while preserving physical cassette and keyboard I/O:
+When any virtual IEEE-488 unit (8-11) has mounted media, EconoPET selectively
+isolates external IEEE-488 traffic while preserving physical cassette and keyboard I/O.
+This is not complete electrical isolation: PIA1 CA2 (`EOI_OUT`) still drives
+connector EOI, IFC remains tied to RESB, and REN remains asserted. Virtual
+transfers can therefore toggle physical EOI even while ATN/DAV are parked.
+
+Physical parking, external-session retirement, hand-back, and non-IEEE VIA
+direction synchronization are owned by `fw/src/ieee/ieee_io.c`. Reset and menu
+resume call distinct operations so a hot transition preserves snooped cassette
+latches and directions rather than installing reset defaults. Menu suspension
+already interrupts timing-sensitive cassette transfers, which are not guaranteed
+to resume intact.
+
+The isolation sequence is:
 
 - While the CPU is halted during `pet_reset()` (after `RESB`/`IFC` has already
   reset external peripherals) or menu `system_restore()` (where firmware first
@@ -63,9 +75,10 @@ external IEEE-488 connector while preserving physical cassette and keyboard I/O:
   (`DIO_OUT`, `NDAC_OUT`, `DAV_OUT`) as inputs over the I/O bridge, keeping the
   external `SN74LS07` open-collector drivers held off.
   `PIA1 CRA` (`$E811`) continues to pass through so keyboard row selection and
-  cassette #1 read IRQs work normally (with external peripherals unaddressed and
-  `ATN`/`DAV` held released, any `EOI_OUT` transitions on `PIA1 CA2` are ignored
-  by IEEE-488 listeners). Ejecting all virtual drives in the menu restores
+  cassette #1 read IRQs work normally. When retirement succeeds, external
+  peripherals are unaddressed and `ATN`/`DAV` are held released, so IEEE-488
+  listeners ignore `EOI_OUT` transitions on `PIA1 CA2`.
+  Ejecting all virtual drives in the menu restores
   physical `PIA2` and `VIA` registers from `ieee.sv`'s snooped guest shadow
   registers (`$70008` through `$7000F`) so external IEEE-488 peripherals resume
   without rebooting. Reset parking leaves physical `VIA DDRB` at `$00` (so
