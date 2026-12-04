@@ -5,6 +5,7 @@
 #include "roms.h"
 
 #include "diag/log/log.h"
+#include "display/display.h"
 #include "driver.h"
 #include "fatal.h"
 #include "hardware_contract.h"
@@ -28,22 +29,34 @@ const uint8_t* const p_video_font_400 = rom_chars_e800 + 0x400;
 #define CHAR_ROM_SRAM_ADDRESS ECONOPET_WB_BRAM_BASE_ADDR
 #define CHAR_ROM_SRAM_SIZE (1u << ECONOPET_BRAM_ADDR_WIDTH)
 #define MENU_ROM_TIMEOUT_US 2000000u
+#define MENU_ROM_POLL_US 1000u
 
 static uint8_t custom_char_rom[CHAR_ROM_SRAM_SIZE];
 
-void menu_rom_wait(void (*service)(void)) {
-    const uint64_t start = time_us_64();
-    uint8_t marker;
-    while ((marker = spi_read_once(MENU_ROM_COMPLETION_ADDRESS)) != MENU_ROM_COMPLETION_VALUE) {
+/** Poll MENU_ROM_STAGE_ADDRESS until stage <= observed <= DONE or MENU_ROM_TIMEOUT_US elapses from start. */
+static bool wait_menu_rom_stage(const menu_rom_stage_t stage, const uint64_t start,
+                                void (*service)(void)) {
+    uint8_t observed;
+
+    // The caller initializes MENU_ROM_STAGE_ADDRESS before polling. Requiring
+    // observed to stay within [stage, MENU_ROM_STAGE_DONE] guards against SRAM
+    // read faults (such as 0xFF on an unseated or dead bus).
+    while ((observed = spi_read_once(MENU_ROM_STAGE_ADDRESS)) < (uint8_t)stage ||
+           observed > (uint8_t)MENU_ROM_STAGE_DONE) {
         if (time_us_64() - start >= MENU_ROM_TIMEOUT_US) {
-            log_warn("ROM timeout: marker=%02X", marker);
+            log_warn("ROM timeout: stage=%02X (expected >=%02X)", observed, (unsigned int)stage);
             log_warn("ROM CPU=%02X select=%02X status=%02X", (unsigned int)get_cpu(),
                      spi_read_at(ECONOPET_WB_CPU_SEL_ADDR), spi_read_at(ECONOPET_WB_STATUS_ADDR));
             log_warn("ROM breakpoint address=$%04X", bp_hit_addr());
-            fatal("diagnostic ROM did not complete (marker $%02X)", marker);
+            return false;
         }
-        service();
+        if (service != NULL) {
+            service();
+        } else {
+            sleep_us(MENU_ROM_POLL_US);
+        }
     }
+    return true;
 }
 
 void roms_refresh_char_rom(void) {
@@ -67,7 +80,8 @@ const uint8_t* roms_get_char_rom(video_text_mode_t mode) {
     return custom_char_rom + quadrant * 0x400;
 }
 
-void start_menu_rom(menu_rom_boot_reason_t reason) {
+/** Load menu.rom into SRAM, point the reset vector at reason, and reset the soft 6502. */
+static void start_menu_rom(menu_rom_boot_reason_t reason) {
     vet(reason < 2, "Menu ROM boot reason out of range: %d", reason);
     log_info("diagnostic ROM: %s", reason == MENU_ROM_BOOT_NORMAL ? "startup" : "fatal tune");
 
@@ -93,6 +107,30 @@ void start_menu_rom(menu_rom_boot_reason_t reason) {
     spi_write_at(0xFFFC, reset_vector & 0xFF);         // Low byte
     spi_write_at(0xFFFD, (reset_vector >> 8) & 0xFF);  // High byte
 
-    spi_write_at(MENU_ROM_COMPLETION_ADDRESS, 0);
+    spi_write_at(MENU_ROM_STAGE_ADDRESS, MENU_ROM_STAGE_RESET);
     pet_reset();
+}
+
+bool menu_rom_try_run(const menu_rom_boot_reason_t reason, void (*service)(void)) {
+    start_menu_rom(reason);
+    const uint64_t start = time_us_64();
+
+    // Wait for init_io before restoring DIP-selected 50/60 Hz CRTC defaults so menu.rom's
+    // fixed CRTC table does not overwrite them.
+    if (!wait_menu_rom_stage(MENU_ROM_STAGE_INIT, start, service)) {
+        set_cpu(CPU_HALT);
+        display_reset_crtc();
+        return false;
+    }
+
+    display_reset_crtc();
+
+    const bool completed = wait_menu_rom_stage(MENU_ROM_STAGE_DONE, start, service);
+    set_cpu(CPU_HALT);
+    return completed;
+}
+
+void menu_rom_run(const menu_rom_boot_reason_t reason, void (*service)(void)) {
+    const bool ok = menu_rom_try_run(reason, service);
+    vet(ok, "menu_rom_run(): ROM timed out");
 }

@@ -357,8 +357,8 @@ void menu_boot(void) {
 
     tape_deinit();
     display_clear();
-    start_menu_rom(MENU_ROM_BOOT_NORMAL);
-    menu_rom_wait(menu_prepare_service);
+    menu_rom_run(MENU_ROM_BOOT_NORMAL, menu_prepare_service);
+
     if (!system_suspend()) {
         fatal("could not suspend boot system for menu");
     }

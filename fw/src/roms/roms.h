@@ -6,8 +6,17 @@
 #include "system/state.h"
 
 #define MENU_ROM_START_ADDRESS 0xFF00
-#define MENU_ROM_COMPLETION_ADDRESS 0x0200u
-#define MENU_ROM_COMPLETION_VALUE 0xa5u
+#define MENU_ROM_STAGE_ADDRESS 0x0200u
+
+/**
+ * Monotonically increasing progress stages published by menu.rom at
+ * MENU_ROM_STAGE_ADDRESS (cleared to MENU_ROM_STAGE_RESET by start_menu_rom()).
+ */
+typedef enum {
+    MENU_ROM_STAGE_RESET = 0,
+    MENU_ROM_STAGE_INIT  = 1,
+    MENU_ROM_STAGE_DONE  = 2,
+} menu_rom_stage_t;
 
 extern const uint8_t rom_chars_e800[0x800];
 extern const uint8_t* const p_video_font_000;
@@ -32,6 +41,17 @@ typedef enum {
     /* 1: */ MENU_ROM_BOOT_ERROR  = 1,
 } menu_rom_boot_reason_t;
 
-void start_menu_rom(menu_rom_boot_reason_t reason);
-/** Service firmware until the diagnostic ROM finishes initialization or its tune. */
-void menu_rom_wait(void (*service)(void));
+/**
+ * Boot menu.rom, restore DIP-selected 50/60 Hz CRTC defaults once init_io
+ * publishes MENU_ROM_STAGE_INIT, and wait for MENU_ROM_STAGE_DONE.
+ * Calls service() while polling when non-NULL; otherwise sleeps briefly between polls.
+ * Returns true if both stages completed before the deadline, or false on timeout
+ * without calling fatal().
+ */
+bool menu_rom_try_run(menu_rom_boot_reason_t reason, void (*service)(void));
+
+/**
+ * Boot menu.rom, restore DIP-selected 50/60 Hz CRTC defaults after init_io,
+ * and wait for completion, aborting via fatal() if either stage times out.
+ */
+void menu_rom_run(menu_rom_boot_reason_t reason, void (*service)(void));

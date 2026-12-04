@@ -3,8 +3,11 @@
 
 .include  "pet.inc"
 
-DIAGNOSTIC_COMPLETION := $0200
-DIAGNOSTIC_DONE       := $A5
+; $0200 is the first scratch RAM byte above zero page ($0000-$00FF) and the
+; 6502 stack ($0100-$01FF). Must match MENU_ROM_STAGE_ADDRESS in fw/src/roms/roms.h.
+MENU_ROM_STAGE_ADDRESS := $0200
+MENU_ROM_STAGE_INIT    := $01   ; I/O and CRTC initialization complete
+MENU_ROM_STAGE_DONE    := $02   ; Boot tune finished and ROM is idle
 
 .segment "CODE"
 
@@ -93,10 +96,49 @@ notes:
         .byte $A7, $A7, $EC, $EC, $00
 .endproc
 
-; Select lowercase before other initialization so firmware can display promptly.
 .proc init_io
+        ; Note that we select lowercase before other initialization to the minimize
+        ; period where firmware may display with incorrect character set.
+
+        ; VIA PCR ($E84C) - From: https://www.zimmers.net/anonftp/pub/cbm/maps/PETio.txt
+        ;
+        ; 7-5 CB2 control
+        ;     7  direction
+        ;         1 = output
+        ;         1 0 = do handshake
+        ;         1 0 0 = on write
+        ;         1 0 1 = pulse?
+        ;         1 1 = manual CB2 control
+        ;         1 1 0 = CB1 low
+        ;         1 1 1 = CB1 high
+        ;         0 = input
+        ;         0 0 x = Active low:  1->0
+        ;         0 1 x = Active high: 0->1
+        ;         0 x 0 = Clear Interrupt condition on write of 1 in IFR or r/w of ORB
+        ;         0 x 1 = Clear Interrupt condition on write of 1 in IFR only
+        ;     4   CB1 control
+        ;         0 = active transition low
+        ;         1 = active transition high
+        ; 3-1 CA2 control (similar to CB2 control)
+        ;     3  direction
+        ;         1 = output
+        ;         1 0 = do handshake
+        ;         1 0 0 = on read
+        ;         1 0 1 = pulse
+        ;         1 1 = manual CA2 control
+        ;         1 1 0 = CA1 low
+        ;         1 1 1 = CA1 high
+        ;         0 = input
+        ;         0 0 x = Active low:  1->0
+        ;         0 1 x = Active high: 0->1
+        ;         0 x 0 = Clear Interrupt condition on write of 1 in IFR or r/w of ORB
+        ;         0 x 1 = Clear Interrupt condition on write of 1 in IFR only
+        ;     0   CA1 control
+        ;         0 = active transition low
+        ;         1 = active transition high
         LDA #$0E                    ; CA2 Graphic out=1 (Lower)
         STA VIA_PCR
+
         ; After reset, PIA data direction registers default to input mode (all bits 0),
         ; and control registers have bit 2 set (DDR access mode enabled).
 
@@ -141,42 +183,9 @@ notes:
         STX VIA_SR   ; VIA SR
         STX VIA_CR   ; VIA ACR
 
-        ; From: https://www.zimmers.net/anonftp/pub/cbm/maps/PETio.txt
-        ;
-        ; 7-5 CB2 control
-        ;     7  direction
-        ;         1 = output
-        ;         1 0 = do handshake
-        ;         1 0 0 = on write
-        ;         1 0 1 = pulse?
-        ;         1 1 = manual CB2 control
-        ;         1 1 0 = CB1 low
-        ;         1 1 1 = CB1 high
-        ;         0 = input
-        ;         0 0 x = Active low:  1->0
-        ;         0 1 x = Active high: 0->1
-        ;         0 x 0 = Clear Interrupt condition on write of 1 in IFR or r/w of ORB
-        ;         0 x 1 = Clear Interrupt condition on write of 1 in IFR only
-        ;     4   CB1 control
-        ;         0 = active transition low
-        ;         1 = active transition high
-        ; 3-1 CA2 control (similar to CB2 control)
-        ;     3  direction
-        ;         1 = output
-        ;         1 0 = do handshake
-        ;         1 0 0 = on read
-        ;         1 0 1 = pulse
-        ;         1 1 = manual CA2 control
-        ;         1 1 0 = CA1 low
-        ;         1 1 1 = CA1 high
-        ;         0 = input
-        ;         0 0 x = Active low:  1->0
-        ;         0 1 x = Active high: 0->1
-        ;         0 x 0 = Clear Interrupt condition on write of 1 in IFR or r/w of ORB
-        ;         0 x 1 = Clear Interrupt condition on write of 1 in IFR only
-        ;     0   CA1 control
-        ;         0 = active transition low
-        ;         1 = active transition high
+        ; Initialize the CRTC here as a safeguard to reduce the risk of CRT collapse or burn-in.
+        ; Under normal conditions, firmware updates the CRTC registers on menu entry to match
+        ; the 50/60 Hz DIP switch.
 
         LDY #$0E                    ; Start at the first byte of crtc_table
      foreach_in_crtc_table:
@@ -185,17 +194,23 @@ notes:
         STA $E881                   ; Store A to the CRTC register
         DEY                         ; Increment Y to move to the next byte
         BPL foreach_in_crtc_table   ; Branch if X >= 0 (loop until all bytes are processed)
+
+        LDA #MENU_ROM_STAGE_INIT
+        STA MENU_ROM_STAGE_ADDRESS
         RTS
 
+    ; Default to 50 Hz as the safer fallback: 50 Hz is known to display
+    ; correctly on 60 Hz models, while 60 Hz has not been tested on 50 Hz models.
     crtc_table:
-        .byte $31, $28, $29, $0F, $28, $05, $19, $21
+        ; 50 Hz 40-column CRTC table (edit-4-40-n-50Hz.901498-01).
+        .byte $31, $28, $29, $0F, $31, $00, $19, $25
         .byte $00, $07, $00, $00, $10, $00, $00, $00
         .byte $00
 .endproc
 
 .proc diagnostic_done
-        LDA #DIAGNOSTIC_DONE
-        STA DIAGNOSTIC_COMPLETION
+        LDA #MENU_ROM_STAGE_DONE
+        STA MENU_ROM_STAGE_ADDRESS
     idle:
         JMP idle
 .endproc
