@@ -109,7 +109,7 @@ static void prepare_guest(void) {
 /** Complete each diagnostic-ROM phase and publish the charset handoff. */
 static void complete_boot_rom(void) {
     ++boot_rom_completions;
-    spi_write_at(MENU_ROM_COMPLETION_ADDRESS, MENU_ROM_COMPLETION_VALUE);
+    spi_write_at(MENU_ROM_STAGE_ADDRESS, MENU_ROM_STAGE_DONE);
     input_routing_request((input_system_request_t){
         .source = INPUT_SOURCE_BUTTON,
         .action = input_system_request_reset,

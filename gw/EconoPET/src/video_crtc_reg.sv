@@ -49,7 +49,10 @@ module video_crtc_reg (
             r[i] = 8'h00;
         end
 
-        // 40-column 50 Hz 12" upper/graphics power-on state (edit-4-40-n-50Hz.901498-01)
+        // Default to 50 Hz as the safer fallback: 50 Hz is known to display
+        // correctly on 60 Hz models, while 60 Hz has not been tested on 50 Hz models.
+        //
+        // 50 Hz 40-column CRTC table (edit-4-40-n-50Hz.901498-01).
         r[CRTC_R0_H_TOTAL]           = 8'h31;
         r[CRTC_R1_H_DISPLAYED]       = 8'h28;
         r[CRTC_R2_H_SYNC_POS]        = 8'h29;
