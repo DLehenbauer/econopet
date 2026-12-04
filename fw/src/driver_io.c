@@ -4,6 +4,7 @@
 #include "pch.h"
 #include "driver.h"
 
+#include "diag/log/log.h"
 #include "fatal.h"
 #include "system/state.h"
 
@@ -42,12 +43,29 @@ cpu_state_t get_cpu(void) { return (cpu_state_t)(spi_read_at(ECONOPET_WB_CPU_ADD
 
 /** Select which CPU core owns the PET bus and clear SuperPET I/O decode (stock PET mode). */
 void set_cpu_type(const cpu_type_t cpu) {
-    spi_write_at(ECONOPET_WB_CPU_SEL_ADDR, (uint8_t)cpu);
+    set_cpu_type_machine(cpu, false);
 }
 
 /** Select which CPU core owns the PET bus alongside optional SuperPET I/O decode. */
 void set_cpu_type_machine(const cpu_type_t cpu, const bool superpet_io) {
     spi_write_at(ECONOPET_WB_CPU_SEL_ADDR, (uint8_t)cpu | (superpet_io ? ECONOPET_CPU_SEL_SUPERPET_IO_MASK : 0u));
+
+    const char* name;
+    switch (cpu) {
+    case CPU_PHYS_6502:
+        name = "physical 6502";
+        break;
+    case CPU_SOFT_6502:
+        name = "soft 6502";
+        break;
+    default:
+        vet(cpu == CPU_SOFT_6809, "Invalid CPU type: %u", (unsigned int)cpu);
+        name = "soft 6809";
+        break;
+    }
+
+    log_info("CPU select: %s (%u), SuperPET I/O flag: %s",
+             name, (unsigned int)cpu, superpet_io ? "on" : "off");
 }
 
 /** Read the latched 16-bit address where the FPGA halted on an STP opcode fetch. */

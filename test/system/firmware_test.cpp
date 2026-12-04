@@ -60,6 +60,31 @@ class SpiCapture {
 };
 } // namespace
 
+// Both firmware selection APIs must write the FPGA and report the requested routing.
+TEST_F(FirmwareTest, CpuSelectionApisLogAndConfigureFpga) {
+    testing::internal::CaptureStderr();
+    set_cpu_type_machine(CPU_SOFT_6809, true);
+    const auto soft6809_log = testing::internal::GetCapturedStderr();
+    EXPECT_EQ(soft6809_log, "CPU select: soft 6809 (1), SuperPET I/O flag: on\n");
+    EXPECT_EQ(system.snapshot().cpu_selection_o, ECONOPET_CPU_SEL_SOFT_6809);
+    EXPECT_EQ(spi_read_at(ECONOPET_WB_CPU_SEL_ADDR),
+              ECONOPET_CPU_SEL_SOFT_6809 | ECONOPET_CPU_SEL_SUPERPET_IO_MASK);
+
+    testing::internal::CaptureStderr();
+    set_cpu_type(CPU_SOFT_6502);
+    const auto soft6502_log = testing::internal::GetCapturedStderr();
+    EXPECT_EQ(soft6502_log, "CPU select: soft 6502 (2), SuperPET I/O flag: off\n");
+    EXPECT_EQ(system.snapshot().cpu_selection_o, ECONOPET_CPU_SEL_SOFT_6502);
+    EXPECT_EQ(spi_read_at(ECONOPET_WB_CPU_SEL_ADDR), ECONOPET_CPU_SEL_SOFT_6502);
+
+    testing::internal::CaptureStderr();
+    set_cpu_type_machine(CPU_PHYS_6502, false);
+    const auto physical_log = testing::internal::GetCapturedStderr();
+    EXPECT_EQ(physical_log, "CPU select: physical 6502 (0), SuperPET I/O flag: off\n");
+    EXPECT_EQ(system.snapshot().cpu_selection_o, ECONOPET_CPU_SEL_PHYS_6502);
+    EXPECT_EQ(spi_read_at(ECONOPET_WB_CPU_SEL_ADDR), ECONOPET_CPU_SEL_PHYS_6502);
+}
+
 // A firmware pipeline drain must select exactly one physical register, even at aliases/edges.
 TEST_F(FirmwareTest, SingleEffectReadNeverSelectsAnAdjacentPhysicalRegister) {
     system.cpu(CPU_SOFT_6502).prepare();
