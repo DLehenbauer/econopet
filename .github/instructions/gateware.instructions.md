@@ -47,6 +47,23 @@ Instructions for developing SystemVerilog gateware for the Efinix FPGA.
 | `wbc_` | Wishbone controller signals | `wbc_addr_o` |
 | `wbp_` | Wishbone peripheral signals | `wbp_addr_i` |
 
+### Internal Interconnect Prefixes (`main.sv`)
+
+| Prefix | Meaning | Example |
+|--------|---------|---------|
+| `timing_` | Raw CPU bus-cycle strobes from `timing.sv` (ungated) | `timing_cpu_be`, `timing_data_strobe` |
+| `phys_` | Physical W65C02S socket-only signals | `phys_cpu_be` |
+| `cpu_` | Unified active-CPU view across physical 6502, soft 6502, and soft 6809 | `cpu_addr`, `cpu_be`, `cpu_rdata_q`, `cpu_bus_data_q` |
+| `dec_` | Decoded outputs of `address_decoding.sv` | `dec_ram_en`, `dec_pia1_en`, `dec_a15` |
+| `wb_ram_` | Wishbone-to-RAM controller (`ram.sv`) system-bus side | `wb_ram_addr`, `wb_ram_oe`, `wb_ram_we` |
+| `wb_io_` | Wishbone-to-I/O controller (`io_controller.sv`) system-bus side | `wb_io_reserve`, `wb_io_bus_own`, `wb_io_oe` |
+
+Signals marked with `(* syn_preserve = "true" *)` or `(* syn_keep = "true" *)` may
+be renamed, provided all corresponding references are updated in lockstep
+(especially `gw/EconoPET/EconoPET.sdc`, hierarchical testbench references under
+`gw/EconoPET/sim/`, and `gw/EconoPET/EconoPET.peri.xml` if a top-level port name
+changes).
+
 ### SPI Signal Names
 
 For SPI signals specifically, follow the [OSHWA resolution](https://oshwa.org/resources/a-resolution-to-redefine-spi-signal-names/):

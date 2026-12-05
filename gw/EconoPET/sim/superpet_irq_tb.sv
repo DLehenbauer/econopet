@@ -175,7 +175,7 @@ module superpet_irq_tb;
     logic prev_fff8 = 0;
     always_ff @(posedge sys_clock) begin
         logic now_fff8;
-        now_fff8 = top.main.cpu6809_be && (top.main.active_cpu_addr == 16'hFFF8) && !top.main.active_cpu_we;
+        now_fff8 = top.main.cpu6809_be && (top.main.cpu_addr == 16'hFFF8) && !top.main.cpu_we;
         if (now_fff8 && !prev_fff8) vector_fetches <= vector_fetches + 1;
         prev_fff8 <= now_fff8;
     end
