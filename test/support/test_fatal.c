@@ -10,6 +10,18 @@
 
 #include "fatal.h"
 
+#if defined(__SANITIZE_ADDRESS__)
+// Provide strict ASan/LSan/UBSan defaults for direct binary and debugger runs,
+// matching ECONOPET_HOST_SANITIZER_ENV in cmake/HostSanitizers.cmake.
+const char* __asan_default_options(void) {
+    return "strict_string_checks=1:check_initialization_order=1:detect_leaks=1:allocator_may_return_null=1";
+}
+
+const char* __ubsan_default_options(void) {
+    return "halt_on_error=1:print_stacktrace=1";
+}
+#endif
+
 #define TEST_FATAL_MESSAGE_CAPACITY 2048
 
 static const char* expected_fatal_substring;

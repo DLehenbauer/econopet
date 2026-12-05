@@ -42,6 +42,7 @@ static void setup(void) {
 }
 
 static void teardown(void) {
+    ieee_drive_unmount_all();
     test_clear_files();
 }
 

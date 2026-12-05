@@ -19,7 +19,7 @@ linked into tests.
 | Code being compiled | Configuration | Required settings |
 | --- | --- | --- |
 | Production code for deployment | `RelWithDebInfo` | Keep debug symbols and define `NDEBUG`. |
-| Test code, simulator integration, test frameworks, and their dependencies (including production sources compiled for tests) | `Debug` | Keep `NDEBUG` undefined so C/C++ assertions and debug-only checks remain active. |
+| Test code, simulator integration, test frameworks, and their dependencies (including production sources compiled for tests) | `Debug` | Keep `NDEBUG` undefined so C/C++ assertions and debug-only checks remain active. Enable ASan + LSan + UBSan by default for all non-Verilated host test targets via `cmake/HostSanitizers.cmake` (partitioned by directory scope; high-frequency cycle-accurate emulators like `rom_oracle_model` stay in their own unsanitized scope). |
 | Shared system-test Verilator model (`econopet_fpga_model`) | Fully optimized `RelWithDebInfo` | Use Verilator `-O3`, C++ `-O3`, native CPU tuning, and LTO. Preserve debug symbols and SV assertions. |
 | Standalone gateware testbench Verilator models and shared runtime | `RelWithDebInfo` (Verilator defaults) | Use default Verilator optimization, `-Os` for fast/runtime sources, `-O0` for slow sources, native CPU tuning, and no LTO. Preserve debug symbols and SV assertions. |
 

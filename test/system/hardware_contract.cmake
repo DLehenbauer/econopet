@@ -49,7 +49,7 @@ add_test(NAME system.HardwareContract.MatchesCommonPackage
         "-DCONTRACT_IMAGE=${HARDWARE_CONTRACT_IMAGE}"
         -P "${CMAKE_CURRENT_LIST_DIR}/hardware_contract/test.cmake")
 set_tests_properties(system.HardwareContract.MatchesCommonPackage PROPERTIES
-    LABELS "sys;system;host;contract" ENVIRONMENT "${ECONOPET_TEST_ENV}" TIMEOUT 60)
+    LABELS "sys;system;host;contract" ENVIRONMENT "${SYSTEM_HOST_TEST_ENV}" TIMEOUT 60)
 
 # Guard discovery against whitespace variations and unsupported macro forms.
 add_test(NAME system.HardwareContract.Discovery
