@@ -618,15 +618,16 @@ static void dos_corpus_build_layers(const dos_model_t model, const dos_corpus_ba
     backend_cmd_str(b, "C0:RELCP=0:REL17");
     backend_write_seq_file(b, (const uint8_t*)"@0:MULTI,S,W", 12u, 400u, 0x91u);
     backend_write_seq_file(b, (const uint8_t*)"0:RENAMED,S,A", 13u, 16u, 0xa2u);
-    // Lock directory entry 1 (`EXACT254`, at byte offset 34 in directory sector 1) via B-R/B-P/B-W.
+    // Lock directory entry 1 (`EXACT254`, at byte offset 34 in directory sector 1) via raw U1/B-P/U2
+    // so sector byte 0 (the directory's next-track link) is preserved intact.
     b->command(b->ctx, 3u, true, (const uint8_t*)"#", 1u);
     char bcmd[32];
-    (void)snprintf(bcmd, sizeof(bcmd), "B-R:3,0,%u,1", dir_trk);
+    (void)snprintf(bcmd, sizeof(bcmd), "U1:3,0,%u,1", dir_trk);
     backend_cmd_str(b, bcmd);
     backend_cmd_str(b, "B-P:3,34");
     const uint8_t locked_prg = 0xc2u;
     b->write_stream(b->ctx, 3u, &locked_prg, 1u);
-    (void)snprintf(bcmd, sizeof(bcmd), "B-W:3,0,%u,1", dir_trk);
+    (void)snprintf(bcmd, sizeof(bcmd), "U2:3,0,%u,1", dir_trk);
     backend_cmd_str(b, bcmd);
     b->close(b->ctx, 3u);
     backend_cmd_str(b, "B-A:0,1,0");
@@ -798,27 +799,27 @@ static const uint32_t VICE_LAYER_CRC32[3][DOS_LAYER_COUNT] = {
         0x505a6becu, /* L0: FORMAT */
         0xa776e405u, /* L1: FILES */
         0x051fb033u, /* L2: REL */
-        0xffef0cd1u, /* L3: MUTATE */
-        0x91c42235u, /* L4: SCRATCH_SPLAT */
-        0x5b7d2fbcu, /* L5: VALIDATE */
+        0xf9ba135du, /* L3: MUTATE */
+        0x2e329967u, /* L4: SCRATCH_SPLAT */
+        0x89fe2e08u, /* L5: VALIDATE */
     },
     /* DOS_MODEL_8050 (D80, 533248 bytes) */
     {
         0xe93a0bbbu, /* L0: FORMAT */
         0xb060ab41u, /* L1: FILES */
         0x12d2ef72u, /* L2: REL */
-        0xbdf598e8u, /* L3: MUTATE */
-        0x7b580c89u, /* L4: SCRATCH_SPLAT */
-        0x190f4467u, /* L5: VALIDATE */
+        0x3e1308c1u, /* L3: MUTATE */
+        0xded8a74au, /* L4: SCRATCH_SPLAT */
+        0x558af4b2u, /* L5: VALIDATE */
     },
     /* DOS_MODEL_8250 (D82, 1066496 bytes) */
     {
         0x1a8f6bbeu, /* L0: FORMAT */
         0xe64a3ec3u, /* L1: FILES */
         0x050646c1u, /* L2: REL */
-        0xc7ca09b3u, /* L3: MUTATE */
-        0xbe8d1e86u, /* L4: SCRATCH_SPLAT */
-        0xe5c78b8cu, /* L5: VALIDATE */
+        0x8a10708fu, /* L3: MUTATE */
+        0xd97df657u, /* L4: SCRATCH_SPLAT */
+        0xd9aeeb3au, /* L5: VALIDATE */
     },
 };
 
@@ -888,6 +889,18 @@ static void verify_model_corpus(const dos_model_t model) {
         ck_assert_msg(c_crc == vice_crc,
                       "VICE CRC-32 mismatch model=%u layer=%u (got=%08x expected=%08x)", model, l, c_crc, vice_crc);
         ck_assert_uint_eq(r_crc, vice_crc);
+    }
+
+    // Verify U1/U2 direct directory lock in L3..L5 preserved directory sector 1's next-track link
+    // and set the lock bit ($40) on EXACT254 (catching B-W byte-0 clobbering regressions).
+    const diskimage_type_t type = require_model_image_type(model);
+    const uint8_t dir_trk = model == DOS_MODEL_4040 ? 18u : 39u;
+    uint32_t dir1_off = 0u;
+    ck_assert(diskimage_sector_offset(type, dir_trk, 1u, &dir1_off));
+    for (unsigned int l = DOS_LAYER_MUTATE; l < DOS_LAYER_COUNT; ++l) {
+        ck_assert_uint_eq(c_layers[l][dir1_off], dir_trk);
+        const uint8_t* const exact_de = dos_corpus_find_dir_entry(c_layers[l], type, dir_trk, "EXACT254");
+        ck_assert_uint_eq(exact_de[0] & 0xc7u, 0xc2u);
     }
 
     for (unsigned int c = 0u; c < DOS_CORPUS_COUNT; ++c) {

@@ -23,10 +23,17 @@
 
 #include "target_diag_mailbox.h"
 
+#define KERNAL_ST   0x0096u
 #define KERNAL_FA   0x00D4u
+#define ST_ERR_MASK 0x83u /* Device not present ($80) | read/write timeout ($02/$01) */
 #define UNIT_FIRST  8u
 #define UNIT_COUNT  3u
 #define LAYER_COUNT 6u
+
+#define GOLDEN_ERR_NONE       0u
+#define GOLDEN_ERR_BAD_LAYER  1u
+#define GOLDEN_ERR_IEEE_ST    2u
+#define GOLDEN_ERR_DOS_STATUS 3u
 
 /* File-scope statics for efficient CC65 6502 code generation. */
 static unsigned char g_layer;
@@ -34,16 +41,41 @@ static unsigned char g_unit;
 static unsigned char g_dir_trk;
 static unsigned char g_is_8250;
 static unsigned char g_acptr_byte;
+static unsigned char g_error_id;
+static unsigned char g_error_expected;
+static unsigned char g_error_actual;
+static unsigned char g_error_slot;
 static unsigned char g_raw_buf[32];
 
 static const unsigned char UNIT_DIR_TRK[UNIT_COUNT] = {18u, 39u, 39u};
 static const unsigned char UNIT_IS_8250[UNIT_COUNT] = {0u, 0u, 1u};
+
+/* Record the first failure for publication via the diagnostic mailbox. */
+static void record_error(unsigned char id, unsigned char expected, unsigned char actual, unsigned char slot) {
+    if (g_error_id == GOLDEN_ERR_NONE) {
+        g_error_id = id;
+        g_error_expected = expected;
+        g_error_actual = actual;
+        g_error_slot = slot;
+    }
+}
+
+/* Check PET KERNAL IEEE status ($96) for timeout or device-not-present errors. */
+static void check_kernal_st(unsigned char dev) {
+    unsigned char st = PEEK(KERNAL_ST) & ST_ERR_MASK;
+    if (st != 0u) {
+        record_error(GOLDEN_ERR_IEEE_ST, 0u, st, (unsigned char)(dev - UNIT_FIRST));
+    }
+}
 
 /* Populate target-owned status fields and commit via the shared mailbox runtime. */
 static void publish_layer_state(unsigned char state, uint16_t completed, unsigned char phase, unsigned char slot) {
     target_status[TARGET_DIAG_OFF_STATE] = state;
     target_status[TARGET_DIAG_OFF_COMPLETED_LO] = (unsigned char)(completed & 0xFFu);
     target_status[TARGET_DIAG_OFF_COMPLETED_HI] = (unsigned char)(completed >> 8u);
+    target_status[TARGET_DIAG_OFF_DETAIL_ID] = g_error_id;
+    target_status[TARGET_DIAG_OFF_EXPECTED] = g_error_expected;
+    target_status[TARGET_DIAG_OFF_ACTUAL] = g_error_actual;
     target_status[TARGET_DIAG_OFF_PHASE] = phase;
     target_status[TARGET_DIAG_OFF_SLOT] = slot;
     target_diag_commit();
@@ -97,45 +129,75 @@ static unsigned char raw_byte(unsigned char b) {
     return b;
 }
 
-/* Drain the drive status channel until CR to guarantee the prior command has completed. */
-static void drain_status(unsigned char dev) {
+/* Drain the drive status channel until CR, checking KERNAL ST and DOS status code. */
+static void drain_status(unsigned char dev, unsigned char allow_power_on) {
     unsigned char b;
+    unsigned char idx = 0u;
+    unsigned char code = 0u;
+    POKE(KERNAL_ST, 0u);
     ieee_talk(dev);
     ieee_tksa(0x6Fu);
+    check_kernal_st(dev);
+    if (g_error_id != GOLDEN_ERR_NONE) {
+        ieee_untlk();
+        return;
+    }
     do {
         b = ieee_acptr();
+        check_kernal_st(dev);
+        if (g_error_id != GOLDEN_ERR_NONE) {
+            break;
+        }
+        if (idx < 2u && b >= '0' && b <= '9') {
+            code = (unsigned char)(code * 10u + (b - '0'));
+        }
+        if (idx < 64u) {
+            ++idx;
+        } else {
+            record_error(GOLDEN_ERR_DOS_STATUS, 0u, 0xFFu, (unsigned char)(dev - UNIT_FIRST));
+            break;
+        }
     } while (b != 0x0Du);
     ieee_untlk();
+    if (g_error_id == GOLDEN_ERR_NONE && code != 0u && code != 1u && !(allow_power_on && code == 73u)) {
+        record_error(GOLDEN_ERR_DOS_STATUS, 0u, code, (unsigned char)(dev - UNIT_FIRST));
+    }
 }
 
 /* Send an exact raw command or OPEN record on secondary address `sa` to `g_unit`. */
 static void send_cmd_raw(unsigned char sa, unsigned char is_open, const unsigned char* data, uint16_t len) {
     uint16_t i;
+    POKE(KERNAL_ST, 0u);
     ieee_listen(g_unit);
     ieee_second((unsigned char)((is_open ? 0xF0u : 0x60u) | (sa & 0x0Fu)));
     for (i = 0; i < len; ++i) {
         ieee_ciout(data[i]);
     }
     ieee_unlsn();
+    check_kernal_st(g_unit);
 }
 
 /* Send an uppercase ASCII command string on channel 15 to `g_unit`. */
 static void send_cmd_str(const char* s) {
     uint16_t i;
     uint16_t len = (uint16_t)strlen(s);
+    POKE(KERNAL_ST, 0u);
     ieee_listen(g_unit);
     ieee_second(0x6Fu);
     for (i = 0; i < len; ++i) {
         ieee_ciout(raw_byte((unsigned char)s[i]));
     }
     ieee_unlsn();
+    check_kernal_st(g_unit);
 }
 
 /* Close secondary address `sa` on `g_unit`. */
 static void send_close(unsigned char sa) {
+    POKE(KERNAL_ST, 0u);
     ieee_listen(g_unit);
     ieee_second((unsigned char)(0xE0u | (sa & 0x0Fu)));
     ieee_unlsn();
+    check_kernal_st(g_unit);
 }
 
 /* Write a deterministic sequential/PRG/USR file using a raw OPEN spec. */
@@ -238,11 +300,11 @@ static void run_layer_rel(void) {
     send_close(2u);
 }
 
-/* L3: Rename, concat copy, REL copy, save-with-replace, append, and direct B-R/B-P/B-W/B-A. */
+/* L3: Rename, concat copy, REL copy, save-with-replace, append, and direct U1/B-P/U2/B-A. */
 static void run_layer_mutate(void) {
     static const unsigned char hash_spec[1] = {'#'};
-    static unsigned char br_cmd[12] = {0x42u, '-', 0x52u, ':', '3', ',', '0', ',', '1', '8', ',', '1'};
-    static unsigned char bw_cmd[12] = {0x42u, '-', 0x57u, ':', '3', ',', '0', ',', '1', '8', ',', '1'};
+    static unsigned char u1_cmd[11] = {0x55u, '1', ':', '3', ',', '0', ',', '1', '8', ',', '1'};
+    static unsigned char u2_cmd[11] = {0x55u, '2', ':', '3', ',', '0', ',', '1', '8', ',', '1'};
 
     send_cmd_str("R0:RENAMED=0:ONE");
     send_cmd_str("C0:JOINED=0:EXACT254,0:WRAP255");
@@ -250,16 +312,19 @@ static void run_layer_mutate(void) {
     write_seq_str("@0:MULTI,S,W", 400u, 0x91u);
     write_seq_str("0:RENAMED,S,A", 16u, 0xA2u);
 
+    /* Use raw U1/U2 (not B-R/B-W) so sector byte 0 (the directory next-track link) is preserved. */
     send_cmd_raw(3u, 1u, hash_spec, 1u);
-    format_2digits(&br_cmd[8], g_dir_trk);
-    format_2digits(&bw_cmd[8], g_dir_trk);
-    send_cmd_raw(15u, 0u, br_cmd, sizeof(br_cmd));
+    format_2digits(&u1_cmd[7], g_dir_trk);
+    format_2digits(&u2_cmd[7], g_dir_trk);
+    send_cmd_raw(15u, 0u, u1_cmd, sizeof(u1_cmd));
     send_cmd_str("B-P:3,34");
+    POKE(KERNAL_ST, 0u);
     ieee_listen(g_unit);
     ieee_second(0x63u);
     ieee_ciout(0xC2u);
     ieee_unlsn();
-    send_cmd_raw(15u, 0u, bw_cmd, sizeof(bw_cmd));
+    check_kernal_st(g_unit);
+    send_cmd_raw(15u, 0u, u2_cmd, sizeof(u2_cmd));
     send_close(3u);
 
     send_cmd_str("B-A:0,1,0");
@@ -321,8 +386,8 @@ static void run_layer(unsigned char layer) {
         }
     }
 
-    for (idx = 0; idx < UNIT_COUNT; ++idx) {
-        drain_status((unsigned char)(UNIT_FIRST + idx));
+    for (idx = 0; idx < UNIT_COUNT && g_error_id == GOLDEN_ERR_NONE; ++idx) {
+        drain_status((unsigned char)(UNIT_FIRST + idx), g_layer == 4u ? 1u : 0u);
     }
 }
 
@@ -332,9 +397,14 @@ int main(void) {
     target_diag_init();
 
     if (!host_attached) {
+        g_error_id = GOLDEN_ERR_NONE;
         publish_layer_state(TARGET_DIAG_STATE_RUNNING, 0u, TARGET_DIAG_PHASE_NONE, TARGET_DIAG_SLOT_NONE);
         for (i = 0u; i < LAYER_COUNT; ++i) {
             run_layer(i);
+            if (g_error_id != GOLDEN_ERR_NONE) {
+                publish_layer_state(TARGET_DIAG_STATE_FAILED, (uint16_t)i, i, g_error_slot);
+                return 1;
+            }
             publish_layer_state(i + 1u == LAYER_COUNT ? TARGET_DIAG_STATE_PASSED : TARGET_DIAG_STATE_RUNNING,
                                 (uint16_t)(i + 1u), i, (unsigned char)(UNIT_COUNT - 1u));
         }
@@ -344,9 +414,22 @@ int main(void) {
     for (;;) {
         unsigned char layer;
         target_diag_next_cycle();
+        g_error_id = GOLDEN_ERR_NONE;
+        g_error_expected = 0u;
+        g_error_actual = 0u;
+        g_error_slot = TARGET_DIAG_SLOT_NONE;
         layer = PEEK(target_mailbox + TARGET_DIAG_OFF_ARG0);
+        if (layer >= LAYER_COUNT) {
+            record_error(GOLDEN_ERR_BAD_LAYER, (unsigned char)(LAYER_COUNT - 1u), layer, TARGET_DIAG_SLOT_NONE);
+            publish_layer_state(TARGET_DIAG_STATE_FAILED, 0u, layer, TARGET_DIAG_SLOT_NONE);
+            continue;
+        }
         publish_layer_state(TARGET_DIAG_STATE_RUNNING, 0u, layer, TARGET_DIAG_SLOT_NONE);
         run_layer(layer);
-        publish_layer_state(TARGET_DIAG_STATE_PASSED, 1u, layer, (unsigned char)(UNIT_COUNT - 1u));
+        if (g_error_id != GOLDEN_ERR_NONE) {
+            publish_layer_state(TARGET_DIAG_STATE_FAILED, 0u, layer, g_error_slot);
+        } else {
+            publish_layer_state(TARGET_DIAG_STATE_PASSED, 1u, layer, (unsigned char)(UNIT_COUNT - 1u));
+        }
     }
 }

@@ -1998,10 +1998,33 @@ START_TEST(test_invalid_plan_structure) {
 }
 END_TEST
 
-/** Host may write ARG0..ARG3 before cycle 1 and after consuming a terminal snapshot. */
+/** Helper callback for `diag_target_prepare_pet_prg()` in `diag_test.c` to reach BASIC READY immediately. */
+static void reach_ready_for_args_test(void) {
+    mock_ram[0x0034u] = 0x00u;
+    mock_ram[0x0035u] = 0x80u;
+    mock_ram[TARGET_DIAG_PET_LINE_LENGTH] = TARGET_DIAG_COLUMNS_80 - 1u;
+    mock_breakpoint_set_hit_addr(0xb3ffu);
+    system_state.bp_halted = true;
+}
+
+/** Host may write ARG0..ARG3 before cycle 1 (fresh prepare) and after consuming a terminal snapshot. */
 START_TEST(test_target_set_args_between_cycles) {
-    memset(mock_ram + diag_target_mailbox_address(), 0, TARGET_DIAG_MAILBOX_SIZE);
-    // Reset host-side cycle state as prepare does (active_cycle == 0) via prepare helper or fresh test.
+    // Prepare a fresh target through diag_target_prepare_pet_prg() so active_cycle == 0 is exercised
+    // even when prior CK_NOFORK mailbox tests left active_cycle != 0.
+    static const uint8_t ready_sig[] = {0xa9u, 0x12u, 0xa0u, 0xb3u, 0x20u, 0x1du, 0xbbu, 0x20u};
+    memcpy(mock_ram + 0xb3ffu, ready_sig, sizeof(ready_sig));
+    system_state.pet_display_columns = pet_display_columns_80;
+    static const uint8_t stub_prg[] = {
+        0x01u, 0x04u,
+        0x0bu, 0x04u, 0x0au, 0x00u, 0x9eu, '1', '0', '3', '8', 0x00u, 0x00u, 0x00u,
+        TARGET_DIAG_HOST_STANDALONE, 0x60u,
+    };
+    mock_cpu_set_run_callback(reach_ready_for_args_test);
+    char error[DIAG_MESSAGE_MAX] = {0};
+    ck_assert_msg(diag_target_prepare_pet_prg(stub_prg, sizeof(stub_prg), error, sizeof(error)), "%s", error);
+    mock_cpu_set_run_callback(NULL);
+
+    // Initial write before cycle 1 (active_cycle == 0).
     diag_target_set_args(0x11u, 0x22u, 0x33u, 0x44u);
     ck_assert_uint_eq(mock_ram[address(TARGET_DIAG_OFF_ARG0)], 0x11u);
     ck_assert_uint_eq(mock_ram[address(TARGET_DIAG_OFF_ARG1)], 0x22u);
