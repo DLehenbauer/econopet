@@ -105,7 +105,7 @@ target_compile_options(econopet_diag_ieee_tests PRIVATE
     $<$<COMPILE_LANGUAGE:C>:-fexceptions> -ffunction-sections -fdata-sections)
 target_compile_features(econopet_diag_ieee_tests PRIVATE cxx_std_23 c_std_11)
 target_include_directories(econopet_diag_ieee_tests PRIVATE
-    "${CMAKE_CURRENT_BINARY_DIR}" "${ECONOPET_ROOT}/prgs" "${ECONOPET_ROOT}/prgs/include")
+    "${CMAKE_CURRENT_BINARY_DIR}" "${ECONOPET_ROOT}/prgs/diag" "${ECONOPET_ROOT}/prgs/diag/common")
 target_link_libraries(econopet_diag_ieee_tests PRIVATE econopet_menu_firmware yaml GTest::gtest_main)
 target_link_options(econopet_diag_ieee_tests PRIVATE
     -Wl,--gc-sections -Wl,--wrap=time_us_64 -Wl,--wrap=sleep_us
@@ -126,7 +126,7 @@ set_target_properties(econopet_drive_reference PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${BOARD_RUNTIME_DIR}")
 
 # Build the same PRG used for SD-card packaging for transport and tape-loader tests.
-add_subdirectory("${ECONOPET_ROOT}/prgs/drive-test"
+add_subdirectory("${ECONOPET_ROOT}/prgs/diag/drive-test"
     "${CMAKE_CURRENT_BINARY_DIR}/drive-test-prg" EXCLUDE_FROM_ALL)
 
 # Isolate firmware globals and fopen wrapping from board-only and host-only tests.
@@ -138,7 +138,7 @@ add_executable(econopet_firmware_tests
     "${ECONOPET_ROOT}/fw/src/tape_dir.c" "${ECONOPET_ROOT}/fw/src/cbm/petscii.c")
 add_dependencies(econopet_firmware_tests drive-test-prg)
 target_compile_features(econopet_firmware_tests PRIVATE cxx_std_23)
-target_include_directories(econopet_firmware_tests PRIVATE "${ECONOPET_ROOT}/prgs/include")
+target_include_directories(econopet_firmware_tests PRIVATE "${ECONOPET_ROOT}/prgs/diag/common")
 target_compile_definitions(econopet_firmware_tests PRIVATE
     ECONOPET_SDCARD_CONFIG="${ECONOPET_ROOT}/sdcard/config.yaml"
     ECONOPET_DRIVE_TEST_PRG="${CMAKE_CURRENT_BINARY_DIR}/drive-test-prg/bin/drive-test.prg"

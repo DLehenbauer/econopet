@@ -30,6 +30,20 @@ typedef enum {
     DOS_MODEL_8250,
 } dos_model_t;
 
+/** Map a `dos_model_t` (`4040`, `8050`, `8250`) to its raw `diskimage_type_t`, or `diskimage_type_none`. */
+static inline diskimage_type_t dos_model_image_type(const dos_model_t model) {
+    switch (model) {
+    case DOS_MODEL_4040:
+        return diskimage_type_d64;
+    case DOS_MODEL_8050:
+        return diskimage_type_d80;
+    case DOS_MODEL_8250:
+        return diskimage_type_d82;
+    default:
+        return diskimage_type_none;
+    }
+}
+
 /** Host backing-storage outcomes (distinct from native DOS status numbers). */
 typedef enum {
     /** Operation succeeded. */

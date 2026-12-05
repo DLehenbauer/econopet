@@ -5,12 +5,13 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "dos_golden.h"
 #include "dos_deterministic_test.h"
 #include "dos_fuzz_test.h"
 #include "dos_soak_test.h"
 #include "rom_oracle_test.h"
 
-/** Run the dedicated 6502 ROM oracle qualification, deterministic, and soak suites. */
+/** Run the dedicated 6502 ROM oracle qualification, golden, deterministic, and soak suites. */
 int main(void) {
     int number_failed = 0;
     const char* const run_suite = getenv("CK_RUN_SUITE");
@@ -18,6 +19,7 @@ int main(void) {
     // Register `dos_soak` only when explicitly selected via `CK_RUN_SUITE=dos_soak`
     // (`ctest --preset fw-soak`) so unweighted `dos-oracle-test` runs stay fast.
     SRunner* const sr1 = srunner_create(rom_oracle_suite());
+    srunner_add_suite(sr1, dos_golden_suite());
     srunner_add_suite(sr1, dos_deterministic_suite());
     srunner_add_suite(sr1, dos_fuzz_suite());
     if (run_suite != NULL && strcmp(run_suite, "dos_soak") == 0) {

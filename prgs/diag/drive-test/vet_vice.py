@@ -18,11 +18,11 @@ import urllib.request
 from pathlib import Path
 
 
-ROOT = Path(__file__).resolve().parents[2]
+ROOT = Path(__file__).resolve().parents[3]
 DEFAULT_MANIFEST = ROOT / "tools/drive-roms/drive-emulation-roms.json"
 DEFAULT_DRIVE_ROM_CACHE = ROOT / ".tmp/ai/drive-roms/download"
-DEFAULT_PRG = ROOT / "build/prgs/drive-test/bin/drive-test.prg"
-DEFAULT_LABELS = ROOT / "build/prgs/drive-test/bin/drive-test.lbl"
+DEFAULT_PRG = ROOT / "build/prgs/diag/drive-test/bin/drive-test.prg"
+DEFAULT_LABELS = ROOT / "build/prgs/diag/drive-test/bin/drive-test.lbl"
 
 BASIC_READY = 0xB3FF
 BASIC_VARTAB = 0x002A
@@ -30,7 +30,7 @@ KEY_COUNT = 0x009E
 KEY_BUFFER = 0x026F
 PRG_LOAD_ADDRESS = 0x0401
 MAILBOX_ADDR = 0x87D0
-MAILBOX_SIZE = 17
+MAILBOX_SIZE = 24
 HOST_FLAGS_ADDR = 0x040D
 OFF_STATE = 4
 VERSION = 1

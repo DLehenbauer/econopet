@@ -17,7 +17,7 @@
 #include <stdint.h>
 
 #include "drive_test_catalog.h"
-#include "target_diag.h"
+#include "target_diag_mailbox.h"
 
 #define COMMAND_SECONDARY 0x6fu
 #define COMMAND_CHANNEL_NUM 15u
@@ -228,14 +228,6 @@ static unsigned char st_sec;
 static unsigned char previous_device;
 /** Per-unit tracked DOS LSTDRV (0 or 1) used when commands omit an explicit drive number. */
 static unsigned char last_drive_by_unit[DT_UNIT_COUNT];
-/** Selected screen-tail mailbox address, also used by linked transport tests. */
-unsigned int target_mailbox;
-/** Launch mode cached before any test runs. */
-unsigned char host_attached;
-/** Last committed snapshot sequence, advanced only after the payload is complete. */
-unsigned char mailbox_seq;
-/** Local wire image, separate from the immutable SRAM publication. */
-unsigned char target_status[TARGET_DIAG_MAILBOX_SIZE];
 /** Single-character substitution parameter expanded by '%k' in format_command(). */
 static char fmt_char;
 
@@ -245,50 +237,6 @@ static char fmt_char;
 static void clear_screen(void) {
     drive_clear_screen(target_mailbox);
     gotoxy(0, 0);
-}
-
-/** Await consumer ownership transfer, preparing the pointer for compact indexed 6502 stores. */
-void await_consumption(void) {
-    __asm__("lda %v", target_mailbox);
-    __asm__("sta ptr1");
-    __asm__("lda %v+1", target_mailbox);
-    __asm__("sta ptr1+1");
-    __asm__("lda %v", host_attached);
-    __asm__("beq @ready");
-    __asm__("ldy #%b", TARGET_DIAG_OFF_CONSUMED);
-    __asm__("@wait:");
-    __asm__("lda (ptr1),y");
-    __asm__("cmp %v", mailbox_seq);
-    __asm__("bne @wait");
-    __asm__("@ready:");
-}
-
-/** Copy target-owned bytes and publish last, using the shared header's actual offsets. */
-void target_diag_commit(void) {
-    __asm__("jsr %v", await_consumption);
-    __asm__("ldy #%b", TARGET_DIAG_MAILBOX_SIZE - 1u);
-    __asm__("@copy:");
-    __asm__("lda %v,y", target_status);
-    __asm__("sta (ptr1),y");
-    __asm__("dey");
-    __asm__("cpy #%b", TARGET_DIAG_OFF_STATE - 1u);
-    __asm__("bne @copy");
-    __asm__("inc %v", mailbox_seq);
-    __asm__("lda %v", mailbox_seq);
-    __asm__("ldy #%b", TARGET_DIAG_OFF_PUBLISHED);
-    __asm__("sta (ptr1),y");
-}
-
-/** Accept one host cycle command without changing the previous unconsumed publication. */
-void target_diag_next_cycle(void) {
-    __asm__("jsr %v", await_consumption);
-    __asm__("@wait:");
-    __asm__("ldy #%b", TARGET_DIAG_OFF_REQUEST);
-    __asm__("lda (ptr1),y");
-    __asm__("ldy #%b", TARGET_DIAG_OFF_ACK);
-    __asm__("cmp (ptr1),y");
-    __asm__("beq @wait");
-    __asm__("sta (ptr1),y");
 }
 
 /** Write cycle-local progress and coordinates, then transfer snapshot ownership to the host. */
@@ -3472,20 +3420,9 @@ static void run_pass(void) {
 /** Use load-initialized attachment flags and run standalone or explicitly commanded cycles. */
 int main(void) {
     /* The ROM has initialized the editor and IEEE ports before either launcher enters RUN. */
-    host_attached = PEEK(TARGET_DIAG_HOST_FLAGS_ADDR) & TARGET_DIAG_HOST_ATTACHED;
-    target_mailbox = PEEK(TARGET_DIAG_PET_LINE_LENGTH) > TARGET_DIAG_COLUMNS_40
-                         ? TARGET_DIAG_MAILBOX_80_ADDR : TARGET_DIAG_MAILBOX_40_ADDR;
-    if (!host_attached) {
-        unsigned char i;
-        for (i = 0; i < TARGET_DIAG_MAILBOX_SIZE; ++i) {
-            POKE(target_mailbox + i, 0u);
-        }
-    }
+    target_diag_init();
     drive_long_timeout(0);
     drive_bus_release();
-
-    /* Initialize target-owned fields without rewriting the host's queued command. */
-    TARGET_STATUS(TARGET_DIAG_OFF_VERSION) = TARGET_DIAG_VERSION;
 
     /* Accept one command per cycle, leaving terminal status intact until explicitly retriggered. */
     for (;;) {

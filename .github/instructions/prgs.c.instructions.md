@@ -22,7 +22,13 @@ Example, utility, and test programs that run on the Commodore PET/CBM (WDC 65C02
 
 ## Project Layout
 
-Each program lives in its own subdirectory under `prgs/`. Name the subdirectory and main source file identically (e.g., `bp/bp.c`). Register new subdirectories in `prgs/CMakeLists.txt`. See `prgs/bp/CMakeLists.txt` for the build template.
+Each program lives in its own subdirectory under `prgs/diag/` (diagnostic PRGs
+using the shared mailbox in `prgs/diag/common/`) or `prgs/test/` (standalone
+PET test and utility programs). Name the subdirectory and main source file
+identically (e.g., `prgs/test/bp/bp.c`). Register new subdirectories in
+`prgs/CMakeLists.txt`. See `prgs/test/bp/CMakeLists.txt` for the standalone
+build template and `prgs/diag/drive-golden/CMakeLists.txt` for the diagnostic
+PRG template.
 
 ## CC65-Specific C Conventions
 

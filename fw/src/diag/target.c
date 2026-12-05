@@ -168,6 +168,22 @@ bool diag_target_prepare_pet_prg(const uint8_t* const prg, const size_t prg_size
     return true;
 }
 
+/** Write host-owned generic arguments (`ARG0..ARG3`) between cycles. ARGs are immutable until the cycle terminates. */
+void diag_target_set_args(const uint8_t arg0, const uint8_t arg1, const uint8_t arg2, const uint8_t arg3) {
+    const uint16_t base = diag_target_mailbox_address();
+    vet(spi_read_at(base + TARGET_DIAG_OFF_REQUEST) == spi_read_at(base + TARGET_DIAG_OFF_ACK),
+        "target cycle command still pending");
+    vet(spi_read_at(base + TARGET_DIAG_OFF_PUBLISHED) == spi_read_at(base + TARGET_DIAG_OFF_CONSUMED),
+        "target snapshot still unconsumed");
+    const bool cycle_finished = snapshot_valid && last_snapshot.command_ack == active_cycle &&
+                                (last_snapshot.state == TARGET_DIAG_STATE_PASSED ||
+                                 last_snapshot.state == TARGET_DIAG_STATE_FAILED);
+    vet(active_cycle == 0u || cycle_finished,
+        "cannot mutate cycle arguments while target cycle is active");
+    const uint8_t args[TARGET_DIAG_ARG_COUNT] = {arg0, arg1, arg2, arg3};
+    spi_write(base + TARGET_DIAG_OFF_ARG0, args, sizeof(args));
+}
+
 /** Queue a cycle command without changing any target-owned progress or status. */
 void diag_target_begin_cycle(const uint8_t cycle) {
     vet(cycle != 0, "target cycle must be 1-based");
