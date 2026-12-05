@@ -116,6 +116,10 @@ ENV EFINITY_HOME="/opt/efinity/${EFINITY_MAJOR_MINOR}"
 #   python3-pypdf
 #   python3-cryptography
 
+# Clipboard support through forwarded Wayland (for gh auth login):
+#
+#   wl-clipboard
+
 # Use unattended mode for 'apt'
 ARG DEBIAN_FRONTEND="noninteractive"
 
@@ -182,7 +186,8 @@ RUN apt-get update && apt-get -y install --no-install-recommends \
     python3-venv \
     texinfo \
     universal-ctags \
-    vice && \
+    vice \
+    wl-clipboard && \
     apt-get clean && \
     rm -rf /var/lib/apt/lists/*
 
