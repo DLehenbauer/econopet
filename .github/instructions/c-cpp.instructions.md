@@ -20,7 +20,8 @@ linked into tests.
 | --- | --- | --- |
 | Production code for deployment | `RelWithDebInfo` | Keep debug symbols and define `NDEBUG`. |
 | Test code, simulator integration, test frameworks, and their dependencies (including production sources compiled for tests) | `Debug` | Keep `NDEBUG` undefined so C/C++ assertions and debug-only checks remain active. |
-| Verilator-generated models and Verilator runtime | Fully optimized `RelWithDebInfo` | Use Verilator `-O3`, C++ `-O3`, native CPU tuning, and LTO. Preserve debug symbols and SV assertions. |
+| Shared system-test Verilator model (`econopet_fpga_model`) | Fully optimized `RelWithDebInfo` | Use Verilator `-O3`, C++ `-O3`, native CPU tuning, and LTO. Preserve debug symbols and SV assertions. |
+| Standalone gateware testbench Verilator models and shared runtime | `RelWithDebInfo` (Verilator defaults) | Use default Verilator optimization, `-Os` for fast/runtime sources, `-O0` for slow sources, native CPU tuning, and no LTO. Preserve debug symbols and SV assertions. |
 
 - Compile Verilated models and runtime in separate targets. Do not propagate
   their optimization flags or `NDEBUG` to linked test, framework, or firmware

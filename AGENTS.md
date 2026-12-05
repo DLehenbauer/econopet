@@ -45,10 +45,13 @@ and their dependencies with `Debug`, including production sources compiled for
 tests. Use root presets to apply this split. Do not add Release builds or
 cross-configuration test matrices.
 
-Build Verilator-generated models and runtime separately with optimized
-`RelWithDebInfo` flags (Verilator optimization, native CPU tuning, and LTO).
-Preserve SV assertions. Keep linked test, framework, and firmware code in
-`Debug`. Do not propagate model optimization flags or `NDEBUG` to those sources.
+Build Verilator-generated models and runtime separately in `RelWithDebInfo`
+with native CPU tuning and SV assertions preserved. Use Verilator `-O3`, C++
+`-O3`, and LTO for the shared system-test FPGA model (`econopet_fpga_model`),
+and Verilator defaults (default Verilator optimization, `-Os` fast/runtime,
+`-O0` slow, no LTO) for standalone gateware testbench models. Keep linked test,
+framework, and firmware code in `Debug`. Do not propagate model optimization
+flags or `NDEBUG` to those sources.
 
 ```sh
 cmake --preset default              # Configure (run first)
