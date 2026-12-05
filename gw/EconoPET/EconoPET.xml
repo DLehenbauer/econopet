@@ -54,6 +54,7 @@
         <efx:design_file name="src/io_controller.sv" version="default" library="default" />
         <efx:design_file name="src/delay.sv" version="default" library="default" />
         <efx:design_file name="src/cpu_data_mux.sv" version="default" library="default" />
+        <efx:design_file name="src/system_bus.sv" version="default" library="default" />
         <efx:design_file name="src/open_bus.sv" version="default" library="default" />
         <efx:design_file name="src/breakpoint.sv" version="default" library="default" />
         <efx:top_vhdl_arch name="" />
@@ -108,6 +109,7 @@
         <efx:sim_file name="sim/audio_tb.sv" />
         <efx:sim_file name="sim/memory_map_tb.sv" />
         <efx:sim_file name="sim/cpu_data_mux_tb.sv" />
+        <efx:sim_file name="sim/system_bus_tb.sv" />
         <efx:sim_file name="sim/open_bus_tb.sv" />
         <efx:sim_file name="sim/breakpoint_tb.sv" />
         <efx:sim_file name="sim/dongle6702_tb.sv" />

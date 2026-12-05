@@ -37,7 +37,7 @@ module ieee_tb;
     logic [DATA_WIDTH-1:0] cpu_data = '0;
     logic [DATA_WIDTH-1:0] dut_data;
     logic dut_doe;
-    logic dut_claim_pia1, dut_claim_pia2, dut_claim_via_oe, dut_claim_via_cs;
+    logic dut_io_oe_mute, dut_io_cs_mute;
     logic pia1_cs = 0, pia2_cs = 0, via_cs = 0;
     logic [VIA_RS_WIDTH-1:0] rs = '0;
     logic vert = 1'b1;
@@ -67,10 +67,8 @@ module ieee_tb;
         .pia2_cs_i(pia2_cs),
         .via_cs_i(via_cs),
         .rs_i(rs),
-        .claim_pia1_o(dut_claim_pia1),
-        .claim_pia2_o(dut_claim_pia2),
-        .claim_via_oe_o(dut_claim_via_oe),
-        .claim_via_cs_o(dut_claim_via_cs),
+        .io_oe_mute_o(dut_io_oe_mute),
+        .io_cs_mute_o(dut_io_cs_mute),
 
         .diag_i(1'b1),
         .vert_i(vert)
@@ -1102,15 +1100,15 @@ module ieee_tb;
         // DDRB writes suppress both VIA CS and /IO_OE without driving cpu_data_oe, while DDRB reads mute /IO_OE only.
         cpu_cycle_begin(0, 0, 1, 1'b1, 4'd2, 8'h1E);
         @(posedge sys_clock);
-        `assert_equal(dut_claim_via_cs, 1'b1);
-        `assert_equal(dut_claim_via_oe, 1'b1);
+        `assert_equal(dut_io_cs_mute, 1'b1);
+        `assert_equal(dut_io_oe_mute, 1'b1);
         `assert_equal(dut_doe, 1'b0);
         repeat (2) @(posedge sys_clock);
         cpu_cycle_end;
         cpu_cycle_begin(0, 0, 1, 1'b0, 4'd2, 8'h00);
         repeat (4) @(posedge sys_clock);
-        `assert_equal(dut_claim_via_cs, 1'b0);
-        `assert_equal(dut_claim_via_oe, 1'b1);
+        `assert_equal(dut_io_cs_mute, 1'b0);
+        `assert_equal(dut_io_oe_mute, 1'b1);
         `assert_equal(dut_doe, 1'b1);
         `assert_equal(dut_data, 8'h1E);
         cpu_cycle_end;
@@ -1120,8 +1118,8 @@ module ieee_tb;
         vert = 1'b1;
         cpu_cycle_begin(0, 0, 1, 1'b0, 4'd0, 8'h00);
         repeat (4) @(posedge sys_clock);
-        `assert_equal(dut_claim_via_cs, 1'b0);
-        `assert_equal(dut_claim_via_oe, 1'b1);
+        `assert_equal(dut_io_cs_mute, 1'b0);
+        `assert_equal(dut_io_oe_mute, 1'b1);
         `assert_equal(dut_doe, 1'b1);
         `assert_equal(dut_data[5], 1'b1);
         cpu_cycle_end;
@@ -1134,8 +1132,8 @@ module ieee_tb;
         // Verify VIA $E840 (ORB) writes pass through unclaimed so physical cassette outputs still toggle.
         cpu_cycle_begin(0, 0, 1, 1'b1, 4'd0, 8'h16);
         @(posedge sys_clock);
-        `assert_equal(dut_claim_via_cs, 1'b0);
-        `assert_equal(dut_claim_via_oe, 1'b0);
+        `assert_equal(dut_io_cs_mute, 1'b0);
+        `assert_equal(dut_io_oe_mute, 1'b0);
         repeat (2) @(posedge sys_clock);
         cpu_cycle_end;
         orb_shadow = 8'h16;
@@ -1143,21 +1141,23 @@ module ieee_tb;
         // Verify unclaimed VIA $E841 (ORA) reads neither claim VIA nor assert dut_doe.
         cpu_cycle_begin(0, 0, 1, 1'b0, 4'd1, 8'h00);
         repeat (2) @(posedge sys_clock);
-        `assert_equal(dut_claim_via_cs, 1'b0);
-        `assert_equal(dut_claim_via_oe, 1'b0);
+        `assert_equal(dut_io_cs_mute, 1'b0);
+        `assert_equal(dut_io_oe_mute, 1'b0);
         `assert_equal(dut_doe, 1'b0);
         cpu_cycle_end;
 
-        // Verify all PIA2 cycles ($E820..$E823) claim external CS while updating internal and Wishbone shadows.
+        // Verify all PIA2 cycles ($E820..$E823) claim external CS and /IO_OE while updating internal and Wishbone shadows.
         cpu_cycle_begin(0, 1, 0, 1'b1, 4'd1, 8'h3C);
         @(posedge sys_clock);
-        `assert_equal(dut_claim_pia2, 1'b1);
+        `assert_equal(dut_io_cs_mute, 1'b1);
+        `assert_equal(dut_io_oe_mute, 1'b1);
         repeat (2) @(posedge sys_clock);
         cpu_cycle_end;
 
         cpu_cycle_begin(0, 1, 0, 1'b1, 4'd2, 8'hA5);
         @(posedge sys_clock);
-        `assert_equal(dut_claim_pia2, 1'b1);
+        `assert_equal(dut_io_cs_mute, 1'b1);
+        `assert_equal(dut_io_oe_mute, 1'b1);
         repeat (2) @(posedge sys_clock);
         cpu_cycle_end;
         cpu_read(0, 1, 0, 4'd2, d);
@@ -1169,13 +1169,15 @@ module ieee_tb;
         // Verify PIA1 $E811 control reads and idle $E810 reads pass through unclaimed to physical PIA1.
         cpu_cycle_begin(1, 0, 0, 1'b0, 4'd1, 8'h00);
         repeat (2) @(posedge sys_clock);
-        `assert_equal(dut_claim_pia1, 1'b0);
+        `assert_equal(dut_io_cs_mute, 1'b0);
+        `assert_equal(dut_io_oe_mute, 1'b0);
         `assert_equal(dut_doe, 1'b0);
         cpu_cycle_end;
 
         cpu_cycle_begin(1, 0, 0, 1'b0, 4'd0, 8'h00);
         repeat (4) @(posedge sys_clock);
-        `assert_equal(dut_claim_pia1, 1'b0);
+        `assert_equal(dut_io_cs_mute, 1'b0);
+        `assert_equal(dut_io_oe_mute, 1'b0);
         `assert_equal(dut_doe, 1'b0);
         cpu_data <= 8'hEF; // Physical PA5:4 = 10 (cassette #1 switch closed).
         cpu_cycle_end;
@@ -1189,7 +1191,8 @@ module ieee_tb;
         ctl_nrfd(1);
         cpu_cycle_begin(1, 0, 0, 1'b0, 4'd0, 8'h00);
         repeat (4) @(posedge sys_clock);
-        `assert_equal(dut_claim_pia1, 1'b1);
+        `assert_equal(dut_io_cs_mute, 1'b0);
+        `assert_equal(dut_io_oe_mute, 1'b1);
         `assert_equal(dut_doe, 1'b1);
         pa = dut_data;
         `assert_equal(pa[6], 1'b1);
@@ -1205,7 +1208,8 @@ module ieee_tb;
         // Verify the inter-byte gap while talking == 1 (DAV_n == 1 and EOI_n == 1) passes $E810 through again.
         cpu_cycle_begin(1, 0, 0, 1'b0, 4'd0, 8'h00);
         repeat (4) @(posedge sys_clock);
-        `assert_equal(dut_claim_pia1, 1'b0);
+        `assert_equal(dut_io_cs_mute, 1'b0);
+        `assert_equal(dut_io_oe_mute, 1'b0);
         `assert_equal(dut_doe, 1'b0);
         cpu_data <= 8'hDF; // Physical PA5:4 = 01 (switch states have changed).
         cpu_cycle_end;
