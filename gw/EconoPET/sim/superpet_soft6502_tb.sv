@@ -24,7 +24,7 @@ module superpet_soft6502_tb;
     always @(posedge sys_clock) begin
         if (top.main.timing_data_strobe)
             routed_read_data <= #(CAPTURE_ROUTE_DELAY)
-                top.main.cpu_data_mux_oe ? top.main.cpu_data_mux_out : cpu_input_data;
+                top.main.fpga_data_oe ? top.main.fpga_data : cpu_input_data;
         routed_guest_strobe <= #(CAPTURE_ROUTE_DELAY)
             top.main.timing_data_strobe && top.main.cpu_be;
     end

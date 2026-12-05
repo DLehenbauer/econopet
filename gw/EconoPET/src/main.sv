@@ -291,6 +291,9 @@ module main (
         .cpu6809_halted_o(cpu6809_halted)
     );
 
+    logic [DATA_WIDTH-1:0] fpga_data;
+    logic                  fpga_data_oe;
+
     // Capture read data before external PHI2 falls. The soft cores advance
     // later, after a peripheral may have released its read-data output.
     // Delay the consumer strobe so same-edge consumers see the new capture.
@@ -304,11 +307,11 @@ module main (
     always_ff @(posedge sys_clock_i) begin
         if (timing_data_strobe) begin
             // Soft-core writes must not depend on the one-cycle pad-enable feedback path.
-            cpu_bus_data_q <= cpu_write_sel ? cpu_dout : cpu_data_i;
+            cpu_bus_data_q <= (cpu_soft && cpu_be && cpu_we) ? cpu_dout : cpu_data_i;
             // Injected read data must not race its own pad round trip
             // (hardware-marginal; sim's ideal feedback hides it).
             if (cpu_be)
-                cpu_rdata_q <= cpu_data_mux_oe ? cpu_data_mux_out : cpu_data_i;
+                cpu_rdata_q <= fpga_data_oe ? fpga_data : cpu_data_i;
         end
         timing_data_strobe_q <= timing_data_strobe;
         // Qualify at capture, giving falling-edge consumers a registered enable.
@@ -786,11 +789,9 @@ module main (
     logic                  ieee_wb_ack;
     logic [DATA_WIDTH-1:0] ieee_dout;
     logic                  ieee_doe;
-    // Per-chip external chip-select suppression claims from ieee.sv.
-    logic                  ieee_claim_pia1;
-    logic                  ieee_claim_pia2;
-    logic                  ieee_claim_via_oe;
-    logic                  ieee_claim_via_cs;
+    // Generic external I/O mute outputs from ieee.sv.
+    logic                  ieee_io_oe_mute;
+    logic                  ieee_io_cs_mute;
 
     ieee ieee (
         .wb_clock_i(sys_clock_i),
@@ -818,10 +819,8 @@ module main (
         .pia2_cs_i(dec_pia2_en),
         .via_cs_i(dec_via_en),
         .rs_i(cpu_addr[VIA_RS_WIDTH-1:0]),
-        .claim_pia1_o(ieee_claim_pia1),
-        .claim_pia2_o(ieee_claim_pia2),
-        .claim_via_oe_o(ieee_claim_via_oe),
-        .claim_via_cs_o(ieee_claim_via_cs),
+        .io_oe_mute_o(ieee_io_oe_mute),
+        .io_cs_mute_o(ieee_io_cs_mute),
 
         .diag_i(diag_i),
         .vert_i(jiffy_clock)
@@ -883,33 +882,6 @@ module main (
     // System Bus
     //
 
-    logic [DATA_WIDTH-1:0] open_bus_dout;
-    logic                  open_bus_oe;
-
-    open_bus open_bus (
-        .sys_clock_i(sys_clock_i),
-        .cpu_data_strobe_i(cpu_data_strobe),
-        .cpu_data_i(cpu_bus_data_q),
-        .unmapped_i(dec_unmapped),
-        .cpu_be_i(cpu_be),
-        .cpu_we_i(cpu_we),
-        .data_o(open_bus_dout),
-        .data_oe(open_bus_oe)
-    );
-
-    // Soft cores have no bus pins, so the FPGA drives their write data. The mux
-    // selects it for the whole BE window, which gives the registered pad output
-    // time to settle before the enable below opens.
-    wire cpu_write_sel = cpu_soft && cpu_be && cpu_we;
-
-    // Mirror a physical CPU's write-data window: high-Z until the data-valid
-    // point (tMDS past rising PHI2), then held past WE's rising edge until BE
-    // drops, so releasing the driver never races the SRAM latch.
-    wire cpu_driving_data_bus = cpu_write_sel && timing_data_en;
-
-    logic [DATA_WIDTH-1:0] cpu_data_mux_out;
-    logic                  cpu_data_mux_oe;
-
     //
     // SuperPET RS-232: soft 6551 ACIA at $EFF0-$EFF3
     //
@@ -961,167 +933,87 @@ module main (
         .enable_i(superpet_mode && !superpet_flat)
     );
 
-    // Many controllers -> System data bus
-    cpu_data_mux #(
-        .COUNT(9)
-    ) cpu_data_mux (
-        .data_i({ open_bus_dout, wb_ram_dout, crtc_dout, kbd_dout, ieee_dout, acia_dout, dongle_dout, cpu_dout, wb_io_dout }),
-        // ieee_doe never overlaps open_bus (it claims mapped PIA/VIA reads), so
-        // only the $EFxx peripherals mask it.
-        .oe_i({ open_bus_oe & !acia_doe & !dongle_doe, wb_ram_doe, crtc_oe & cpu_be, kbd_doe & cpu_be & !cpu_we, ieee_doe & cpu_be & !cpu_we, acia_doe & cpu_be & !cpu_we, dongle_doe & cpu_be & !cpu_we, cpu_write_sel, wb_io_doe }),
-        .data_o(cpu_data_mux_out),
-        .oe_o(cpu_data_mux_oe)
+    // External system bus multiplexer, peripheral claim/mute logic, and
+    // bus-contention assertions.
+    system_bus #(
+        .PERIPH_COUNT(5)
+    ) system_bus (
+        .sys_clock_i(sys_clock_i),
+
+        .cpu_soft_i(cpu_soft),
+        .phys_cpu_be_i(phys_cpu_be),
+        .cpu_be_i(cpu_be),
+        .cpu_data_strobe_i(cpu_data_strobe),
+        .cpu_wr_en_i(cpu_wr_en),
+        .cpu_addr_i(cpu_addr),
+        .cpu_we_i(cpu_we),
+        .cpu_dout_i(cpu_dout),
+        .cpu_bus_data_i(cpu_bus_data_q),
+        .timing_data_en_i(timing_data_en),
+
+        .dec_ram_en_i(dec_ram_en),
+        .dec_pia1_en_i(dec_pia1_en),
+        .dec_pia2_en_i(dec_pia2_en),
+        .dec_via_en_i(dec_via_en),
+        .dec_unmapped_i(dec_unmapped),
+        .dec_vram_i(dec_vram),
+        .dec_readonly_i(dec_readonly),
+        .dec_a12_i(dec_a12),
+        .dec_a13_i(dec_a13),
+        .dec_a14_i(dec_a14),
+        .dec_a15_i(dec_a15),
+        .dec_a16_i(dec_a16),
+        .superpet_wp_i(superpet_wp),
+        .video_ram_mask_i(video_ram_mask),
+
+        .wb_ram_addr_i(wb_ram_addr),
+        .wb_ram_oe_i(wb_ram_oe),
+        .wb_ram_we_i(wb_ram_we),
+        .wb_ram_dout_i(wb_ram_dout),
+        .wb_ram_doe_i(wb_ram_doe),
+
+        .wb_io_bus_own_i(wb_io_bus_own),
+        .wb_io_addr_i(wb_io_addr),
+        .wb_io_dout_i(wb_io_dout),
+        .wb_io_doe_i(wb_io_doe),
+        .wb_io_we_i(wb_io_we),
+        .wb_io_oe_i(wb_io_oe),
+        .wb_io_pia1_cs_i(wb_io_pia1_cs),
+        .wb_io_pia2_cs_i(wb_io_pia2_cs),
+        .wb_io_via_cs_i(wb_io_via_cs),
+
+        .periph_dout_i({ crtc_dout, kbd_dout, ieee_dout, acia_dout, dongle_dout }),
+        .periph_doe_i({ crtc_oe, kbd_doe, ieee_doe, acia_doe, dongle_doe }),
+        .periph_io_oe_mute_i({ 1'b0, kbd_doe, ieee_io_oe_mute, 1'b0, 1'b0 }),
+        .periph_io_cs_mute_i({ 1'b0, kbd_doe, ieee_io_cs_mute, 1'b0, 1'b0 }),
+
+        .fpga_data_o(fpga_data),
+        .fpga_data_oe_o(fpga_data_oe),
+
+        .cpu_addr_o(cpu_addr_o),
+        .cpu_addr_oe_o(cpu_addr_oe),
+        .cpu_data_o(cpu_data_o),
+        .cpu_data_oe_o(cpu_data_oe),
+        .cpu_we_o(cpu_we_o),
+        .cpu_we_oe_o(cpu_we_oe),
+        .ram_addr_a10_o(ram_addr_a10_o),
+        .ram_addr_a11_o(ram_addr_a11_o),
+        .ram_addr_a15_o(ram_addr_a15_o),
+        .ram_addr_a16_o(ram_addr_a16_o),
+        .ram_oe_o(ram_oe_o),
+        .ram_we_o(ram_we_o),
+        .io_oe_o(io_oe_o),
+        .pia1_cs_o(pia1_cs_o),
+        .pia2_cs_o(pia2_cs_o),
+        .via_cs_o(via_cs_o)
     );
 
-    assign cpu_data_oe = cpu_write_sel ? timing_data_en : cpu_data_mux_oe;
-
-    // Register the pad output; the mux select cone can miss timing. Sources
-    // are stable for multiple cycles, so the delay is harmless. cpu_data_oe
-    // stays combinational (false-pathed in the SDC).
-    always_ff @(posedge sys_clock_i) begin
-        cpu_data_o <= cpu_data_mux_out;
-    end
-
-    wire cpu_rd_en = cpu_be && !cpu_we;
-    wire external_bus_we = wb_io_bus_own ? wb_io_we : cpu_we;
-
-    // A fabric peripheral claiming the bus (IEEE/ACIA/dongle) mutes external
-    // transceiver U8 (/IO_OE) so the FPGA and a real PIA/VIA never drive CPU/D
-    // in the same cycle. External chip-selects stay enabled on PIA1/VIA reads
-    // (clearing Cassette #1/#2 IRQ flags behind muted U8) and suppress only
-    // PIA2 accesses and VIA $E842 DDRB writes. Pre-combine sys_clock_i-registered
-    // terms so late-arriving cpu_be traverses only one LUT to each output pad.
-    (* syn_keep = "true" *) wire ext_pia1_cs_sel = dec_pia1_en && !kbd_doe && !acia_doe && !dongle_doe;
-    (* syn_keep = "true" *) wire ext_pia1_oe_sel = ext_pia1_cs_sel && !ieee_claim_pia1;
-    (* syn_keep = "true" *) wire ext_pia2_sel    = dec_pia2_en && !ieee_claim_pia2 && !acia_doe && !dongle_doe;
-    (* syn_keep = "true" *) wire ext_via_cs_sel  = dec_via_en  && !ieee_claim_via_cs && !acia_doe && !dongle_doe;
-    (* syn_keep = "true" *) wire ext_via_oe_sel  = dec_via_en  && !ieee_claim_via_oe && !acia_doe && !dongle_doe;
-    (* syn_keep = "true" *) wire ext_io_sel      = ext_pia1_oe_sel || ext_pia2_sel || ext_via_oe_sel;
-
-    assign io_oe_o   = (cpu_be && ext_io_sel)      || wb_io_oe;
-    assign pia1_cs_o = (cpu_be && ext_pia1_cs_sel) || wb_io_pia1_cs;
-    assign pia2_cs_o = (cpu_be && ext_pia2_sel)    || wb_io_pia2_cs;
-    assign via_cs_o  = (cpu_be && ext_via_cs_sel)  || wb_io_via_cs;
-
-    assign ram_oe_o  = (cpu_rd_en && dec_ram_en) || wb_ram_oe;
-    assign ram_we_o  = (cpu_wr_en && cpu_we && dec_ram_en && !dec_readonly
-                        && !superpet_wp) || wb_ram_we;
-
-    // A soft core has no bus pins, so the FPGA always drives its address bus
-    // window and every WB<->RAM slot. With the physical 6502 selected, address
-    // ownership follows phys_cpu_be, not cpu6502_be: clearing READY pauses the
-    // CPU's effects but does not transfer its address-buffer ownership.
-    assign cpu_addr_oe = cpu_soft || !phys_cpu_be;
-
-    // SRAM A12-A14 have no dedicated FPGA pins -- they are wired to the shared
-    // bus. With the soft 6809 the FPGA drives the bus anyway, so 16-bank
-    // $9000-$9FFF switching needs no hardware change: splice the bank-translated
-    // a12-a14 (identity outside the window) into the bus address during the CPU
-    // window. I/O is unaffected -- its selects come from cpu_addr and A0-A1.
-    assign cpu_addr_o = wb_io_bus_own
-        ? wb_io_addr
-        : cpu_be
-            ? { cpu_addr[15], dec_a14, dec_a13, dec_a12, cpu_addr[11:0] }
-            : wb_ram_addr[15:0];
-
-    // R/W feeds the U8 level shifter and the PIA/VIA R/W inputs with no
-    // pull-up on the net (see MAGIC.kicad_sch), so it must be driven
-    // whenever a soft core owns the bus -- and released for the physical
-    // CPU, which drives its own R/W pin.
-    assign cpu_we_oe = (cpu_soft && cpu_be) || wb_io_bus_own;
-    assign cpu_we_o  = external_bus_we;
-
-    wire ram_addr_a10_mask = !dec_vram | video_ram_mask[10];
-    wire ram_addr_a11_mask = !dec_vram | video_ram_mask[11];
-
-    // When the CPU is driving the bus, apply masks to RAM A10/A11 to wrap video memory.
-    assign ram_addr_a10_o = cpu_be
-        ? cpu_addr[10] & ram_addr_a10_mask
-        : cpu_addr_o[10];
-
-    assign ram_addr_a11_o = cpu_be
-        ? cpu_addr[11] & ram_addr_a11_mask
-        : cpu_addr_o[11];
-
-    // When the CPU is driving the bus, the control register at $FFF0 controls
-    // the memory mapping for the upper 64k expansion.
-    assign ram_addr_a15_o = cpu_be ? dec_a15 : cpu_addr_o[15];
-    assign ram_addr_a16_o = cpu_be ? dec_a16 : wb_ram_addr[16];
-
     // synthesis off
-
-    // At most one source may drive the CPU data bus at a time:
-    //   ram_oe_o      - External SRAM (output enabled)
-    //   io_oe_o       - External IO chips (PIA1, PIA2, VIA) when selected and CPU is reading
-    //   cpu_data_oe   - FPGA (keyboard intercept, CRTC, WB-RAM bridge, and a soft
-    //                   core's own write data, which the FPGA must drive since the
-    //                   core has no bus pins of its own)
-    wire ram_driving_data_bus  = ram_oe_o;
-    wire io_driving_data_bus   = io_oe_o && !external_bus_we;
-    wire fpga_driving_data_bus = cpu_data_oe;
-
-    // Socketed CPU drives write data externally; cpu_driving_data_bus is soft-core only.
-    wire phys_cpu_driving_data_bus = !cpu_soft && cpu_be && cpu_we;
-
-    wire [3:0] dbg_data_bus_drivers = {
-        phys_cpu_driving_data_bus, ram_driving_data_bus,
-        io_driving_data_bus, fpga_driving_data_bus
-    };
-    wire [1:0] dbg_ram_oe_we = {ram_oe_o, ram_we_o};
-    wire [2:0] dbg_io_selects = {pia1_cs_o, pia2_cs_o, via_cs_o};
-
-    // PIA/VIA latch on PHI2's falling edge, and therefore require ADDR, DATA, and RW
-    // to be held stable for a short time after PHI2 drops.
-    logic [CPU_ADDR_WIDTH-1:0] dbg_prev_cpu_addr;
-    logic                      dbg_prev_cpu_we;
-    logic [    DATA_WIDTH-1:0] dbg_prev_cpu_data;
-    logic                      dbg_prev_be = 1'b0;
-    logic                      dbg_prev_data_oe = 1'b0;
-    always_ff @(posedge sys_clock_i) begin
-        // The delayed soft-core falling edges keep ADDR and R/W stable for the
-        // entire BE window.
-        if (cpu_soft && cpu_be && dbg_prev_be) begin
-            assert (cpu_addr === dbg_prev_cpu_addr)
-                else $fatal(1, "cpu_addr changed %h -> %h while BE asserted", dbg_prev_cpu_addr, cpu_addr);
-            assert (cpu_we === dbg_prev_cpu_we)
-                else $fatal(1, "cpu_we changed %b -> %b while BE asserted", dbg_prev_cpu_we, cpu_we);
-        end
-
-        // We assert that the FPGA's write-data output is stable while the CPU is
-        // driving the bus.
-        if (cpu_driving_data_bus && dbg_prev_data_oe) begin
-            assert (cpu_data_o === dbg_prev_cpu_data)
-                else $fatal(1, "cpu_data_o changed %h -> %h while driving write data", dbg_prev_cpu_data, cpu_data_o);
-        end
-
-        dbg_prev_be       <= cpu_be;
-        dbg_prev_cpu_addr <= cpu_addr;
-        dbg_prev_cpu_we   <= cpu_we;
-        dbg_prev_data_oe  <= cpu_driving_data_bus;
-        dbg_prev_cpu_data <= cpu_data_o;
-    end
-
     always_ff @(posedge sys_clock_i or negedge sys_clock_i) begin
         assert(!cpu_be || !ram_wb_stall) else $fatal(1, "WB<->RAM bridge must be stalled when CPU is driving bus");
-        assert(!cpu_be || !wb_ram_oe)    else $fatal(1, "WB<->RAM bridge must not assert OE when CPU is driving bus");
-        assert(!cpu_be || !wb_ram_we)    else $fatal(1, "WB<->RAM bridge must not assert WE when CPU is driving bus");
         assert(!cpu_be || !ram_wb_ack)   else $fatal(1, "WB<->RAM bridge must not assert ACK when CPU is driving bus");
-        assert(!io_oe_o  ||  cpu_be || wb_io_bus_own) else $fatal(1, "IO must not be active unless CPU or I/O controller is driving bus");
-        assert(!io_oe_o  || !ram_we_o)      else $fatal(1, "IO and RAM_WE must not be active at same time");
-
-        assert(!ram_we_o || wb_ram_doe
-               || ((cpu_driving_data_bus || phys_cpu_driving_data_bus) && cpu_wr_en))
-            else $fatal(1, "RAM_WE asserted but valid data not driven to bus");
-
-        assert(!wb_io_bus_own || (!cpu_be && !cpu_be_o))
-            else $fatal(1, "I/O bridge owns the bus while a CPU is enabled");
-        assert(!ieee_doe || !cpu_be || cpu_we
-               || (dec_pia1_en && ieee_claim_pia1) || (dec_pia2_en && ieee_claim_pia2) || (dec_via_en && ieee_claim_via_oe))
-            else $fatal(1, "ieee_doe asserted without matching /IO_OE mute claim");
-        assert($onehot0(dbg_io_selects))
-            else $fatal(1, "Multiple physical I/O devices selected");
-        assert($onehot0(dbg_data_bus_drivers)) else $fatal(1, "Multiple drivers on CPU data bus: {physical CPU, ram, io, fpga}=%b", dbg_data_bus_drivers);
-        assert($onehot0(dbg_ram_oe_we)) else $fatal(1, "RAM must be reading or writing, not both: {ram_oe, ram_we}=%b", dbg_ram_oe_we);
+        assert(!wb_io_bus_own || !cpu_be_o)
+            else $fatal(1, "I/O bridge owns the bus while physical CPU BE is enabled");
     end
     // synthesis on
 endmodule
