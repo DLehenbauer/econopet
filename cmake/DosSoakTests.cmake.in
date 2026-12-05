@@ -13,12 +13,11 @@ if(DEFINED ENV{ECONOPET_SOAK_TIMEOUT} AND NOT "$ENV{ECONOPET_SOAK_TIMEOUT}" STRE
 endif()
 
 foreach(_soak_shard RANGE 0 @DOS_SOAK_LAST_SHARD@)
-    add_test("dos_oracle_soak_${_soak_shard}" "@SUPER_BUILD_DIR@/test/test/dos-oracle-test")
+    add_test("dos_oracle_soak_${_soak_shard}" "@DOS_ORACLE_TEST_EXECUTABLE@")
     set_tests_properties("dos_oracle_soak_${_soak_shard}" PROPERTIES
         LABELS "soak"
-        DEPENDS test_project
         FIXTURES_REQUIRED dos_oracle_fixture
         TIMEOUT "${_dos_soak_timeout}"
-        ENVIRONMENT "CK_RUN_SUITE=dos_soak;ECONOPET_SOAK_SHARD=${_soak_shard};ECONOPET_SOAK_SHARD_COUNT=@DOS_SOAK_SHARD_COUNT@;ECONOPET_SOAK_TIMEOUT=${_dos_soak_timeout};@DOS_ORACLE_SAN_ENV@;@ECONOPET_TEST_ENV@"
+        ENVIRONMENT "CK_RUN_SUITE=dos_soak;ECONOPET_SOAK_SHARD=${_soak_shard};ECONOPET_SOAK_SHARD_COUNT=@DOS_SOAK_SHARD_COUNT@;ECONOPET_SOAK_TIMEOUT=${_dos_soak_timeout};@DOS_ORACLE_SAN_ENV@@ECONOPET_TEST_ENV_SUFFIX@"
     )
 endforeach()

@@ -5,11 +5,27 @@ project("firmware-test"
 # Load version generation, DOS source list, and external dependencies for the host target.
 include(${FW_DIR}/cmake/AddVersionHeader.cmake)
 include(${FW_DIR}/cmake/DosSources.cmake)
+include(${FW_DIR}/../cmake/HostSanitizers.cmake)
 
 option(ECONOPET_DOS_COVERAGE "Instrument DOS engine sources with gcov" OFF)
 
-# Include external projects
+# Shared path variables needed by both the isolated oracle model and host tests.
 set(EXTERNAL_DIR ${FW_DIR}/external)
+set(SRC_DIR ${FW_DIR}/src)
+set(TEST_DIR ${FW_DIR}/test)
+get_filename_component(TEST_SUPPORT_DIR "${FW_DIR}/../test/support" ABSOLUTE)
+get_filename_component(PRGS_DIR "${FW_DIR}/../prgs" ABSOLUTE)
+econopet_get_dos_sources(DOS_ENGINE_SOURCES "${SRC_DIR}/ieee")
+
+# Build the 6502 reference oracle model in its own unsanitized directory scope
+# before enabling directory-wide host sanitizers below.
+add_subdirectory(oracle_model)
+
+# Enable ASan + LSan + UBSan by default for all host firmware test targets
+# unless collecting gcov coverage (sanitizer trap arcs distort branch graphs).
+if(NOT ECONOPET_DOS_COVERAGE)
+    econopet_enable_host_sanitizers()
+endif()
 
 # Temporarily disable BUILD_TESTING for libyaml
 set(BUILD_TESTING OFF CACHE BOOL "Disable testing for libyaml" FORCE)
@@ -21,13 +37,6 @@ set(BUILD_TESTING ON CACHE BOOL "Enable testing for the rest of the project" FOR
 
 FIND_PATH(CHECK_INCLUDE_DIR check.h)
 FIND_LIBRARY(CHECK_LIBRARIES NAMES check)
-
-# Combine firmware logic, firmware-specific mocks, and shared host support.
-set(SRC_DIR ${FW_DIR}/src)
-set(TEST_DIR ${FW_DIR}/test)
-get_filename_component(TEST_SUPPORT_DIR "${FW_DIR}/../test/support" ABSOLUTE)
-get_filename_component(PRGS_DIR "${FW_DIR}/../prgs" ABSOLUTE)
-econopet_get_dos_sources(DOS_ENGINE_SOURCES "${SRC_DIR}/ieee")
 
 add_executable(${PROJECT_NAME}
     ${SRC_DIR}/config/config.c
@@ -206,11 +215,6 @@ add_test(
     COMMAND ${PROJECT_NAME}
 )
 
-# Set environment variable to point to sdcard directory
-set_tests_properties(firmware_tests PROPERTIES
-    ENVIRONMENT "ECONOPET_TEST_SDCARD_ROOT=${CMAKE_CURRENT_SOURCE_DIR}/../../sdcard"
-)
-
 # Exercise filesystem identity with real FatFs, not the stdio fixture's alias table.
 set(FATFS_DIR "${EXTERNAL_DIR}/pico-vfs/vendor/ff15/source")
 add_executable(sd-path-test
@@ -365,20 +369,6 @@ target_link_options(diag-ieee-fs-test PRIVATE
 target_link_libraries(diag-ieee-fs-test PRIVATE ${CHECK_LIBRARIES} subunit m)
 add_test(NAME diag_ieee_fs_tests COMMAND diag-ieee-fs-test)
 
-# Isolate the 6502 reference oracle model in a separate optimized library
-# (-O2 -g) while preserving all m6502.h/oracle assertions (no NDEBUG) and keeping
-# linked test and firmware sources in Debug.
-if(NOT DEFINED ECONOPET_DRIVE_ROMS_DIR OR "${ECONOPET_DRIVE_ROMS_DIR}" STREQUAL "")
-    set(ECONOPET_DRIVE_ROMS_DIR "/opt/econopet/drive-roms")
-endif()
-add_library(rom_oracle_model STATIC rom_oracle.c rom_oracle_fdc.c)
-target_include_directories(rom_oracle_model PRIVATE
-    "${TEST_DIR}" "${TEST_SUPPORT_DIR}" "${SRC_DIR}"
-    "${FW_DIR}/../test/external/chips")
-target_compile_options(rom_oracle_model PRIVATE -O2 -g -fno-omit-frame-pointer)
-target_compile_definitions(rom_oracle_model PRIVATE
-    ECONOPET_DRIVE_ROMS_DEFAULT_DIR="${ECONOPET_DRIVE_ROMS_DIR}")
-
 # Build 6502 ROM oracle and differential fuzz tests as part of fw-test (no skipping).
 add_executable(dos-oracle-test
     dos_oracle_main.c
@@ -405,16 +395,144 @@ if(ECONOPET_DOS_COVERAGE)
         COMPILE_OPTIONS "-O0;-g;--coverage")
     target_link_options(${PROJECT_NAME} PRIVATE --coverage)
     target_link_options(dos-oracle-test PRIVATE --coverage)
-else()
-    # Enable ASan + UBSan on dos-oracle-test while keeping rom_oracle_model at
-    # un-instrumented -O2 -g so m6502_tick runs at full speed.
-    set(DOS_SANITIZER_FLAGS
-        -fsanitize=address,undefined
-        -fno-sanitize-recover=all
-        -fsanitize-address-use-after-scope
-        -fno-omit-frame-pointer)
-    target_compile_options(dos-oracle-test PRIVATE ${DOS_SANITIZER_FLAGS})
-    target_link_options(dos-oracle-test PRIVATE -fsanitize=address,undefined)
 endif()
 target_link_libraries(dos-oracle-test PRIVATE rom_oracle_model ${CHECK_LIBRARIES} subunit m)
+
+# Single source of truth for all firmware host CTest registrations, imported by
+# the root super-project via cmake/FirmwareTests.cmake.in.
+get_filename_component(ECONOPET_ROOT "${FW_DIR}/.." ABSOLUTE)
+find_package(Python3 REQUIRED COMPONENTS Interpreter)
+
+set(ECONOPET_TEST_ENV "")
+foreach(_var IN ITEMS ECONOPET_TEST_SEED_FILE ECONOPET_MEDIA_DIR ECONOPET_DRIVE_ROMS_DIR)
+    if(DEFINED ${_var} AND NOT "${${_var}}" STREQUAL "")
+        list(APPEND ECONOPET_TEST_ENV "${_var}=${${_var}}")
+    endif()
+endforeach()
+set(ECONOPET_TEST_ENV_SUFFIX "")
+if(ECONOPET_TEST_ENV)
+    set(ECONOPET_TEST_ENV_SUFFIX ";${ECONOPET_TEST_ENV}")
+endif()
+
+if(ECONOPET_DOS_COVERAGE)
+    set(DOS_ORACLE_SAN_ENV "")
+    set(FW_SAN_ENV_SUFFIX "")
+    set(FW_FATAL_SAN_ENV_SUFFIX "")
+else()
+    set(DOS_ORACLE_SAN_ENV "${ECONOPET_HOST_SANITIZER_ENV}")
+    set(FW_SAN_ENV_SUFFIX ";${ECONOPET_HOST_SANITIZER_ENV}")
+    set(FW_FATAL_SAN_ENV_SUFFIX ";${ECONOPET_HOST_SANITIZER_FATAL_ENV}")
+endif()
+
+add_test(
+    NAME drive_rom_oracle_tools
+    COMMAND ${Python3_EXECUTABLE} -m unittest discover
+        -s "${ECONOPET_ROOT}/tools/drive-roms" -p test_export_test_oracle.py
+)
+set_tests_properties(drive_rom_oracle_tools PROPERTIES LABELS "fw;unit")
+
+add_test(
+    NAME dos_coverage_tools
+    COMMAND ${Python3_EXECUTABLE} -m unittest discover
+        -s "${ECONOPET_ROOT}/tools/drive-roms" -p test_dos_coverage.py
+)
+set_tests_properties(dos_coverage_tools PROPERTIES LABELS "fw;unit")
+
+set_tests_properties(
+    firmware_tests sd_path_tests sd_diag_tests sd_init_tests diag_drive_tests diag_ieee_fs_tests PROPERTIES
+    LABELS "fw;unit"
+    ENVIRONMENT "ECONOPET_TEST_SDCARD_ROOT=${ECONOPET_ROOT}/sdcard${FW_SAN_ENV_SUFFIX}${ECONOPET_TEST_ENV_SUFFIX}"
+)
+
+if(NOT DEFINED ECONOPET_DRIVE_ROMS_DIR OR "${ECONOPET_DRIVE_ROMS_DIR}" STREQUAL "")
+    set(ECONOPET_DRIVE_ROMS_DIR "/opt/econopet/drive-roms")
+endif()
+add_test(
+    NAME dos_oracle_verify
+    COMMAND ${Python3_EXECUTABLE} "${ECONOPET_ROOT}/tools/drive-roms/export_test_oracle.py"
+        --verify-roms-dir "${ECONOPET_DRIVE_ROMS_DIR}"
+)
+set_tests_properties(dos_oracle_verify PROPERTIES
+    LABELS "fw;unit;soak"
+    FIXTURES_SETUP dos_oracle_fixture
+    ENVIRONMENT "${ECONOPET_TEST_ENV}"
+)
+
 add_test(NAME dos_oracle_tests COMMAND dos-oracle-test)
+set_tests_properties(dos_oracle_tests PROPERTIES
+    LABELS "fw;unit"
+    FIXTURES_REQUIRED dos_oracle_fixture
+    ENVIRONMENT "CK_RUN_SUITE=rom_oracle${FW_SAN_ENV_SUFFIX}${ECONOPET_TEST_ENV_SUFFIX}"
+)
+
+add_test(NAME dos_oracle_fatal_tests COMMAND dos-oracle-test)
+set_tests_properties(dos_oracle_fatal_tests PROPERTIES
+    LABELS "fw;unit"
+    FIXTURES_REQUIRED dos_oracle_fixture
+    ENVIRONMENT "CK_RUN_SUITE=rom_oracle_fatal${FW_FATAL_SAN_ENV_SUFFIX}${ECONOPET_TEST_ENV_SUFFIX}"
+)
+
+foreach(golden_case IN ITEMS
+    golden_4040
+    golden_8050
+    golden_8250)
+    add_test(NAME "dos_oracle_${golden_case}" COMMAND dos-oracle-test)
+    set_tests_properties("dos_oracle_${golden_case}" PROPERTIES
+        LABELS "fw;unit"
+        FIXTURES_REQUIRED dos_oracle_fixture
+        ENVIRONMENT "CK_RUN_SUITE=dos_golden;CK_RUN_CASE=${golden_case}${FW_SAN_ENV_SUFFIX}${ECONOPET_TEST_ENV_SUFFIX}"
+    )
+endforeach()
+
+foreach(det_case IN ITEMS
+    det_parser_and_policy
+    det_channels_and_blocks
+    det_files_and_dirs
+    det_bulk_commands
+    det_rel_matrix
+    det_edge_and_recovery_paths
+    det_sliced_scans
+    det_corrupt_media_and_edges
+    det_media_faults_and_4unit)
+    add_test(NAME "dos_oracle_${det_case}" COMMAND dos-oracle-test)
+    set_tests_properties("dos_oracle_${det_case}" PROPERTIES
+        LABELS "fw;unit"
+        FIXTURES_REQUIRED dos_oracle_fixture
+        ENVIRONMENT "CK_RUN_SUITE=dos_deterministic;CK_RUN_CASE=${det_case}${FW_SAN_ENV_SUFFIX}${ECONOPET_TEST_ENV_SUFFIX}"
+    )
+endforeach()
+
+foreach(fuzz_case IN ITEMS
+    parse_tagcmd_differential
+    simprs_differential
+    trname_compar_differential
+    errmsg_geterc_differential
+    optsch_differential
+    fndrel_differential
+    nulbuf_differential
+    side_count_differential
+    rdlg_mirrors_differential
+    sync_rom_labels_differential)
+    add_test(NAME "dos_oracle_fuzz_${fuzz_case}" COMMAND dos-oracle-test)
+    set_tests_properties("dos_oracle_fuzz_${fuzz_case}" PROPERTIES
+        LABELS "fw;unit"
+        FIXTURES_REQUIRED dos_oracle_fixture
+        ENVIRONMENT "CK_RUN_SUITE=dos_fuzz;CK_RUN_CASE=${fuzz_case}${FW_SAN_ENV_SUFFIX}${ECONOPET_TEST_ENV_SUFFIX}"
+    )
+endforeach()
+
+# Manual-only 8-shard multi-unit DOS differential fuzz/soak (`ctest --preset fw-soak --parallel`).
+# Loaded via TEST_INCLUDE_FILES so runtime `ECONOPET_SOAK_TIMEOUT=<seconds>` updates CTest's deadline.
+if(NOT DEFINED ECONOPET_SOAK_TIMEOUT OR "${ECONOPET_SOAK_TIMEOUT}" STREQUAL "")
+    set(ECONOPET_SOAK_TIMEOUT "3600")
+endif()
+set(DOS_SOAK_SHARD_COUNT 8)
+math(EXPR DOS_SOAK_LAST_SHARD "${DOS_SOAK_SHARD_COUNT} - 1")
+set(DOS_ORACLE_TEST_EXECUTABLE "${CMAKE_CURRENT_BINARY_DIR}/dos-oracle-test")
+configure_file(
+    "${ECONOPET_ROOT}/cmake/DosSoakTests.cmake.in"
+    "${CMAKE_CURRENT_BINARY_DIR}/DosSoakTests.cmake"
+    @ONLY
+)
+set_property(DIRECTORY APPEND PROPERTY TEST_INCLUDE_FILES
+    "${CMAKE_CURRENT_BINARY_DIR}/DosSoakTests.cmake")
