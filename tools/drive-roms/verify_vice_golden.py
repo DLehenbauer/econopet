@@ -34,8 +34,11 @@ OFF_REQUEST = 0
 OFF_PUBLISHED = 2
 OFF_CONSUMED = 3
 OFF_STATE = 4
+OFF_DETAIL_ID = 8
+OFF_ACTUAL = 10
 OFF_ARG0 = 20
 STATE_PASSED = 2
+STATE_FAILED = 3
 
 DRIVE_4040_PARTS = ("901468-14.bin", "901468-15.bin", "901468-16.bin")
 DRIVE_8050_PARTS = ("901887-01.bin", "901888-01.bin")
@@ -117,30 +120,35 @@ def run_layer_in_vice(
     prg_path: Path,
     disks: dict[int, Path],
     layer: int,
-) -> None:
+    expected_state: int = STATE_PASSED,
+    tag: str | None = None,
+) -> bytes:
+    label = tag or f"L{layer}"
     prg_bytes = prg_path.read_bytes()
     prg_end = 0x0401 + len(prg_bytes) - 2
-    done_file = workspace / f"done_L{layer}.bin"
-    finish = workspace / f"finish_L{layer}.mon"
-    run_mon = workspace / f"run_L{layer}.mon"
-    start_mon = workspace / f"start_L{layer}.mon"
-    mon_log = workspace / f"mon_L{layer}.log"
+    done_file = workspace / f"done_{label}.bin"
+    finish = workspace / f"finish_{label}.mon"
+    run_mon = workspace / f"run_{label}.mon"
+    start_mon = workspace / f"start_{label}.mon"
+    mon_log = workspace / f"mon_{label}.log"
 
     finish.write_text(
         f'bsave "{done_file}" 0 ${MAILBOX_80_ADDR:04x} ${MAILBOX_80_ADDR + MAILBOX_SIZE - 1:04x}\nquit\n',
         encoding="ascii",
     )
-    # Acknowledge the initial STATE_RUNNING publication (`PUBLISHED == 1`) so the target can publish STATE_PASSED.
-    ack_running = workspace / f"ack_L{layer}.mon"
+    # Acknowledge the initial STATE_RUNNING publication (`PUBLISHED == 1`) when expecting a layer run,
+    # or capture immediate STATE_FAILED directly for invalid-layer selectors.
+    ack_running = workspace / f"ack_{label}.mon"
     ack_running.write_text(
         f"> ${MAILBOX_80_ADDR + OFF_CONSUMED:04x} 01\n"
         f"watch store ${MAILBOX_80_ADDR + OFF_PUBLISHED:04x}\n"
-        f"condition 2 if @ram:${MAILBOX_80_ADDR + OFF_STATE:04x} == ${STATE_PASSED:02x}\n"
+        f"condition 2 if @ram:${MAILBOX_80_ADDR + OFF_STATE:04x} >= ${STATE_PASSED:02x}\n"
         f'command 2 "playback \\"{finish}\\""\n'
         "g\n",
         encoding="ascii",
     )
     zero_mailbox = " ".join(["00"] * MAILBOX_SIZE)
+    first_action = finish if layer >= len(LAYER_NAMES) else ack_running
     run_mon.write_text(
         "delete\n"
         f'load "{prg_path}" 0\n'
@@ -150,7 +158,7 @@ def run_layer_in_vice(
         f"> ${MAILBOX_80_ADDR + OFF_ARG0:04x} {layer:02x}\n"
         f"> ${MAILBOX_80_ADDR + OFF_REQUEST:04x} 01\n"
         f"watch store ${MAILBOX_80_ADDR + OFF_PUBLISHED:04x}\n"
-        f'command 1 "playback \\"{ack_running}\\""\n'
+        f'command 1 "playback \\"{first_action}\\""\n'
         "> $026f 52 55 4e 0d\n"
         "> $009e 04\n"
         "g\n",
@@ -199,9 +207,19 @@ def run_layer_in_vice(
     if res.returncode != 0 or not done_file.exists():
         log_tail = mon_log.read_text(errors="replace")[-1000:] if mon_log.exists() else ""
         raise RuntimeError(
-            f"VICE failed for layer {layer} (rc={res.returncode}):\n"
+            f"VICE failed for {label} (rc={res.returncode}):\n"
             f"{res.stderr[-1000:]}\n{log_tail}"
         )
+    raw = done_file.read_bytes()
+    mailbox = raw[2:] if len(raw) == MAILBOX_SIZE + 2 else raw
+    if len(mailbox) != MAILBOX_SIZE:
+        raise RuntimeError(f"unexpected mailbox dump size for {label}: {len(mailbox)}")
+    if mailbox[OFF_STATE] != expected_state:
+        raise RuntimeError(
+            f"unexpected mailbox state for {label}: got {mailbox[OFF_STATE]} "
+            f"(detail={mailbox[OFF_DETAIL_ID]} actual={mailbox[OFF_ACTUAL]}), expected {expected_state}"
+        )
+    return mailbox
 
 
 def main() -> int:
@@ -210,6 +228,8 @@ def main() -> int:
     parser.add_argument("--prg", type=Path, default=None)
     parser.add_argument("--media-dir", type=Path, default=Path("/opt/econopet/media"))
     parser.add_argument("--drive-roms-dir", type=Path, default=Path("/opt/econopet/drive-roms"))
+    parser.add_argument("--self-test", action="store_true",
+                        help="Also verify failure retention (L3 on empty L0 disk) and bad-layer rejection")
     args = parser.parse_args()
 
     rom_dir = args.media_dir / "rom"
@@ -239,6 +259,7 @@ def main() -> int:
 
         t0 = time.monotonic()
         prev_disks: dict[int, Path] | None = None
+        l0_disks: dict[int, Path] = {}
         crcs: dict[str, list[int]] = {model: [] for _, model, _, _ in MODELS}
 
         for layer in range(len(LAYER_NAMES)):
@@ -257,7 +278,31 @@ def main() -> int:
                 data = disks[unit].read_bytes()
                 assert len(data) == size, f"size mismatch: {len(data)} != {size}"
                 crcs[model].append(zlib.crc32(data) & 0xFFFFFFFF)
+            if layer == 0:
+                l0_disks = disks
             prev_disks = disks
+
+        if args.self_test:
+            # Regression: early R0 failure (62, FILE NOT FOUND) on an empty L0 disk must not be masked
+            # by later successful B-A commands in L3_MUTATE.
+            bad_l3_disks = {}
+            for unit, model, ext, _ in MODELS:
+                dst = ws / f"{model}_badL3.{ext}"
+                shutil.copy2(l0_disks[unit], dst)
+                bad_l3_disks[unit] = dst
+            mb = run_layer_in_vice(args.vice, ws, roms, prg, bad_l3_disks, 3,
+                                   expected_state=STATE_FAILED, tag="badL3")
+            assert mb[OFF_DETAIL_ID] == 3 and mb[OFF_ACTUAL] == 62, (
+                f"expected DOS status 62 failure, got detail={mb[OFF_DETAIL_ID]} actual={mb[OFF_ACTUAL]}"
+            )
+            # Regression: out-of-range layer selector must publish STATE_FAILED (detail=1).
+            mb_oob = run_layer_in_vice(args.vice, ws, roms, prg, bad_l3_disks, 9,
+                                       expected_state=STATE_FAILED, tag="badLayer")
+            assert mb_oob[OFF_DETAIL_ID] == 1 and mb_oob[OFF_ACTUAL] == 9, (
+                f"expected bad-layer failure, got detail={mb_oob[OFF_DETAIL_ID]} actual={mb_oob[OFF_ACTUAL]}"
+            )
+            print("Self-test regressions passed (early DOS error 62 retained, out-of-range layer 9 rejected).",
+                  flush=True)
 
         elapsed = time.monotonic() - t0
         ver = vice_version(args.vice)

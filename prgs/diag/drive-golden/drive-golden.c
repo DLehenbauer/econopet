@@ -35,6 +35,11 @@
 #define GOLDEN_ERR_IEEE_ST    2u
 #define GOLDEN_ERR_DOS_STATUS 3u
 
+#define ALLOW_OK        0x00u /* 00, OK */
+#define ALLOW_SCRATCH   0x01u /* 01, FILES SCRATCHED */
+#define ALLOW_NO_RECORD 0x02u /* 50, RECORD NOT PRESENT (expected on sparse REL P) */
+#define ALLOW_POWER_ON  0x04u /* 73, CBM DOS (expected after UJ reset) */
+
 /* File-scope statics for efficient CC65 6502 code generation. */
 static unsigned char g_layer;
 static unsigned char g_unit;
@@ -133,10 +138,11 @@ static unsigned char raw_byte(unsigned char b) {
 }
 
 /* Drain the drive status channel until CR, checking KERNAL ST and DOS status code. */
-static void drain_status(unsigned char dev, unsigned char allow_power_on) {
+static void drain_status(unsigned char dev, unsigned char allow_mask) {
     unsigned char b;
     unsigned char idx = 0u;
     unsigned char code = 0u;
+    unsigned char ok;
     POKE(KERNAL_ST, 0u);
     ieee_talk(dev);
     ieee_tksa(0x6Fu);
@@ -162,7 +168,11 @@ static void drain_status(unsigned char dev, unsigned char allow_power_on) {
         }
     } while (b != 0x0Du);
     ieee_untlk();
-    if (g_error_id == GOLDEN_ERR_NONE && code != 0u && code != 1u && !(allow_power_on && code == 73u)) {
+    ok = (code == 0u) ||
+         ((allow_mask & ALLOW_SCRATCH) && code == 1u) ||
+         ((allow_mask & ALLOW_NO_RECORD) && code == 50u) ||
+         ((allow_mask & ALLOW_POWER_ON) && code == 73u);
+    if (g_error_id == GOLDEN_ERR_NONE && !ok) {
         record_error(GOLDEN_ERR_DOS_STATUS, 0u, code, (unsigned char)(dev - UNIT_FIRST));
     }
 }
@@ -201,6 +211,7 @@ static void send_close(unsigned char sa) {
 static void write_seq_raw(const unsigned char* spec, uint16_t spec_len, uint16_t payload_len, unsigned char seed) {
     uint16_t i;
     send_cmd_raw(2u, 1u, spec, spec_len);
+    drain_status(g_unit, ALLOW_OK);
     ieee_listen(g_unit);
     ieee_second(0x62u);
     for (i = 0; i < payload_len; ++i) {
@@ -208,6 +219,7 @@ static void write_seq_raw(const unsigned char* spec, uint16_t spec_len, uint16_t
     }
     ieee_unlsn();
     send_close(2u);
+    drain_status(g_unit, ALLOW_OK);
 }
 
 /* Write a deterministic sequential/PRG/USR file using an ASCII OPEN spec. */
@@ -231,6 +243,7 @@ static void write_rel_rec(unsigned char sa, uint16_t rec_num, unsigned char rs, 
     pos[3] = (unsigned char)(rec_num >> 8u);
     pos[4] = 1u;
     send_cmd_raw(15u, 0u, pos, 5u);
+    drain_status(g_unit, ALLOW_OK | ALLOW_NO_RECORD);
     ieee_listen(g_unit);
     ieee_second((unsigned char)(0x60u | sa));
     for (i = 0; i < len; ++i) {
@@ -241,6 +254,7 @@ static void write_rel_rec(unsigned char sa, uint16_t rec_num, unsigned char rs, 
         ieee_ciout(v);
     }
     ieee_unlsn();
+    drain_status(g_unit, ALLOW_OK);
 }
 
 /* Format a 2-digit decimal track number into `dst` (e.g. "18" or "39"). */
@@ -276,25 +290,31 @@ static void run_layer_rel(void) {
     static const unsigned char rel254[] = {'0', ':', 0x52u, 0x45u, 0x4Cu, '2', '5', '4', ',', 0x4Cu, ',', 254u};
 
     send_cmd_raw(2u, 1u, rel1, sizeof(rel1));
+    drain_status(g_unit, ALLOW_OK);
     write_rel_rec(2u, 1u, 1u, 0u);
     write_rel_rec(2u, 5u, 1u, 0u);
     write_rel_rec(2u, 12u, 1u, 0u);
     send_close(2u);
+    drain_status(g_unit, ALLOW_OK);
 
     send_cmd_raw(2u, 1u, rel17, sizeof(rel17));
+    drain_status(g_unit, ALLOW_OK);
     write_rel_rec(2u, 1u, 17u, 0u);
     write_rel_rec(2u, 2u, 17u, 1u);
     write_rel_rec(2u, 20u, 17u, 0u);
     write_rel_rec(2u, 2u, 17u, 0u);
     send_close(2u);
+    drain_status(g_unit, ALLOW_OK);
 
     send_cmd_raw(2u, 1u, rel254, sizeof(rel254));
+    drain_status(g_unit, ALLOW_OK);
     write_rel_rec(2u, 1u, 254u, 0u);
     write_rel_rec(2u, 125u, 254u, 1u);
     if (g_is_8250) {
         write_rel_rec(2u, 730u, 254u, 0u);
     }
     send_close(2u);
+    drain_status(g_unit, ALLOW_OK);
 }
 
 /* L3: Rename, concat copy, REL copy, save-with-replace, append, and direct U1/B-P/U2/B-A. */
@@ -304,26 +324,36 @@ static void run_layer_mutate(void) {
     static unsigned char u2_cmd[11] = {0x55u, '2', ':', '3', ',', '0', ',', '1', '8', ',', '1'};
 
     send_cmd_str("R0:RENAMED=0:ONE");
+    drain_status(g_unit, ALLOW_OK);
     send_cmd_str("C0:JOINED=0:EXACT254,0:WRAP255");
+    drain_status(g_unit, ALLOW_OK);
     send_cmd_str("C0:RELCP=0:REL17");
+    drain_status(g_unit, ALLOW_OK);
     write_seq_str("@0:MULTI,S,W", 400u, 0x91u);
     write_seq_str("0:RENAMED,S,A", 16u, 0xA2u);
 
     /* Use raw U1/U2 (not B-R/B-W) so sector byte 0 (the directory next-track link) is preserved. */
     send_cmd_raw(3u, 1u, hash_spec, 1u);
+    drain_status(g_unit, ALLOW_OK);
     format_2digits(&u1_cmd[7], g_dir_trk);
     format_2digits(&u2_cmd[7], g_dir_trk);
     send_cmd_raw(15u, 0u, u1_cmd, sizeof(u1_cmd));
+    drain_status(g_unit, ALLOW_OK);
     send_cmd_str("B-P:3,34");
+    drain_status(g_unit, ALLOW_OK);
     ieee_listen(g_unit);
     ieee_second(0x63u);
     ieee_ciout(0xC2u);
     ieee_unlsn();
     send_cmd_raw(15u, 0u, u2_cmd, sizeof(u2_cmd));
+    drain_status(g_unit, ALLOW_OK);
     send_close(3u);
+    drain_status(g_unit, ALLOW_OK);
 
     send_cmd_str("B-A:0,1,0");
+    drain_status(g_unit, ALLOW_OK);
     send_cmd_str("B-A:0,1,5");
+    drain_status(g_unit, ALLOW_OK);
 }
 
 /* L4: Scratch across directory sectors, scratch REL254, and leave an unclosed *SPLAT via UJ. */
@@ -336,15 +366,20 @@ static void run_layer_scratch_splat(void) {
     unsigned char i;
 
     send_cmd_str("S0:F02,0:F28");
+    drain_status(g_unit, ALLOW_SCRATCH);
     send_cmd_str("S0:REL254");
+    drain_status(g_unit, ALLOW_SCRATCH);
     send_cmd_raw(2u, 1u, splat_open, sizeof(splat_open));
+    drain_status(g_unit, ALLOW_OK);
     ieee_listen(g_unit);
     ieee_second(0x62u);
     for (i = 0; i < 16u; ++i) {
         ieee_ciout(splat_data[i]);
     }
     ieee_unlsn();
+    drain_status(g_unit, ALLOW_OK);
     send_cmd_str("UJ");
+    drain_status(g_unit, ALLOW_POWER_ON);
 }
 
 static void run_layer(unsigned char layer) {
@@ -381,8 +416,10 @@ static void run_layer(unsigned char layer) {
         }
     }
 
-    for (idx = 0; idx < UNIT_COUNT && g_error_id == GOLDEN_ERR_NONE; ++idx) {
-        drain_status((unsigned char)(UNIT_FIRST + idx), g_layer == 4u ? 1u : 0u);
+    if (g_layer == 0u || g_layer == 5u) {
+        for (idx = 0; idx < UNIT_COUNT && g_error_id == GOLDEN_ERR_NONE; ++idx) {
+            drain_status((unsigned char)(UNIT_FIRST + idx), ALLOW_OK);
+        }
     }
 }
 
