@@ -3,10 +3,6 @@
 
 # Isolate the 6502 reference oracle model in an unsanitized, optimized static
 # library (-O2) while preserving all m6502.h/oracle assertions (no NDEBUG).
-if(NOT DEFINED ECONOPET_DRIVE_ROMS_DIR OR "${ECONOPET_DRIVE_ROMS_DIR}" STREQUAL "")
-    set(ECONOPET_DRIVE_ROMS_DIR "/opt/econopet/drive-roms")
-endif()
-
 add_library(rom_oracle_model STATIC
     "${TEST_DIR}/rom_oracle.c"
     "${TEST_DIR}/rom_oracle_fdc.c")

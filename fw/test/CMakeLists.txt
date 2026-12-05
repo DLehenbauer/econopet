@@ -17,6 +17,18 @@ get_filename_component(TEST_SUPPORT_DIR "${FW_DIR}/../test/support" ABSOLUTE)
 get_filename_component(PRGS_DIR "${FW_DIR}/../prgs" ABSOLUTE)
 econopet_get_dos_sources(DOS_ENGINE_SOURCES "${SRC_DIR}/ieee")
 
+# Resolve cached drive ROM chips once for both rom_oracle_model and dos_oracle_verify.
+set(_ECONOPET_EXPLICIT_DRIVE_ROMS_DIR "")
+if(DEFINED ECONOPET_DRIVE_ROMS_DIR AND NOT "${ECONOPET_DRIVE_ROMS_DIR}" STREQUAL "")
+    set(_ECONOPET_EXPLICIT_DRIVE_ROMS_DIR "${ECONOPET_DRIVE_ROMS_DIR}")
+elseif(DEFINED ENV{ECONOPET_DRIVE_ROMS_DIR} AND NOT "$ENV{ECONOPET_DRIVE_ROMS_DIR}" STREQUAL "")
+    set(ECONOPET_DRIVE_ROMS_DIR "$ENV{ECONOPET_DRIVE_ROMS_DIR}")
+elseif(DEFINED ENV{ECONOPET_ASSETS_DIR} AND NOT "$ENV{ECONOPET_ASSETS_DIR}" STREQUAL "")
+    set(ECONOPET_DRIVE_ROMS_DIR "$ENV{ECONOPET_ASSETS_DIR}/drive-roms")
+else()
+    set(ECONOPET_DRIVE_ROMS_DIR "/opt/econopet/drive-roms")
+endif()
+
 # Build the 6502 reference oracle model in its own unsanitized directory scope
 # before enabling directory-wide host sanitizers below.
 add_subdirectory(oracle_model)
@@ -404,11 +416,14 @@ get_filename_component(ECONOPET_ROOT "${FW_DIR}/.." ABSOLUTE)
 find_package(Python3 REQUIRED COMPONENTS Interpreter)
 
 set(ECONOPET_TEST_ENV "")
-foreach(_var IN ITEMS ECONOPET_TEST_SEED_FILE ECONOPET_MEDIA_DIR ECONOPET_DRIVE_ROMS_DIR)
+foreach(_var IN ITEMS ECONOPET_TEST_SEED_FILE ECONOPET_MEDIA_DIR)
     if(DEFINED ${_var} AND NOT "${${_var}}" STREQUAL "")
         list(APPEND ECONOPET_TEST_ENV "${_var}=${${_var}}")
     endif()
 endforeach()
+if(NOT "${_ECONOPET_EXPLICIT_DRIVE_ROMS_DIR}" STREQUAL "")
+    list(APPEND ECONOPET_TEST_ENV "ECONOPET_DRIVE_ROMS_DIR=${_ECONOPET_EXPLICIT_DRIVE_ROMS_DIR}")
+endif()
 set(ECONOPET_TEST_ENV_SUFFIX "")
 if(ECONOPET_TEST_ENV)
     set(ECONOPET_TEST_ENV_SUFFIX ";${ECONOPET_TEST_ENV}")
@@ -444,9 +459,6 @@ set_tests_properties(
     ENVIRONMENT "ECONOPET_TEST_SDCARD_ROOT=${ECONOPET_ROOT}/sdcard${FW_SAN_ENV_SUFFIX}${ECONOPET_TEST_ENV_SUFFIX}"
 )
 
-if(NOT DEFINED ECONOPET_DRIVE_ROMS_DIR OR "${ECONOPET_DRIVE_ROMS_DIR}" STREQUAL "")
-    set(ECONOPET_DRIVE_ROMS_DIR "/opt/econopet/drive-roms")
-endif()
 add_test(
     NAME dos_oracle_verify
     COMMAND ${Python3_EXECUTABLE} "${ECONOPET_ROOT}/tools/drive-roms/export_test_oracle.py"

@@ -11,4 +11,8 @@ if(EXISTS "@SUPER_BUILD_DIR@/test/test/CTestTestfile.cmake")
 else()
     add_test(firmware.NOT_BUILT "@CMAKE_COMMAND@" -P "${CMAKE_CURRENT_LIST_FILE}")
     set_tests_properties(firmware.NOT_BUILT PROPERTIES LABELS "fw;unit")
+    # Keep a separate soak-labelled placeholder so fw-soak fails when unbuilt
+    # without excluding firmware.NOT_BUILT from the `all` preset.
+    add_test(firmware_soak.NOT_BUILT "@CMAKE_COMMAND@" -P "${CMAKE_CURRENT_LIST_FILE}")
+    set_tests_properties(firmware_soak.NOT_BUILT PROPERTIES LABELS "soak")
 endif()
