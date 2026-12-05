@@ -83,6 +83,7 @@ static void publish_layer_state(unsigned char state, uint16_t completed, unsigne
 
 /* PET BASIC 4 KERNAL direct IEEE-488 routines (LISTN/TALK read device from FA=$D4). */
 static void __fastcall__ ieee_listen(unsigned char dev) {
+    POKE(KERNAL_ST, 0u);
     POKE(KERNAL_FA, dev);
     __asm__("jsr $f0d5");
 }
@@ -97,8 +98,10 @@ static void __fastcall__ ieee_ciout(unsigned char b) {
     __asm__("jsr $f19e");
 }
 
+/* Flush final buffered CIOUT byte with EOI, send UNLISTEN, and capture any KERNAL ST error. */
 static void ieee_unlsn(void) {
     __asm__("jsr $f1b9");
+    check_kernal_st(g_unit);
 }
 
 static void __fastcall__ ieee_talk(unsigned char dev) {
@@ -167,37 +170,31 @@ static void drain_status(unsigned char dev, unsigned char allow_power_on) {
 /* Send an exact raw command or OPEN record on secondary address `sa` to `g_unit`. */
 static void send_cmd_raw(unsigned char sa, unsigned char is_open, const unsigned char* data, uint16_t len) {
     uint16_t i;
-    POKE(KERNAL_ST, 0u);
     ieee_listen(g_unit);
     ieee_second((unsigned char)((is_open ? 0xF0u : 0x60u) | (sa & 0x0Fu)));
     for (i = 0; i < len; ++i) {
         ieee_ciout(data[i]);
     }
     ieee_unlsn();
-    check_kernal_st(g_unit);
 }
 
 /* Send an uppercase ASCII command string on channel 15 to `g_unit`. */
 static void send_cmd_str(const char* s) {
     uint16_t i;
     uint16_t len = (uint16_t)strlen(s);
-    POKE(KERNAL_ST, 0u);
     ieee_listen(g_unit);
     ieee_second(0x6Fu);
     for (i = 0; i < len; ++i) {
         ieee_ciout(raw_byte((unsigned char)s[i]));
     }
     ieee_unlsn();
-    check_kernal_st(g_unit);
 }
 
 /* Close secondary address `sa` on `g_unit`. */
 static void send_close(unsigned char sa) {
-    POKE(KERNAL_ST, 0u);
     ieee_listen(g_unit);
     ieee_second((unsigned char)(0xE0u | (sa & 0x0Fu)));
     ieee_unlsn();
-    check_kernal_st(g_unit);
 }
 
 /* Write a deterministic sequential/PRG/USR file using a raw OPEN spec. */
@@ -318,12 +315,10 @@ static void run_layer_mutate(void) {
     format_2digits(&u2_cmd[7], g_dir_trk);
     send_cmd_raw(15u, 0u, u1_cmd, sizeof(u1_cmd));
     send_cmd_str("B-P:3,34");
-    POKE(KERNAL_ST, 0u);
     ieee_listen(g_unit);
     ieee_second(0x63u);
     ieee_ciout(0xC2u);
     ieee_unlsn();
-    check_kernal_st(g_unit);
     send_cmd_raw(15u, 0u, u2_cmd, sizeof(u2_cmd));
     send_close(3u);
 
