@@ -22,16 +22,16 @@ module superpet_soft6502_tb;
     logic [DATA_WIDTH-1:0] routed_read_data = '0;
     logic routed_guest_strobe = 1'b0;
     always @(posedge sys_clock) begin
-        if (top.main.cpu_data_strobe)
+        if (top.main.timing_data_strobe)
             routed_read_data <= #(CAPTURE_ROUTE_DELAY)
                 top.main.cpu_data_mux_oe ? top.main.cpu_data_mux_out : cpu_input_data;
         routed_guest_strobe <= #(CAPTURE_ROUTE_DELAY)
-            top.main.cpu_data_strobe && top.main.active_be;
+            top.main.timing_data_strobe && top.main.cpu_be;
     end
     // Reapply forces after delayed stimulus updates in both simulators.
     always_comb begin
-        force top.main.read_data_q = routed_read_data;
-        force top.main.cpu_active_data_strobe_q = routed_guest_strobe;
+        force top.main.cpu_rdata_q = routed_read_data;
+        force top.main.cpu_data_strobe_q = routed_guest_strobe;
     end
 
     logic [CPU_ADDR_WIDTH-1:0] bus_addr;
@@ -43,7 +43,7 @@ module superpet_soft6502_tb;
     wire [DATA_WIDTH-1:0] delayed_crtc_data;
     assign #(CRTC_FEEDBACK_DELAY) delayed_crtc_data = bus_data;
     wire [DATA_WIDTH-1:0] cpu_input_data =
-        top.main.crtc_en && top.main.active_cpu_we ? delayed_crtc_data : bus_data;
+        top.main.dec_crtc_en && top.main.cpu_we ? delayed_crtc_data : bus_data;
 
     logic [DATA_WIDTH-1:0] bus_data_mux;
     logic                  bus_data_mux_oe;

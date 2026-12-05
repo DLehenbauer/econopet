@@ -265,7 +265,7 @@ module stock6502_boot_tb;
                 for (int i = 0; i < 40; i++)
                     if (mock_sram.mem[17'(17'h08000 + i)] == 8'h20) spaces++;
                 $display("[%t]   t=%0dms addr=$%h row0_spaces=%0d vram0=%02x %02x %02x %02x",
-                    $time, ms, top.main.active_cpu_addr, spaces,
+                    $time, ms, top.main.cpu_addr, spaces,
                     mock_sram.mem[17'h08000], mock_sram.mem[17'h08001],
                     mock_sram.mem[17'h08002], mock_sram.mem[17'h08003]);
             end

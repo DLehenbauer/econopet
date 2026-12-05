@@ -178,7 +178,7 @@ module system (
     assign cpu_reset_active_o = !cpu_reset_n;
     assign cpu_selection_o = top.main.cpu_sel;
     assign spi_quiescent_o = !spi_stall_o && !top.main.wb_cycle
-        && !top.main.ram_wb_stall && !top.main.ram_ctl_we && !top.main.ram_ctl_oe;
+        && !top.main.ram_wb_stall && !top.main.wb_ram_we && !top.main.wb_ram_oe;
     assign soft6502_addr_o = top.main.m6502_addr;
     assign soft6809_addr_o = top.main.mc6809_addr;
     assign ieee_enabled_o = top.main.ieee.enable;
@@ -211,8 +211,8 @@ module system (
         end
     end
     assign soft6809_fetch_o = top.main.cpu_is_6809 && cpu_reset_n
-        && !top.main.active_be && top.main.mc6809_sync
-        && top.main.active_cpu_addr == top.main.mc6809_addr;
+        && !top.main.cpu_be && top.main.mc6809_sync
+        && top.main.cpu_addr == top.main.mc6809_addr;
     // Native SYNC denotes an instruction wait, not an opcode fetch. Expose the
     // pinned simulation core's first-byte fetch state without changing that history.
     always_ff @(negedge top.main.cpu6809_e or negedge cpu_reset_n) begin

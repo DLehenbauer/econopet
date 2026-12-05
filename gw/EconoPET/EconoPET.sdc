@@ -244,10 +244,10 @@ set_false_path -from [get_ports {cpu_we_n_i}]
 set_false_path -from [get_ports {cpu_sync_i}]
 
 # cpu_data_i has a multi-cycle bus-valid window, but a false path would let P&R
-# stretch the pin-to-FF route without limit. cpu_data_strobe is registered, so
-# data guaranteed valid at that phase must reach cpu_data_q by the following
-# sys_clock_i edge. Applying the one-period bound to every data-input endpoint
-# is conservative for the other raw-pin consumers.
+# stretch the pin-to-FF route without limit. timing_data_strobe is registered, so
+# data guaranteed valid at that phase must reach cpu_bus_data_q and cpu_rdata_q
+# by the following sys_clock_i edge. Applying the one-period bound to every
+# data-input endpoint is conservative for the other raw-pin consumers.
 set_max_delay -from [get_ports {cpu_data_i[*]}] $sys_period_ns
 
 # Other crossings are control/status signals with generous protocol budgets.
@@ -265,16 +265,16 @@ set_multicycle_path -hold 1 -start \
     -from [get_clocks {sys_clock_i}] \
     -to [get_clocks {cpu_phi e6809 q6809}]
 
-# read_data_q (preserved via syn_preserve in main.sv) updates only when
-# cpu_data_strobe pulses at arbiter cycle 56, then holds for the entire 64-cycle
+# cpu_rdata_q (preserved via syn_preserve in main.sv) updates only when
+# timing_data_strobe pulses at arbiter cycle 56, then holds for the entire 64-cycle
 # frame. The earliest soft-CPU capture edges fall at cycle 60 (q6809, 4 cycles),
 # cycle 61 (cpu_phi, 5 cycles), and cycle 62 (e6809, 6 cycles). Model the
 # conservative 4-cycle setup budget and matching -15.625 ns hold offset.
 set_multicycle_path -setup 4 -start \
-    -from [get_cells {main/read_data_q*}] \
+    -from [get_cells {main/cpu_rdata_q*}] \
     -to [get_clocks {cpu_phi e6809 q6809}]
 set_multicycle_path -hold 3 -start \
-    -from [get_cells {main/read_data_q*}] \
+    -from [get_cells {main/cpu_rdata_q*}] \
     -to [get_clocks {cpu_phi e6809 q6809}]
 
 # ============================================================================

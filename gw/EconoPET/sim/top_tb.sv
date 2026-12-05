@@ -407,11 +407,11 @@ module top_tb;
 
         // RDY stops guest accesses, but BE remains with the physical CPU until
         // an I/O-controller reservation preempts the next raw bus slot.
-        @(posedge mock_system.top.main.cpu_bus_be);
+        @(posedge mock_system.top.main.phys_cpu_be);
         #1;
-        `assert_equal(mock_system.top.main.cpu_bus_be, 1'b1);
-        `assert_equal(mock_system.top.main.cpu_run_be, 1'b0);
-        `assert_equal(mock_system.top.main.active_be, 1'b0);
+        `assert_equal(mock_system.top.main.phys_cpu_be, 1'b1);
+        `assert_equal(mock_system.top.main.cpu6502_be, 1'b0);
+        `assert_equal(mock_system.top.main.cpu_be, 1'b0);
         `assert_equal(mock_system.cpu_be, 1'b1);
         `assert_equal(mock_system.top_addr_oe, 1'b0);
 
