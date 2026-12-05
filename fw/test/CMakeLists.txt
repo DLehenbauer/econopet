@@ -135,7 +135,7 @@ endforeach()
 
 include(${FW_DIR}/cmake/AddRomHeader.cmake)
 include(${FW_DIR}/cmake/Add6502BlobHeader.cmake)
-add_subdirectory("${PRGS_DIR}/drive-test"
+add_subdirectory("${PRGS_DIR}/diag/drive-test"
     "${CMAKE_CURRENT_BINARY_DIR}/drive-test-prg" EXCLUDE_FROM_ALL)
 add_rom_header(${PROJECT_NAME}
     ${SRC_DIR}/usb/us.ukm
@@ -177,7 +177,7 @@ target_link_options(${PROJECT_NAME} PRIVATE
 # Preserve useful stack frames in Debug tests.
 target_compile_options(${PROJECT_NAME} PRIVATE -fno-omit-frame-pointer)
 target_include_directories(${PROJECT_NAME} PRIVATE
-    "${TEST_DIR}" "${TEST_SUPPORT_DIR}" "${PRGS_DIR}" "${PRGS_DIR}/include"
+    "${TEST_DIR}" "${TEST_SUPPORT_DIR}" "${PRGS_DIR}/diag" "${PRGS_DIR}/diag/common"
     "${FW_DIR}/../test/external/chips")
 target_include_directories(${PROJECT_NAME} PRIVATE "${EXTERNAL_DIR}/pico-vfs/include")
 
@@ -312,7 +312,7 @@ target_include_directories(diag-drive-test PRIVATE
     "${CMAKE_CURRENT_BINARY_DIR}"
     "${TEST_DIR}/sd_diag_mocks"
     "${TEST_SUPPORT_DIR}" "${TEST_DIR}" "${SRC_DIR}"
-    "${PRGS_DIR}" "${PRGS_DIR}/include"
+    "${PRGS_DIR}/diag" "${PRGS_DIR}/diag/common"
     "${FATFS_DIR}"
     "${EXTERNAL_DIR}/pico-vfs/include"
     "${EXTERNAL_DIR}/pico-vfs/include/filesystem/ChaN")
@@ -383,6 +383,7 @@ target_compile_definitions(rom_oracle_model PRIVATE
 add_executable(dos-oracle-test
     dos_oracle_main.c
     rom_oracle_test.c
+    dos_golden.c
     dos_harness.c
     dos_deterministic_test.c
     dos_soak_test.c

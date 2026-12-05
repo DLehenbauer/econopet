@@ -65,7 +65,7 @@ after the first byte, and `WRTREL:WR30` reports status 51 on the final EOI.
 All 468 checks in the current `drive-test.prg` runner have been vetted
 end-to-end in headless VICE (`xpet -console -warp`, standard 32K PET 8032 with
 ROM 4 and unmodified true-drive 4040 DOS 2.0r2, 8050 DOS 2.7, and 8250 DOS 2.7
-ROMs across units 8-11) via `python3 prgs/drive-test/vet_vice.py --download-roms`.
+ROMs across units 8-11) via `python3 prgs/diag/drive-test/vet_vice.py --download-roms`.
 On-board EconoPET hardware qualification remains the primary target test pass.
 
 Standalone `LOAD`/`RUN` rejects stale mailbox attachment flags and returns to
@@ -230,7 +230,7 @@ separate qualification.
 
 ## Build and VICE vetting
 
-`cmake --build --preset prgs` builds `build/prgs/drive-test/bin/drive-test.prg`.
+`cmake --build --preset prgs` builds `build/prgs/diag/drive-test/bin/drive-test.prg`.
 The firmware build also compiles and embeds `drive-test.prg` directly into
 flash. Scratch disk images are generated in a temporary directory during VICE
 vetting and on the MCU under `/tmp` during `test drive`.
@@ -239,5 +239,5 @@ To vet `drive-test.prg` against the pinned PET ROM 4 and 4040/8050/8250 drive
 ROMs in headless VICE:
 
 ```sh
-python3 prgs/drive-test/vet_vice.py --download-roms
+python3 prgs/diag/drive-test/vet_vice.py --download-roms
 ```

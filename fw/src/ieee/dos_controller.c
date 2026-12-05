@@ -10,16 +10,9 @@
 
 /** Return the raw `diskimage_type_t` container expected for `model`. */
 static diskimage_type_t model_image_type(const dos_model_t model) {
-    // Host-side mapping between configured drive profile and raw image geometry.
-    switch (model) {
-    case DOS_MODEL_4040:
-        return diskimage_type_d64;
-    case DOS_MODEL_8050:
-        return diskimage_type_d80;
-    default:
-        vet(model == DOS_MODEL_8250, "unsupported DOS model %u", model);
-        return diskimage_type_d82;
-    }
+    const diskimage_type_t type = dos_model_image_type(model);
+    vet(type != diskimage_type_none, "unsupported DOS model %u", model);
+    return type;
 }
 
 /** Update cached physical header ID for `drive` (`0` or `1`) at `generation` (used on full `NEW`/`FORMAT`). */

@@ -104,10 +104,10 @@ class DriveTestAssetTests(unittest.TestCase):
         labels = "al 003E18 ._drive_fail_halt\n"
         self.assertEqual(vice_vet.resolve_symbol(labels, "drive_fail_halt"), 0x3E18)
 
-        # Decode a committed 17-byte screen-tail snapshot with cycle-local completed count.
+        # Decode a committed 24-byte screen-tail snapshot (17 target bytes + 3 reserved + 4 host args).
         payload = bytes((1, 1, 17, 16, 2, 1)) + (565).to_bytes(2, "little")
         payload += bytes((3, 0x31, 0x30, 4, 5)) + (0x010D).to_bytes(2, "little")
-        payload += bytes((7, 6))
+        payload += bytes((7, 6)) + bytes(7)
         decoded = vice_vet.decode_result(b"\xd0\x87" + payload)
         self.assertEqual(decoded["state"], 2)
         self.assertEqual(decoded["published"], 17)
@@ -133,7 +133,7 @@ class DriveTestAssetTests(unittest.TestCase):
                 self.assertNotIn("> $040d", run)
                 self.assertEqual("> $87d0" in run, dirty)
                 self.assertIn("@ram:$87d4", run)
-                self.assertIn("$87d0 $87e0", (workspace / "finish.mon").read_text())
+                self.assertIn("$87d0 $87e7", (workspace / "finish.mon").read_text())
 
     def test_structural_image_auditor_and_audit_only_cli(self):
         """Verify structural D64/D82 auditing accepts valid REL/lookahead layouts and rejects corruption."""

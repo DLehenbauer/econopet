@@ -58,6 +58,9 @@ bool diag_target_read_mailbox(diag_target_snapshot_t* out);
  */
 bool diag_target_prepare_pet_prg(const uint8_t* prg, size_t prg_size, char* error_out, size_t error_size);
 
+/** Write the 4 host-owned generic argument bytes (`ARG0..ARG3`) between cycles (immutable while a cycle is active). */
+void diag_target_set_args(uint8_t arg0, uint8_t arg1, uint8_t arg2, uint8_t arg3);
+
 /** Issue one explicit 1-based cycle command, releasing the CPU only on the first cycle. */
 void diag_target_begin_cycle(uint8_t cycle);
 

@@ -467,6 +467,21 @@ if(BUILD_TESTS)
         FIXTURES_REQUIRED dos_oracle_fixture
         ENVIRONMENT "CK_RUN_SUITE=rom_oracle_fatal;${DOS_ORACLE_FATAL_SAN_ENV};${ECONOPET_TEST_ENV}"
     )
+    foreach(golden_case IN ITEMS
+        golden_4040
+        golden_8050
+        golden_8250)
+        add_test(
+            NAME "dos_oracle_${golden_case}"
+            COMMAND ${SUPER_BUILD_DIR}/test/test/dos-oracle-test
+        )
+        set_tests_properties("dos_oracle_${golden_case}" PROPERTIES
+            LABELS "fw;unit"
+            DEPENDS test_project
+            FIXTURES_REQUIRED dos_oracle_fixture
+            ENVIRONMENT "CK_RUN_SUITE=dos_golden;CK_RUN_CASE=${golden_case};${DOS_ORACLE_SAN_ENV};${ECONOPET_TEST_ENV}"
+        )
+    endforeach()
     foreach(det_case IN ITEMS
         det_parser_and_policy
         det_channels_and_blocks

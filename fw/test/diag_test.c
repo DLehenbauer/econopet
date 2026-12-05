@@ -1998,6 +1998,57 @@ START_TEST(test_invalid_plan_structure) {
 }
 END_TEST
 
+/** Host may write ARG0..ARG3 before cycle 1 and after consuming a terminal snapshot. */
+START_TEST(test_target_set_args_between_cycles) {
+    memset(mock_ram + diag_target_mailbox_address(), 0, TARGET_DIAG_MAILBOX_SIZE);
+    // Reset host-side cycle state as prepare does (active_cycle == 0) via prepare helper or fresh test.
+    diag_target_set_args(0x11u, 0x22u, 0x33u, 0x44u);
+    ck_assert_uint_eq(mock_ram[address(TARGET_DIAG_OFF_ARG0)], 0x11u);
+    ck_assert_uint_eq(mock_ram[address(TARGET_DIAG_OFF_ARG1)], 0x22u);
+    ck_assert_uint_eq(mock_ram[address(TARGET_DIAG_OFF_ARG2)], 0x33u);
+    ck_assert_uint_eq(mock_ram[address(TARGET_DIAG_OFF_ARG3)], 0x44u);
+
+    // Run cycle 1 to terminal PASSED, consume it, then update ARG0..ARG3 for cycle 2.
+    diag_target_begin_cycle(1u);
+    publish_target(1u, 1u, TARGET_DIAG_STATE_PASSED, 0u, 2u);
+    diag_target_snapshot_t snap;
+    ck_assert(diag_target_read_mailbox(&snap));
+    ck_assert_uint_eq(snap.state, TARGET_DIAG_STATE_PASSED);
+    diag_target_set_args(0x55u, 0x66u, 0x77u, 0x88u);
+    ck_assert_uint_eq(mock_ram[address(TARGET_DIAG_OFF_ARG0)], 0x55u);
+    ck_assert_uint_eq(mock_ram[address(TARGET_DIAG_OFF_ARG3)], 0x88u);
+}
+END_TEST
+
+/** Reject mutating ARG0..ARG3 while a request is pending, post-ACK/pre-RUNNING, RUNNING, or unconsumed terminal. */
+START_TEST(test_target_set_args_rejects_active_cycle) {
+    memset(mock_ram + diag_target_mailbox_address(), 0, TARGET_DIAG_MAILBOX_SIZE);
+    diag_target_begin_cycle(1u);
+    if (_i == 0) {
+        // Pending request (REQUEST != ACK).
+        test_expect_fatal_message("target cycle command still pending");
+        diag_target_set_args(1u, 0u, 0u, 0u);
+    } else if (_i == 1) {
+        // Post-ACK, pre-RUNNING (target acknowledged REQUEST but has not yet published RUNNING).
+        mock_ram[address(TARGET_DIAG_OFF_ACK)] = 1u;
+        test_expect_fatal_message("cannot mutate cycle arguments while target cycle is active");
+        diag_target_set_args(1u, 0u, 0u, 0u);
+    } else if (_i == 2) {
+        // Active RUNNING cycle (consumed RUNNING snapshot).
+        publish_target(1u, 0u, TARGET_DIAG_STATE_RUNNING, 0u, TARGET_DIAG_SLOT_NONE);
+        diag_target_snapshot_t snap;
+        ck_assert(diag_target_read_mailbox(&snap));
+        test_expect_fatal_message("cannot mutate cycle arguments while target cycle is active");
+        diag_target_set_args(1u, 0u, 0u, 0u);
+    } else {
+        // Terminal PASSED published by target but not yet consumed by host.
+        publish_target(1u, 1u, TARGET_DIAG_STATE_PASSED, 0u, 2u);
+        test_expect_fatal_message("target snapshot still unconsumed");
+        diag_target_set_args(1u, 0u, 0u, 0u);
+    }
+}
+END_TEST
+
 /** Register bounded framework and actual March algorithm tests with the shared runner. */
 Suite* diag_suite(void) {
     Suite* const suite = suite_create("diag");
@@ -2044,6 +2095,7 @@ Suite* diag_suite(void) {
     tcase_add_test(mailbox, test_target_poll_rejects_regressing_progress);
     tcase_add_loop_test(mailbox, test_target_max_cycle_255_validation, 0, 2);
     tcase_add_test(mailbox, test_target_waits_for_current_command_ack);
+    tcase_add_test(mailbox, test_target_set_args_between_cycles);
     tcase_add_loop_test(mailbox, test_target_poll_retains_progress_between_cases, 0, 2);
     tcase_add_loop_test(mailbox, test_target_failure_attribution_and_catalog_validation, 0, 5);
     suite_add_tcase(suite, mailbox);
@@ -2071,6 +2123,7 @@ Suite* diag_fatal_suite(void) {
     TCase* const contracts = tcase_create("mailbox-contract");
     tcase_add_checked_fixture(contracts, setup, teardown);
     tcase_add_test_raise_signal(contracts, test_target_rejects_pending_cycle_command, SIGABRT);
+    tcase_add_loop_test_raise_signal(contracts, test_target_set_args_rejects_active_cycle, SIGABRT, 0, 4);
     suite_add_tcase(suite, contracts);
     return suite;
 }

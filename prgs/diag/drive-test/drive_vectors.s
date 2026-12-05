@@ -99,20 +99,7 @@ _drive_bad_actual: .res 1
 _drive_bad_eoi: .res 1
 _drive_timeout_bus: .res 1
 
-.segment "EXEHDR"
-
-; CC65's stock PET launcher has a fixed SYS 1037. Our initialized flag shifts startup by one byte.
-.export __EXEHDR__: absolute = 1
-.word @end
-.word 800
-.byte $9e, "1038", $00
-@end:
-.word $0000
-
-.segment "HOSTFLAGS"
-
-; Ordinary PRG loading selects standalone mode. Firmware patches this byte.
-.byte $00
+.include "target_diag_hdr.s"
 
 .segment "CODE"
 
