@@ -890,8 +890,8 @@ class System {
         out << ", seed=" << seed()
             << ", initial_state=" << (initial_state() == InitialState::Random ? "random" : "zero")
             << ", reset=" << unsigned(dut_->cpu_reset_active_o) << ", clock_faulted=" << clock_faulted()
-            << ", cpu_address=0x" << std::hex << dut_->cpu_addr_o << ", 6502_address=0x" << dut_->soft6502_addr_o
-            << ", 6809_address=0x" << dut_->soft6809_addr_o << ", sram_address=0x" << ram_address().value()
+            << ", cpu_address=0x" << std::hex << bus_address_noexcept() << ", 6502_address=0x" << dut_->soft6502_addr_o
+            << ", 6809_address=0x" << dut_->soft6809_addr_o << ", sram_address=0x" << ram_address_noexcept().value()
             << ", spi_cs=" << unsigned(dut_->spi_cs_ni) << ", spi_stall=" << unsigned(dut_->spi_stall_o) << std::dec
             << ", spi_failed=" << spi_failed_ << ", last_spi_absolute_address=";
         if (last_spi_absolute_address_)
@@ -1548,14 +1548,27 @@ class System {
         dut_->sp7_i = stimulus.spare[4];
         dut_->sp8_i = stimulus.spare[5];
     }
+    // Non-throwing shared address resolution for diagnostic formatting so an
+    // address-contention failure cannot recursively re-enter diagnostic().
+    uint16_t bus_address_noexcept() const noexcept {
+        const Vsystem& dut = *dut_;
+        if (dut.cpu_addr_oe) return dut.cpu_addr_o;
+        if (dut.cpu_be_o) return dut.cpu_addr_i;
+        return 0;
+    }
+    econopet::SramAddress ram_address_noexcept() const noexcept {
+        const Vsystem& dut = *dut_;
+        return econopet::SramAddress{
+            (static_cast<uint32_t>(dut.ram_addr_a16_o) << 16) | (static_cast<uint32_t>(dut.ram_addr_a15_o) << 15) |
+            (static_cast<uint32_t>(dut.ram_addr_a11_o) << 11) | (static_cast<uint32_t>(dut.ram_addr_a10_o) << 10) |
+            (bus_address_noexcept() & SharedRamAddressMask)};
+    }
     // Resolve the shared CPU address bus between the FPGA and a physical CPU.
     uint16_t bus_address() const {
         const Vsystem& dut = *dut_;
         if (dut.cpu_addr_oe && dut.cpu_be_o)
             throw failure<std::runtime_error>("bus address", "physical CPU and FPGA both drive the address bus");
-        if (dut.cpu_addr_oe) return dut.cpu_addr_o;
-        if (dut.cpu_be_o) return dut.cpu_addr_i;
-        return 0;
+        return bus_address_noexcept();
     }
     // Resolve the shared R/W net (active-low write). When undriven, the FPGA's
     // internal weak pull-up biases the net high (read).
