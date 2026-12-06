@@ -28,10 +28,12 @@ module io_controller_tb;
 
     timing timing (
         .sys_clock_i(clock),
+        .cpu_soft_i(1'b0),
         .cpu_io_reserve_i(1'b0),
         .clk16_en_o(),
         .clk8_en_o(),
         .cpu_be_o(cpu_slot_be),
+        .cpu_phys_be_o(),
         .bus_owner_pre_o(),
         .cpu_io_en_pre_o(),
         .cpu_clock_o(cpu_clock),

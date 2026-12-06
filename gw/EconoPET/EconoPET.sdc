@@ -28,10 +28,10 @@ set board_delay_min 0.0
 # pins run in 3.3 V LVCMOS mode (drive_strength="1"):
 #   - LVDS-capable bottom-edge pads (GPIOB_*, is_lvds_gpio="true"): 2.86-3.03 ns
 #   - Standard right-edge GPIO pads (GPIOR_*, is_lvds_gpio="false"): 4.98-5.50 ns
-set gpio_out_fast_max     3.1   ;# GPIOB_* LVDS-capable pads (2.86-3.03 ns)
-set gpio_out_pia1_clk_max 5.0   ;# pia1_clock_o on GPIOR_158 (4.98 ns)
-set gpio_out_oe_max       5.1   ;# GPIOR_* addr[4..11]/data pads (4.98-5.03 ns)
-set gpio_out_io_max       5.5   ;# GPIOR_* io_oe_n and pia/via CS pads (5.37-5.50 ns)
+set gpio_out_fast_max   3.1   ;# GPIOB_* LVDS-capable pads (2.86-3.03 ns)
+set gpio_out_std_max    5.0   ;# GPIOR_* standard _o pads (4.98 ns)
+set gpio_out_std_oe_max 5.1   ;# GPIOR_* standard _oe pads (5.03 ns)
+set gpio_out_io_max     5.5   ;# GPIOR_* io_oe_n and pia/via CS pads (5.37-5.50 ns)
 set io_ctrl_output_delay_max [expr { $board_delay_max + $gpio_out_io_max }]
 
 # ============================================================================
@@ -135,14 +135,14 @@ set_false_path -from [get_ports {spi0_cs_ni}]
 # set_output_delay values here ensure clean same-cycle output transitions.
 
 # CPU clock, PIA1 clock, and BE are registered in timing.sv; RDY OE follows CPU control.
-set_output_delay -clock sys_clock_i -max [expr { $board_delay_max + $gpio_out_fast_max }]     [get_ports {cpu_clock_o}]
-set_output_delay -clock sys_clock_i -min 0                                                    [get_ports {cpu_clock_o}]
-set_output_delay -clock sys_clock_i -max [expr { $board_delay_max + $gpio_out_pia1_clk_max }] [get_ports {pia1_clock_o}]
-set_output_delay -clock sys_clock_i -min 0                                                    [get_ports {pia1_clock_o}]
-set_output_delay -clock sys_clock_i -max [expr { $board_delay_max + $gpio_out_fast_max }]     [get_ports {cpu_be_o}]
-set_output_delay -clock sys_clock_i -min 0                                                    [get_ports {cpu_be_o}]
-set_output_delay -clock sys_clock_i -max [expr { $board_delay_max + $gpio_out_fast_max }]     [get_ports {cpu_ready_oe}]
-set_output_delay -clock sys_clock_i -min 0                                                    [get_ports {cpu_ready_oe}]
+set_output_delay -clock sys_clock_i -max [expr { $board_delay_max + $gpio_out_fast_max }] [get_ports {cpu_clock_o}]
+set_output_delay -clock sys_clock_i -min 0                                                 [get_ports {cpu_clock_o}]
+set_output_delay -clock sys_clock_i -max [expr { $board_delay_max + $gpio_out_std_max }]  [get_ports {pia1_clock_o}]
+set_output_delay -clock sys_clock_i -min 0                                                 [get_ports {pia1_clock_o}]
+set_output_delay -clock sys_clock_i -max [expr { $board_delay_max + $gpio_out_fast_max }] [get_ports {cpu_be_o}]
+set_output_delay -clock sys_clock_i -min 0                                                 [get_ports {cpu_be_o}]
+set_output_delay -clock sys_clock_i -max [expr { $board_delay_max + $gpio_out_fast_max }] [get_ports {cpu_ready_oe}]
+set_output_delay -clock sys_clock_i -min 0                                                 [get_ports {cpu_ready_oe}]
 
 # SRAM address, data, R/W, and their registered tristate output enables.
 # Efinity's core timer excludes bypass-mode pad delays (see the GPIO_OUT note
@@ -154,7 +154,7 @@ set_output_delay -clock sys_clock_i -max [expr { $board_delay_max + $gpio_out_fa
     [get_ports {ram_addr_a15_o ram_addr_a16_o cpu_addr_o[0] cpu_addr_o[1] cpu_addr_o[2] cpu_addr_o[3] cpu_addr_o[12] cpu_addr_o[13] cpu_addr_o[14] cpu_addr_o[15] cpu_addr_oe[0] cpu_addr_oe[1] cpu_addr_oe[2] cpu_addr_oe[3] cpu_addr_oe[12] cpu_addr_oe[13] cpu_addr_oe[14] cpu_addr_oe[15]}]
 set_output_delay -clock sys_clock_i -min 0 \
     [get_ports {ram_addr_a15_o ram_addr_a16_o cpu_addr_o[0] cpu_addr_o[1] cpu_addr_o[2] cpu_addr_o[3] cpu_addr_o[12] cpu_addr_o[13] cpu_addr_o[14] cpu_addr_o[15] cpu_addr_oe[0] cpu_addr_oe[1] cpu_addr_oe[2] cpu_addr_oe[3] cpu_addr_oe[12] cpu_addr_oe[13] cpu_addr_oe[14] cpu_addr_oe[15]}]
-set_output_delay -clock sys_clock_i -max [expr { $board_delay_max + $gpio_out_oe_max }] \
+set_output_delay -clock sys_clock_i -max [expr { $board_delay_max + $gpio_out_std_max }] \
     [get_ports {ram_addr_a10_o ram_addr_a11_o cpu_addr_o[4] cpu_addr_o[5] cpu_addr_o[6] cpu_addr_o[7] cpu_addr_o[8] cpu_addr_o[9] cpu_addr_o[10] cpu_addr_o[11]}]
 set_output_delay -clock sys_clock_i -min 0 \
     [get_ports {ram_addr_a10_o ram_addr_a11_o cpu_addr_o[4] cpu_addr_o[5] cpu_addr_o[6] cpu_addr_o[7] cpu_addr_o[8] cpu_addr_o[9] cpu_addr_o[10] cpu_addr_o[11]}]
@@ -162,12 +162,17 @@ set_output_delay -clock sys_clock_i -min 0 \
 # Bounding it by GPIO_OUT_max alone (5.1 ns) caps core routing at <= 4.66 ns
 # (total pad delay <= 9.7 ns), leaving > 9 ns of turnaround margin before BE
 # rises one cycle later.
-set_output_delay -clock sys_clock_i -max $gpio_out_oe_max \
+set_output_delay -clock sys_clock_i -max $gpio_out_std_oe_max \
     [get_ports {cpu_addr_oe[4] cpu_addr_oe[5] cpu_addr_oe[6] cpu_addr_oe[7] cpu_addr_oe[8] cpu_addr_oe[9] cpu_addr_oe[10] cpu_addr_oe[11]}]
 set_output_delay -clock sys_clock_i -min 0 \
     [get_ports {cpu_addr_oe[4] cpu_addr_oe[5] cpu_addr_oe[6] cpu_addr_oe[7] cpu_addr_oe[8] cpu_addr_oe[9] cpu_addr_oe[10] cpu_addr_oe[11]}]
-set_output_delay -clock sys_clock_i -max [expr { $board_delay_max + $gpio_out_oe_max }]   [get_ports {cpu_data_o[*] cpu_data_oe[*]}]
-set_output_delay -clock sys_clock_i -min 0                                                [get_ports {cpu_data_o[*] cpu_data_oe[*]}]
+set_output_delay -clock sys_clock_i -max [expr { $board_delay_max + $gpio_out_std_max }]    [get_ports {cpu_data_o[*]}]
+set_output_delay -clock sys_clock_i -min 0                                                  [get_ports {cpu_data_o[*]}]
+# cpu_data_oe[7:0] shares one fanout-8 FF that also feeds back into io_oe_d.
+# Bounding it by GPIO_OUT_max alone (5.1 ns) caps core routing at <= 4.66 ns
+# (total pad delay <= 9.7 ns), preserving > 6 ns of turnaround margin.
+set_output_delay -clock sys_clock_i -max $gpio_out_std_oe_max                               [get_ports {cpu_data_oe[*]}]
+set_output_delay -clock sys_clock_i -min 0                                                  [get_ports {cpu_data_oe[*]}]
 set_output_delay -clock sys_clock_i -max [expr { $board_delay_max + $gpio_out_fast_max }] [get_ports {cpu_we_n_o cpu_we_n_oe}]
 set_output_delay -clock sys_clock_i -min 0                                                [get_ports {cpu_we_n_o cpu_we_n_oe}]
 

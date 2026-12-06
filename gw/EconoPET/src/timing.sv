@@ -10,10 +10,12 @@ import common_pkg::*;
 // schedules physical/soft CPU clocks, bus ownership, and strobes.
 module timing (
     input  logic       sys_clock_i,           // 64 MHz system clock
+    input  logic       cpu_soft_i,            // 1 when a soft core is selected (suppresses external physical BE pad)
     input  logic       cpu_io_reserve_i,      // Preempts the next CPU slot for the Wishbone I/O bridge
     output logic       clk16_en_o,            // 16 MHz single-cycle clock enable (80-column pixel clock)
     output logic       clk8_en_o,             // 8 MHz single-cycle clock enable (40-column pixel clock, slot advance)
     output logic       cpu_be_o,              // Raw scheduled CPU slot BE window (used by soft CPUs and I/O bridge)
+    output logic       cpu_phys_be_o,         // Registered physical-CPU BE pad output (0 LUTs after FF, glitch-free)
     output bus_owner_t bus_owner_pre_o,       // Exclusive bus-pin owner (1 cycle ahead of system_bus.sv output FFs)
     output logic       cpu_io_en_pre_o,       // CPU-slot I/O and read window (1 cycle ahead of registered /IO_OE, CS, /RAM_OE)
     output logic       cpu_clock_o,           // 1 MHz external PHI2 clock for physical CPU and PIA/VIA chips
@@ -32,6 +34,7 @@ module timing (
         clk16_en_o            = 1'b0;
         clk8_en_o             = 1'b0;
         cpu_be_o              = 1'b0;
+        cpu_phys_be_o         = 1'b0;
         bus_owner_pre_o       = OWNER_WB_RAM;
         cpu_io_en_pre_o       = 1'b0;
         cpu_clock_o           = 1'b0;
@@ -179,6 +182,7 @@ module timing (
                 cpu_be_o <= 1'b1;
                 if (bus_owner_pre_o == OWNER_TURNAROUND) begin
                     bus_owner_pre_o <= OWNER_CPU;
+                    cpu_phys_be_o   <= !cpu_soft_i;
                 end else if (cpu_io_reserve_i) begin
                     bus_owner_pre_o <= OWNER_WB_IO;
                 end
@@ -207,6 +211,7 @@ module timing (
                 soft_cpu_clock_o  <= 1'b0;
                 cpu_data_en_pre_o <= 1'b0;
                 cpu_be_o          <= 1'b0;
+                cpu_phys_be_o     <= 1'b0;
                 bus_owner_pre_o   <= (bus_owner_pre_o == OWNER_WB_IO)
                                      ? OWNER_WB_RAM
                                      : OWNER_TURNAROUND;
@@ -387,6 +392,12 @@ module timing (
         if (CPU_DATA_STROBE + 1 != 57)
             $fatal(1, "EconoPET.sdc cpu_rdata_q arbiter cycle 57 is stale: DATA_STROBE+1=%0d",
                 CPU_DATA_STROBE + 1);
+    end
+
+    // Physical BE must only assert when bus ownership belongs to the CPU.
+    always_ff @(posedge sys_clock_i) begin
+        if (cpu_phys_be_o && bus_owner_pre_o != OWNER_CPU)
+            $fatal(1, "Physical BE asserted outside OWNER_CPU");
     end
     // synthesis on
 endmodule

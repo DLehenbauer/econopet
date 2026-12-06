@@ -450,12 +450,15 @@ package common_pkg;
     // 1 cycle for arbiter grant launch + BUS_OUT_REG_CYCLES for pre-BE turnaround.
     localparam int WB_RAM_ACTIVE_MAX_CYCLES = ARBITER_SLOT_CYCLES - 1 - BUS_OUT_REG_CYCLES;
 
-    // Exclusive external-bus ownership (1 cycle ahead of system_bus.sv's output registers).
+    // Exclusive external-bus ownership (1 cycle ahead of system_bus.sv's output
+    // registers). Gray-coded so every legal state transition flips a single bit:
+    //   WB_RAM (00) <-> TURNAROUND (01) <-> CPU (11)
+    //   WB_RAM (00) <-> WB_IO (10)
     typedef enum logic [1:0] {
-        OWNER_WB_RAM     = 2'd0, // Wishbone-to-RAM bridge (video / SPI)
-        OWNER_TURNAROUND = 2'd1, // Pre-BE / post-BE bus release dead-time
-        OWNER_CPU        = 2'd2, // Active CPU (physical 6502, soft 6502, or soft 6809)
-        OWNER_WB_IO      = 2'd3  // Wishbone-to-I/O bridge
+        OWNER_WB_RAM     = 2'b00, // Wishbone-to-RAM bridge (video / SPI)
+        OWNER_TURNAROUND = 2'b01, // Pre-BE / post-BE bus release dead-time
+        OWNER_WB_IO      = 2'b10, // Wishbone-to-I/O bridge
+        OWNER_CPU        = 2'b11  // Active CPU (physical 6502, soft 6502, or soft 6809)
     } bus_owner_t;
 
     //

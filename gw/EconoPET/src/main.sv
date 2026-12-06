@@ -201,10 +201,12 @@ module main (
 
     timing timing (
         .sys_clock_i(sys_clock_i),
+        .cpu_soft_i(cpu_soft),
         .cpu_io_reserve_i(wb_io_reserve),
         .clk16_en_o(clk16_en),
         .clk8_en_o(clk8_en),
         .cpu_be_o(timing_cpu_be),
+        .cpu_phys_be_o(cpu_be_o),
         .bus_owner_pre_o(timing_bus_owner_pre),
         .cpu_io_en_pre_o(timing_io_en_pre),
         .cpu_clock_o(cpu_clock_o),
@@ -238,7 +240,6 @@ module main (
     wire timing_wb_io_own = (timing_bus_owner_pre == OWNER_WB_IO);
 
     wire cpu6502_be = timing_cpu_own && cpu_ready_o;
-    assign cpu_be_o = cpu_soft ? 1'b0 : timing_cpu_own;
 
     //
     // SuperPET soft 6809

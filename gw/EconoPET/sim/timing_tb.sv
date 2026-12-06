@@ -14,8 +14,10 @@ module timing_tb;
 
     logic clk16_en;
     logic clk8_en;
+    logic cpu_soft = 1'b0;
     logic cpu_io_reserve = 1'b0;
     logic cpu_be;
+    logic cpu_phys_be;
     bus_owner_t bus_owner_pre;
     logic cpu_io_en;
     logic cpu_addr_strobe;
@@ -32,10 +34,12 @@ module timing_tb;
 
     timing timing (
         .sys_clock_i(clock),
+        .cpu_soft_i(cpu_soft),
         .cpu_io_reserve_i(cpu_io_reserve),
         .clk16_en_o(clk16_en),
         .clk8_en_o(clk8_en),
         .cpu_be_o(cpu_be),
+        .cpu_phys_be_o(cpu_phys_be),
         .bus_owner_pre_o(bus_owner_pre),
         .cpu_io_en_pre_o(cpu_io_en),
         .cpu_clock_o(cpu_clock),
@@ -150,10 +154,12 @@ module timing_tb;
         cpu_io_reserve = 1'b1;
         @(posedge cpu_be);
         #1;
+        `assert_equal(cpu_phys_be, 1'b0)
         `assert_equal(bus_owner_pre, OWNER_WB_IO)
         @(negedge cpu_be);
         cpu_io_reserve = 1'b0;
         #1;
+        `assert_equal(cpu_phys_be, 1'b0)
         `assert_equal(bus_owner_pre, OWNER_WB_RAM)
 
         // A reservation arriving after turnaround starts must wait for the next slot.
@@ -162,9 +168,20 @@ module timing_tb;
         cpu_io_reserve = 1'b1;
         @(posedge cpu_be);
         #1;
+        `assert_equal(cpu_phys_be, 1'b1)
         `assert_equal(bus_owner_pre, OWNER_CPU)
         @(negedge cpu_be);
         cpu_io_reserve = 1'b0;
+
+        // Soft-CPU mode suppresses physical BE while keeping the same OWNER_CPU schedule.
+        wait (bus_owner_pre == OWNER_WB_RAM);
+        cpu_soft = 1'b1;
+        @(posedge cpu_be);
+        #1;
+        `assert_equal(cpu_phys_be, 1'b0)
+        `assert_equal(bus_owner_pre, OWNER_CPU)
+        @(negedge cpu_be);
+        cpu_soft = 1'b0;
     endtask
 
     `TB_INIT
