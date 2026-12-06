@@ -372,6 +372,9 @@ package common_pkg;
     localparam int CPU_tAH  = 10;   // Address Hold Time (min)
     localparam int CPU_tADS = 40;   // Address Setup Time (max)
     localparam int CPU_tBVD = 30;   // BE to Valid Data (max)
+    // WDC states BE-to-high-Z is not testable and should match tBVD. The
+    // project explicitly assumes that estimate for turnaround calculations.
+    localparam int CPU_tBHZ_ASSUMED = CPU_tBVD;
     localparam int CPU_tPWH = 62;   // Clock Pulse Width High (min)
     localparam int CPU_tPWL = 63;   // Clock Pulse Width Low (min)
     localparam int CPU_tCYC = 125;  // Cycle Time (min)
@@ -406,6 +409,7 @@ package common_pkg;
     // See docs/dev/timing.md for details.
     //
 
+    localparam int IO_tACR  = 10;   // Worst-case address, R/W, and chip-select setup before rising PHI2 (min: PIA 8ns, VIA 10ns)
     localparam int IO_tCDR  = 20;   // Data Bus Delay Time (max)
     localparam int IO_tHOLD = 10;   // Worst-case address, R/W, and write-data hold after falling PHI2 (min)
 
@@ -425,6 +429,34 @@ package common_pkg;
     localparam int IOTX_tPZH_A  = 10;   // /OE to A High (max 10.0ns)
     localparam int IOTX_tPZL_B  = 11;   // /OE to B Low (max 10.3ns)
     localparam int IOTX_tPZH_B  = 10;   // /OE to B High (max 9.8ns)
+
+    // Disable delay: /OE deassert to output high-Z (max, ceiling)
+    localparam int IOTX_tPHZ_A  =  7;   // /OE to A high-Z (max 7.0ns)
+    localparam int IOTX_tPHZ_B  =  8;   // /OE to B high-Z (max 7.8ns)
+
+    // Derived worst-case bus timing aggregates (ns) shared across RTL and monitors.
+    localparam int CPU_tDHx  = max2(CPU_tDHR, CPU_tDHW);
+    localparam int BUS_tHOLD = max2(CPU_tDHx, IO_tHOLD);
+    localparam int IOTX_t    = max4(IOTX_tPZL_A, IOTX_tPZH_A, IOTX_tPZL_B, IOTX_tPZH_B);
+    localparam int IOTX_tPD  = max4(IOTX_tPLH_AB, IOTX_tPHL_AB, IOTX_tPLH_BA, IOTX_tPHL_BA);
+    localparam int IOTX_tPHZ = max2(IOTX_tPHZ_A, IOTX_tPHZ_B);
+    localparam int IO_tSETUP = max2(IOTX_t, IO_tACR);
+
+    // System bus arbiter geometry and registered-output pipeline depth.
+    localparam int ARBITER_SLOT_CYCLES  = 8;
+    localparam int ARBITER_FRAME_CYCLES = 64;
+    localparam int BUS_OUT_REG_CYCLES   = 1;
+    // Maximum active pin-driving cycles for a Wishbone RAM transaction in SPI_2:
+    // 1 cycle for arbiter grant launch + BUS_OUT_REG_CYCLES for pre-BE turnaround.
+    localparam int WB_RAM_ACTIVE_MAX_CYCLES = ARBITER_SLOT_CYCLES - 1 - BUS_OUT_REG_CYCLES;
+
+    // Exclusive external-bus ownership (1 cycle ahead of system_bus.sv's output registers).
+    typedef enum logic [1:0] {
+        OWNER_WB_RAM     = 2'd0, // Wishbone-to-RAM bridge (video / SPI)
+        OWNER_TURNAROUND = 2'd1, // Pre-BE / post-BE bus release dead-time
+        OWNER_CPU        = 2'd2, // Active CPU (physical 6502, soft 6502, or soft 6809)
+        OWNER_WB_IO      = 2'd3  // Wishbone-to-I/O bridge
+    } bus_owner_t;
 
     //
     // PET

@@ -56,7 +56,7 @@ module ieee_tb;
         .wbp_sel_i(wb_cycle),          // selected for every cycle
 
         .cpu_be_i(cpu_be),
-        .cpu_addr_strobe_i(cpu_addr_strobe),
+        .cpu_addr_strobe_pre_i(cpu_addr_strobe),
         .cpu_data_strobe_i(cpu_data_strobe),
         .cpu_data_i(cpu_data),
         .cpu_data_o(dut_data),

@@ -15,8 +15,8 @@ module system_bus_tb;
     clock_gen #(SYS_CLOCK_MHZ) sys_clock_gen (.clock_o(sys_clock));
     initial sys_clock_gen.start;
 
-    logic                      cpu_soft        = 1'b0;
-    logic                      phys_cpu_be     = 1'b0;
+    logic                      cpu_soft          = 1'b0;
+    bus_owner_t                bus_owner         = OWNER_WB_RAM;
     logic                      cpu_be          = 1'b0;
     logic                      cpu_data_strobe = 1'b0;
     logic                      cpu_wr_en       = 1'b0;
@@ -25,6 +25,7 @@ module system_bus_tb;
     logic [    DATA_WIDTH-1:0] cpu_dout        = '0;
     logic [    DATA_WIDTH-1:0] cpu_bus_data    = '0;
     logic                      timing_data_en  = 1'b0;
+    logic                      timing_io_en    = 1'b1;
 
     logic                      dec_ram_en      = 1'b0;
     logic                      dec_pia1_en     = 1'b0;
@@ -87,16 +88,18 @@ module system_bus_tb;
     ) dut (
         .sys_clock_i(sys_clock),
 
+        .bus_owner_pre_i(bus_owner),
+        .timing_data_en_pre_i(timing_data_en),
+        .timing_io_en_pre_i(timing_io_en),
+
         .cpu_soft_i(cpu_soft),
-        .phys_cpu_be_i(phys_cpu_be),
         .cpu_be_i(cpu_be),
         .cpu_data_strobe_i(cpu_data_strobe),
-        .cpu_wr_en_i(cpu_wr_en),
+        .cpu_wr_en_pre_i(cpu_wr_en),
         .cpu_addr_i(cpu_addr),
         .cpu_we_i(cpu_we),
         .cpu_dout_i(cpu_dout),
         .cpu_bus_data_i(cpu_bus_data),
-        .timing_data_en_i(timing_data_en),
 
         .dec_ram_en_i(dec_ram_en),
         .dec_pia1_en_i(dec_pia1_en),
@@ -157,8 +160,8 @@ module system_bus_tb;
 
     // Clear all stimulus inputs to idle between test cases.
     task automatic clear_inputs;
-        cpu_soft        = 1'b0;
-        phys_cpu_be     = 1'b0;
+        cpu_soft          = 1'b0;
+        bus_owner         = OWNER_WB_RAM;
         cpu_be          = 1'b0;
         cpu_data_strobe = 1'b0;
         cpu_wr_en       = 1'b0;
@@ -167,6 +170,7 @@ module system_bus_tb;
         cpu_dout        = '0;
         cpu_bus_data    = '0;
         timing_data_en  = 1'b0;
+        timing_io_en    = 1'b1;
 
         dec_ram_en      = 1'b0;
         dec_pia1_en     = 1'b0;
@@ -188,7 +192,6 @@ module system_bus_tb;
         wb_ram_we       = 1'b0;
         wb_ram_dout     = '0;
         wb_ram_doe      = 1'b0;
-
         wb_io_bus_own   = 1'b0;
         wb_io_addr      = '0;
         wb_io_dout      = '0;
@@ -211,7 +214,113 @@ module system_bus_tb;
         #1;
     endtask
 
+    // Soft-CPU mode drives R/W at OWNER_CPU start ahead of timing_io_en.
+    task automatic soft_cpu_rw_drive_test;
+        clear_inputs;
+        cpu_soft     = 1'b1;
+        bus_owner    = OWNER_CPU;
+        cpu_be       = 1'b1;
+        cpu_we       = 1'b0;
+        timing_io_en = 1'b0;
+        dec_via_en   = 1'b1;
+        tick;
+        `assert_equal(cpu_we_oe_o, 1'b1)
+        `assert_equal(cpu_we_o, 1'b0)
+        `assert_equal(io_oe_o, 1'b0)
+
+        timing_io_en = 1'b1;
+        tick;
+        `assert_equal(io_oe_o, 1'b1)
+        `assert_equal(cpu_we_oe_o, 1'b1)
+        `assert_equal(cpu_we_o, 1'b0)
+    endtask
+
+    // The bridge establishes R/W on OWNER_WB_IO before timing_io_en asserts,
+    // and retains R/W for one cycle after io_oe_o drops.
+    task automatic bridge_direction_turnaround_test(input bit write_access);
+        clear_inputs;
+        bus_owner = OWNER_WB_IO;
+        timing_io_en = 1'b0;
+        wb_io_bus_own = 1'b1;
+        wb_io_we = write_access;
+        wb_io_oe = 1'b1;
+        wb_io_via_cs = 1'b1;
+        wb_io_doe = write_access;
+        tick;
+        `assert_equal(cpu_we_oe_o, 1'b1)
+        `assert_equal(cpu_we_o, write_access)
+        `assert_equal(io_oe_o, 1'b0)
+
+        timing_io_en = 1'b1;
+        tick;
+        `assert_equal(io_oe_o, 1'b1)
+        `assert_equal(cpu_we_oe_o, 1'b1)
+        `assert_equal(cpu_we_o, write_access)
+
+        bus_owner = OWNER_WB_RAM;
+        wb_io_bus_own = 1'b0;
+        wb_io_oe = 1'b0;
+        wb_io_via_cs = 1'b0;
+        wb_io_doe = 1'b0;
+        tick;
+        `assert_equal(io_oe_o, 1'b0)
+        `assert_equal(cpu_we_oe_o, 1'b1)
+        `assert_equal(cpu_we_o, write_access)
+
+        tick;
+        `assert_equal(cpu_we_oe_o, 1'b0)
+    endtask
+
+    // Interception may change after the I/O transceiver starts a read; both handoffs need a gap.
+    task automatic intercepted_read_turnaround_test;
+        clear_inputs;
+        cpu_soft  = 1'b1;
+        bus_owner = OWNER_CPU;
+        cpu_be = 1'b1;
+        dec_via_en = 1'b1;
+        tick;
+        `assert_equal(io_oe_o, 1'b1)
+        `assert_equal(cpu_data_oe_o, 1'b0)
+
+        periph_doe[0] = 1'b1;
+        periph_dout[0] = 8'h5a;
+        periph_io_oe_mute[0] = 1'b1;
+        tick;
+        `assert_equal(io_oe_o, 1'b0)
+        `assert_equal(cpu_data_oe_o, 1'b0)
+        tick;
+        `assert_equal(cpu_data_oe_o, 1'b1)
+
+        periph_doe[0] = 1'b0;
+        periph_io_oe_mute[0] = 1'b0;
+        tick;
+        `assert_equal(cpu_data_oe_o, 1'b0)
+        `assert_equal(io_oe_o, 1'b0)
+        tick;
+        `assert_equal(io_oe_o, 1'b1)
+    endtask
+
     task static run;
+        soft_cpu_rw_drive_test;
+        bridge_direction_turnaround_test(1'b0);
+        bridge_direction_turnaround_test(1'b1);
+        intercepted_read_turnaround_test;
+
+        // Dropping timing_io_en while cpu_be remains high deasserts registered
+        // /IO_OE, chip selects, and /RAM_OE ahead of BE falling.
+        clear_inputs;
+        bus_owner  = OWNER_CPU;
+        cpu_be     = 1'b1;
+        dec_via_en = 1'b1;
+        tick;
+        `assert_equal(io_oe_o, 1'b1);
+        `assert_equal(via_cs_o, 1'b1);
+
+        timing_io_en = 1'b0;
+        tick;
+        `assert_equal(io_oe_o, 1'b0);
+        `assert_equal(via_cs_o, 1'b0);
+
         // Idle Wishbone-RAM read drives wb_ram_addr and ram_oe_o.
         clear_inputs;
         wb_ram_addr = 17'h1ABCD; // bit 11=1, bit 10=0, bit 15=1, bit 16=1
@@ -242,6 +351,7 @@ module system_bus_tb;
         // Soft CPU VRAM read ($8000-$8FFF) masks A10/A11 via video_ram_mask.
         clear_inputs;
         cpu_soft       = 1'b1;
+        bus_owner      = OWNER_CPU;
         cpu_be         = 1'b1;
         cpu_addr       = 16'h8C34; // A11=1, A10=1
         dec_ram_en     = 1'b1;
@@ -266,6 +376,7 @@ module system_bus_tb;
         // and leaves A10/A11 unmasked.
         clear_inputs;
         cpu_soft       = 1'b1;
+        bus_owner      = OWNER_CPU;
         cpu_be         = 1'b1;
         cpu_addr       = 16'h9C34; // A11=1, A10=1
         dec_ram_en     = 1'b1;
@@ -288,6 +399,7 @@ module system_bus_tb;
         // before timing_data_en and cpu_wr_en open the write window.
         clear_inputs;
         cpu_soft       = 1'b1;
+        bus_owner      = OWNER_CPU;
         cpu_be         = 1'b1;
         cpu_we         = 1'b1;
         cpu_addr       = 16'h9010;
@@ -316,7 +428,7 @@ module system_bus_tb;
 
         // Physical CPU paused by READY keeps address bus ownership (cpu_addr_oe_o=0).
         clear_inputs;
-        phys_cpu_be = 1'b1;
+        bus_owner = OWNER_CPU;
         tick;
         `assert_equal(cpu_addr_oe_o, 1'b0);
         `assert_equal(cpu_we_oe_o, 1'b0);
@@ -327,6 +439,7 @@ module system_bus_tb;
         // and is masked when an $EFxx fabric peripheral (e.g. ACIA/dongle) claims
         // the read without asserting any physical I/O mute signals.
         clear_inputs;
+        bus_owner       = OWNER_CPU;
         cpu_bus_data    = 8'hEE;
         cpu_data_strobe = 1'b1;
         tick;
@@ -349,6 +462,7 @@ module system_bus_tb;
         // Partial-claim peripheral (e.g. IEEE or userport gamepad) mutes /IO_OE
         // while keeping the addressed physical chip's CS enabled.
         clear_inputs;
+        bus_owner            = OWNER_CPU;
         cpu_be               = 1'b1;
         dec_via_en           = 1'b1;
         periph_doe[2]        = 1'b1;
@@ -362,6 +476,7 @@ module system_bus_tb;
         // Full-claim peripheral (e.g. keyboard): periph_io_cs_mute alone
         // suppresses both CS and /IO_OE without needing periph_io_oe_mute.
         clear_inputs;
+        bus_owner            = OWNER_CPU;
         cpu_be               = 1'b1;
         dec_pia1_en          = 1'b1;
         periph_doe[3]        = 1'b1;
@@ -374,6 +489,8 @@ module system_bus_tb;
 
         // Wishbone-I/O bridge drives external address, WE, data, and CS.
         clear_inputs;
+        bus_owner     = OWNER_WB_IO;
+        timing_io_en  = 1'b0;
         wb_io_bus_own = 1'b1;
         wb_io_addr    = 16'hE812;
         wb_io_we      = 1'b1;
@@ -381,6 +498,8 @@ module system_bus_tb;
         wb_io_pia1_cs = 1'b1;
         wb_io_doe     = 1'b1;
         wb_io_dout    = 8'h99;
+        tick;
+        timing_io_en  = 1'b1;
         tick;
         `assert_equal(cpu_addr_o, 16'hE812);
         `assert_equal(cpu_we_o, 1'b1);

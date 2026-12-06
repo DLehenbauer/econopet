@@ -42,6 +42,9 @@ module mock_system (
     logic [    DATA_WIDTH-1:0] top_data_oe;
     logic top_we_n;
     logic top_we_n_oe;
+    logic top_ready;
+    logic top_ready_oe;
+    assign cpu_ready_o = !top_ready_oe || top_ready;
 
     // RAM
     logic ram_addr_a10_o;
@@ -81,7 +84,9 @@ module mock_system (
         .sys_clock_i(sys_clock),
 
         .cpu_be_o(cpu_be),
-        .cpu_ready_o(cpu_ready_o),
+        .cpu_ready_i(cpu_ready_o),
+        .cpu_ready_o(top_ready),
+        .cpu_ready_oe(top_ready_oe),
         .cpu_reset_n_i(cpu_reset_n_o),
         .cpu_reset_n_o(top_reset_n),
         .cpu_reset_n_oe(top_reset_n_oe),
@@ -126,8 +131,8 @@ module mock_system (
 
     logic [CPU_ADDR_WIDTH-1:0] cpu_addr;
     logic [DATA_WIDTH-1:0] cpu_data;
-    logic cpu_data_oe;
-    logic cpu_we_n;
+    wire cpu_data_oe;
+    wire cpu_we_n;
     logic cpu_sync;
 
     mock_cpu mock_cpu(
@@ -167,6 +172,8 @@ module mock_system (
 
     mock_bus mock_bus (
         .clock_i(sys_clock),
+        .cpu_clock_i(cpu_clock_o),
+        .guest_slot_i(top.main.timing_cpu_be),
 
         // Incoming bus outputs from FPGA 'top' module
         .top_addr_i(top_addr),
@@ -186,6 +193,9 @@ module mock_system (
         // Incoming bus signals from SRAM
         .ram_data_i(ram_data),
         .ram_data_oe_i(ram_data_oe),
+        .ram_addr_i(ram_addr),
+        .ram_oe_ni(ram_oe_n_o),
+        .ram_we_ni(ram_we_n_o),
 
         // Incoming bus outputs from 'mock_io' module
         .io_data_i(io_data),
@@ -195,6 +205,17 @@ module mock_system (
         .bus_data_o(bus_data_mux),
         .bus_data_oe_o(bus_data_mux_oe),
         .bus_we_n_o(bus_we_n)
+    );
+
+    mock_io mock_io (
+        .phi2_i(cpu_clock_o),
+        .phys_cpu_be_i(cpu_be),
+        .io_oe_ni(io_oe_n),
+        .pia1_cs_ni(pia1_cs_n),
+        .pia2_cs_ni(pia2_cs_n),
+        .via_cs_ni(via_cs_n),
+        .rs_i(bus_addr[3:0]),
+        .we_ni(bus_we_n)
     );
 
     task static set_io_data(input logic [DATA_WIDTH-1:0] data);

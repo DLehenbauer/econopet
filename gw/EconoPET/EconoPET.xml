@@ -1,4 +1,4 @@
-<efx:project xmlns:efx="http://www.efinixinc.com/enf_proj" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" name="EconoPET" description="" last_change="1794782470" sw_version="2025.2.288.2.10" last_run_state="pass" last_run_flow="bitstream" config_result_in_sync="sync" design_ood="sync" place_ood="sync" route_ood="sync" xsi:schemaLocation="http://www.efinixinc.com/enf_proj enf_proj.xsd">
+<efx:project xmlns:efx="http://www.efinixinc.com/enf_proj" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" name="EconoPET" description="" last_change="1796588840" sw_version="2025.2.288.2.10" last_run_state="pass" last_run_flow="bitstream" config_result_in_sync="sync" design_ood="sync" place_ood="sync" route_ood="sync" xsi:schemaLocation="http://www.efinixinc.com/enf_proj enf_proj.xsd">
     <efx:device_info>
         <efx:family name="Trion" />
         <efx:device name="T20Q144" />
@@ -101,6 +101,7 @@
         <efx:sim_file name="sim/wbc_mux_tb.sv" />
         <efx:sim_file name="sim/wb_driver.sv" />
         <efx:sim_file name="sim/mock_sram.sv" />
+        <efx:sim_file name="sim/mock_io.sv" />
         <efx:sim_file name="sim/mock_sram_tb.sv" />
         <efx:sim_file name="sim/mock_cpu.sv" />
         <efx:sim_file name="sim/mock_bus.sv" />

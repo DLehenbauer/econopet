@@ -228,6 +228,10 @@ module system (
         end
     end
 
+    logic cpu_ready_drive;
+    logic cpu_ready_oe;
+    assign cpu_ready_o = !cpu_ready_oe || cpu_ready_drive;
+
     top top (
         .sys_clock_i,
         .status_no,
@@ -236,7 +240,9 @@ module system (
         .cpu_reset_n_oe,
         .cpu_be_o,
         .cpu_clock_o,
-        .cpu_ready_o,
+        .cpu_ready_i(cpu_ready_o),
+        .cpu_ready_o(cpu_ready_drive),
+        .cpu_ready_oe,
         .cpu_addr_i,
         .cpu_addr_o,
         .cpu_addr_oe,

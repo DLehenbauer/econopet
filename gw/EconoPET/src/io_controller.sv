@@ -123,8 +123,8 @@ module io_controller (
                     wbp_data_o <= cpu_data_i;
                 end
 
-                // This strobe is observed one system clock after PHI2 falls,
-                // preserving the external devices' post-PHI2 hold interval.
+                // Release ACTIVE on cpu_hold_strobe_i (system_bus.sv gates the
+                // external /IO_OE and CS outputs with timing_io_en_pre_i).
                 if (cpu_hold_strobe_i) begin
                     bus_reserve_q <= 1'b0;
                     state_q <= ACK;
@@ -141,4 +141,11 @@ module io_controller (
             end
         endcase
     end
+
+    // synthesis off
+    always_ff @(posedge wb_clock_i) begin
+        assert (!bus_own_o || bus_reserve_o)
+            else $fatal(1, "I/O bridge owns the bus without reserving it");
+    end
+    // synthesis on
 endmodule

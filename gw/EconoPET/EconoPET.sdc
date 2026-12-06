@@ -50,9 +50,9 @@ proc arbiter_clock_edges { rise fall } {
 
 #                                                              rise fall
 create_generated_clock -name cpu_phi -source [get_ports {sys_clock_i}] \
-    -edges [arbiter_clock_edges 52 61] [get_nets {main/soft_cpu_clock}]
+    -edges [arbiter_clock_edges 53 61] [get_nets {main/soft_cpu_clock}]
 create_generated_clock -name e6809 -source [get_ports {sys_clock_i}] \
-    -edges [arbiter_clock_edges 53 61] [get_nets {main/cpu6809_e}]
+    -edges [arbiter_clock_edges 54 61] [get_nets {main/cpu6809_e}]
 create_generated_clock -name q6809 -source [get_ports {sys_clock_i}] \
     -edges [arbiter_clock_edges 51 60] [get_nets {main/cpu6809_q}]
 
@@ -113,19 +113,25 @@ set_false_path -from [get_ports {spi0_cs_ni}]
 # bus slot at 64 MHz), not by single-cycle output delay constraints. The
 # set_output_delay values here ensure clean same-cycle output transitions.
 
-# CPU control signals (directly registered in timing.sv).
+# CPU clock, PIA1 clock, and BE are registered in timing.sv; RDY OE follows CPU control.
 set_output_delay -clock sys_clock_i -max $board_delay_max [get_ports {cpu_clock_o}]
 set_output_delay -clock sys_clock_i -min 0                [get_ports {cpu_clock_o}]
+set_output_delay -clock sys_clock_i -max $board_delay_max [get_ports {pia1_clock_o}]
+set_output_delay -clock sys_clock_i -min 0                [get_ports {pia1_clock_o}]
 set_output_delay -clock sys_clock_i -max $board_delay_max [get_ports {cpu_be_o}]
 set_output_delay -clock sys_clock_i -min 0                [get_ports {cpu_be_o}]
-set_output_delay -clock sys_clock_i -max $board_delay_max [get_ports {cpu_ready_o}]
-set_output_delay -clock sys_clock_i -min 0                [get_ports {cpu_ready_o}]
+set_output_delay -clock sys_clock_i -max $board_delay_max [get_ports {cpu_ready_oe}]
+set_output_delay -clock sys_clock_i -min 0                [get_ports {cpu_ready_oe}]
 
-# SRAM address and data (active during FPGA bus-master slots).
-set_output_delay -clock sys_clock_i -max $board_delay_max [get_ports {ram_addr_a*_o cpu_addr_o[*]}]
-set_output_delay -clock sys_clock_i -min 0                [get_ports {ram_addr_a*_o cpu_addr_o[*]}]
-set_output_delay -clock sys_clock_i -max $board_delay_max [get_ports {cpu_data_o[*]}]
-set_output_delay -clock sys_clock_i -min 0                [get_ports {cpu_data_o[*]}]
+# SRAM address, data, R/W, and their registered tristate output enables.
+# Constraining the registered OE and R/W pads bounds FF-to-pad skew so the
+# one-cycle turnaround guards in timing.sv and system_bus.sv hold in silicon.
+set_output_delay -clock sys_clock_i -max $board_delay_max [get_ports {ram_addr_a*_o cpu_addr_o[*] cpu_addr_oe[*]}]
+set_output_delay -clock sys_clock_i -min 0                [get_ports {ram_addr_a*_o cpu_addr_o[*] cpu_addr_oe[*]}]
+set_output_delay -clock sys_clock_i -max $board_delay_max [get_ports {cpu_data_o[*] cpu_data_oe[*]}]
+set_output_delay -clock sys_clock_i -min 0                [get_ports {cpu_data_o[*] cpu_data_oe[*]}]
+set_output_delay -clock sys_clock_i -max $board_delay_max [get_ports {cpu_we_n_o cpu_we_n_oe}]
+set_output_delay -clock sys_clock_i -min 0                [get_ports {cpu_we_n_o cpu_we_n_oe}]
 
 # SRAM control: OE and WE must be tightly aligned with address/data outputs.
 # The bus arbiter guarantees tAS (0 ns) and tDW (25 ns) via multi-cycle state machine.
@@ -143,12 +149,6 @@ set_output_delay -clock sys_clock_i -max $board_delay_max [get_ports {pia2_cs_n_
 set_output_delay -clock sys_clock_i -min 0                [get_ports {pia2_cs_n_o}]
 set_output_delay -clock sys_clock_i -max $board_delay_max [get_ports {via_cs_n_o}]
 set_output_delay -clock sys_clock_i -min 0                [get_ports {via_cs_n_o}]
-
-# Tristate OE signals (Efinix separate _oe ports) control pad direction. The bus
-# arbiter toggles cpu_be_o multiple sys_clock_i cycles before data transitions,
-# so OE changes have a multi-cycle budget. False path avoids over-constraining
-# these long combinational paths (cpu_be_o -> address decode -> OE).
-set_false_path -to [get_ports {cpu_addr_oe[*] cpu_data_oe[*]}]
 
 # ============================================================================
 # Video and Audio Outputs (sys_clock_i domain)
@@ -183,18 +183,15 @@ set_output_delay -clock sys_clock_i -min 0                [get_ports {spi_stall_
 # Open-Drain / Constant CPU Control Outputs
 # ============================================================================
 #
-# cpu_reset_n, cpu_irq_n, cpu_nmi_n: active-low open-drain signals. The _o
+# cpu_reset_n, cpu_irq_n, cpu_nmi_n, cpu_ready: open-drain signals. The _o
 # data port is tied to 0 (constant), the _oe port controls assertion.
 #
 # Constant outputs (tied off in RTL, confirmed in mapped netlist):
-#   cpu_reset_n_o, cpu_irq_n_o, cpu_nmi_n_o = 0
-#   cpu_we_n_o = 1
+#   cpu_reset_n_o, cpu_irq_n_o, cpu_nmi_n_o, cpu_ready_o = 0
 #   cpu_irq_n_oe = 0  (IRQ never driven by FPGA)
-#   cpu_we_n_oe = 0   (CPU always drives RWB)
 
-set_false_path -to [get_ports {cpu_reset_n_o cpu_irq_n_o cpu_nmi_n_o}]
-set_false_path -to [get_ports {cpu_we_n_o}]
-set_false_path -to [get_ports {cpu_irq_n_oe cpu_we_n_oe}]
+set_false_path -to [get_ports {cpu_reset_n_o cpu_irq_n_o cpu_nmi_n_o cpu_ready_o}]
+set_false_path -to [get_ports {cpu_irq_n_oe}]
 
 # Quasi-static OE outputs (written by MCU via SPI register file, change only
 # during initialization). Board-delay constraint provides a basic fabric check.
@@ -266,14 +263,14 @@ set_multicycle_path -hold 1 -start \
     -to [get_clocks {cpu_phi e6809 q6809}]
 
 # cpu_rdata_q (preserved via syn_preserve in main.sv) updates only when
-# timing_data_strobe pulses at arbiter cycle 56, then holds for the entire 64-cycle
-# frame. The earliest soft-CPU capture edges fall at cycle 60 (q6809, 4 cycles),
-# cycle 61 (cpu_phi, 5 cycles), and cycle 62 (e6809, 6 cycles). Model the
-# conservative 4-cycle setup budget and matching -15.625 ns hold offset.
-set_multicycle_path -setup 4 -start \
+# timing_data_strobe pulses at arbiter cycle 57, then holds for the entire 64-cycle
+# frame. The earliest soft-CPU capture edges fall at cycle 60 (q6809, 3 cycles)
+# and cycle 61 (cpu_phi and e6809, 4 cycles). Model the conservative 3-cycle
+# setup budget and matching -15.625 ns hold offset.
+set_multicycle_path -setup 3 -start \
     -from [get_cells {main/cpu_rdata_q*}] \
     -to [get_clocks {cpu_phi e6809 q6809}]
-set_multicycle_path -hold 3 -start \
+set_multicycle_path -hold 2 -start \
     -from [get_cells {main/cpu_rdata_q*}] \
     -to [get_clocks {cpu_phi e6809 q6809}]
 

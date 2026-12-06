@@ -1,12 +1,16 @@
 // SPDX-License-Identifier: CC0-1.0
 // https://github.com/dlehenbauer/econopet
 
+`timescale 1ns / 1ps
+
 `include "./sim/tb.svh"
 
 import common_pkg::*;
 
 module mock_bus (
     input logic clock_i,
+    input logic cpu_clock_i,
+    input logic guest_slot_i,
 
     // Incoming bus signals from FPGA 'top' module
     input logic [CPU_ADDR_WIDTH-1:0] top_addr_i,
@@ -24,8 +28,11 @@ module mock_bus (
     input logic cpu_we_n_i,
 
     // Incoming bus signals from SRAM
-    input logic [DATA_WIDTH-1:0] ram_data_i,
-    input logic ram_data_oe_i,
+    input logic [RAM_ADDR_WIDTH-1:0] ram_addr_i,
+    input logic [    DATA_WIDTH-1:0] ram_data_i,
+    input logic                      ram_data_oe_i,
+    input logic                      ram_oe_ni,
+    input logic                      ram_we_ni,
 
     // Incoming bus signals from IO
     input logic [DATA_WIDTH-1:0] io_data_i,
@@ -36,6 +43,208 @@ module mock_bus (
     output logic bus_data_oe_o,
     output logic bus_we_n_o
 );
+    realtime cpu_release_time = 0.0;
+    realtime addr_release_time = 0.0;
+    realtime we_release_time = 0.0;
+    bit cpu_seen = 1'b0;
+    bit addr_driven_seen = 1'b0;
+    bit addr_release_seen = 1'b0;
+    bit we_driven_seen = 1'b0;
+    bit we_release_seen = 1'b0;
+    realtime ram_read_release = 0.0;
+    realtime fpga_data_release = 0.0;
+    realtime io_read_release = 0.0;
+    bit ram_read_seen = 1'b0;
+    bit ram_read_release_seen = 1'b0;
+    bit fpga_data_seen = 1'b0;
+    bit fpga_data_release_seen = 1'b0;
+    bit io_read_seen = 1'b0;
+    bit io_read_release_seen = 1'b0;
+    realtime ram_write_start = 0.0;
+    realtime ram_write_end = 0.0;
+    realtime ram_addr_change = 0.0;
+    realtime ram_data_change = 0.0;
+    bit ram_guest_write_active = 1'b0;
+    bit ram_guest_write_done = 1'b0;
+    bit ram_write_end_seen = 1'b0;
+
+    // Check assumed CPU release time before an FPGA address or R/W driver starts.
+    task automatic check_cpu_release(input realtime change_time, input string signal_name);
+        if (cpu_be_i !== 1'b0 || (cpu_seen && change_time - cpu_release_time < real'(CPU_tBHZ_ASSUMED)))
+            $fatal(1, "[%0t] FPGA %s enabled before physical CPU BE-to-high-Z interval (%0dns)",
+                $time, signal_name, CPU_tBHZ_ASSUMED);
+    endtask
+
+    // Require a registered FPGA release edge before the CPU may drive. The
+    // required pad/board skew is checked separately on the fitted design.
+    task automatic check_fpga_release(
+        input bit driven_seen,
+        input bit release_seen,
+        input logic active,
+        input realtime release_time,
+        input realtime change_time,
+        input string signal_name
+    );
+        if (active !== 1'b0 || (driven_seen && (!release_seen || change_time - release_time < NS_PER_CYCLE)))
+            $fatal(1, "[%0t] Physical CPU BE rose before FPGA %s was released for one cycle",
+                $time, signal_name);
+    endtask
+
+    // SRAM /OE must have released before the CPU may start driving data.
+    task automatic check_sram_release(input realtime change_time, input string event_name);
+        if (ram_oe_ni !== 1'b1 ||
+            (ram_read_seen && (!ram_read_release_seen || change_time - ram_read_release < real'(SRAM_tOHZ))))
+            $fatal(1, "[%0t] SRAM /OE was not released for %0dns before %s",
+                $time, SRAM_tOHZ, event_name);
+    endtask
+
+    always @(posedge top_addr_oe_i) begin
+        realtime change_time;
+        change_time = $realtime;
+        #0.001;
+        check_cpu_release(change_time, "address");
+        addr_driven_seen = 1'b1;
+        addr_release_seen = 1'b0;
+    end
+
+    always @(negedge top_addr_oe_i) begin
+        if (addr_driven_seen) begin
+            addr_release_time = $realtime;
+            addr_release_seen = 1'b1;
+        end
+    end
+
+    always @(posedge top_we_n_oe_i) begin
+        realtime change_time;
+        change_time = $realtime;
+        #0.001;
+        check_cpu_release(change_time, "R/W");
+        we_driven_seen = 1'b1;
+        we_release_seen = 1'b0;
+    end
+
+    always @(negedge top_we_n_oe_i) begin
+        if (we_driven_seen) begin
+            we_release_time = $realtime;
+            we_release_seen = 1'b1;
+        end
+    end
+
+    always @(posedge cpu_be_i) begin
+        realtime change_time;
+        change_time = $realtime;
+        #0.001;
+        check_fpga_release(addr_driven_seen, addr_release_seen, top_addr_oe_i,
+            addr_release_time, change_time, "address");
+        check_fpga_release(we_driven_seen, we_release_seen, top_we_n_oe_i,
+            we_release_time, change_time, "R/W");
+        check_sram_release(change_time, "physical CPU BE");
+        cpu_seen = 1'b1;
+    end
+
+    always @(negedge cpu_be_i)
+        if (cpu_seen) cpu_release_time = $realtime;
+
+    always @(negedge ram_oe_ni) begin
+        ram_read_seen = 1'b1;
+        ram_read_release_seen = 1'b0;
+    end
+
+    always @(posedge ram_oe_ni) begin
+        if (ram_read_seen) begin
+            ram_read_release = $realtime;
+            ram_read_release_seen = 1'b1;
+        end
+    end
+
+    always @(posedge top_data_oe_i) begin
+        fpga_data_seen = 1'b1;
+        fpga_data_release_seen = 1'b0;
+    end
+
+    always @(negedge top_data_oe_i) begin
+        if (fpga_data_seen) begin
+            fpga_data_release = $realtime;
+            fpga_data_release_seen = 1'b1;
+        end
+    end
+
+    // Under the explicit CPU write-drive assumption, the earliest new
+    // physical write may drive at rising PHI2.
+    always @(posedge cpu_clock_i) begin
+        realtime phi2_rise_time;
+        phi2_rise_time = $realtime;
+        #0.001;
+        if (cpu_be_i && !cpu_we_n_i) begin
+            check_sram_release(phi2_rise_time, "physical CPU write");
+            check_fpga_release(fpga_data_seen, fpga_data_release_seen, top_data_oe_i,
+                fpga_data_release, phi2_rise_time, "data");
+        end
+    end
+
+    always @(ram_addr_i) begin
+        if (ram_write_end_seen && $realtime - ram_write_end < NS_PER_CYCLE)
+            $fatal(1, "[%0t] SRAM address changed too soon after guest write", $time);
+        ram_addr_change = $realtime;
+    end
+
+    always @(bus_data_o or bus_data_oe_o) begin
+        if (ram_write_end_seen && $realtime - ram_write_end < NS_PER_CYCLE)
+            $fatal(1, "[%0t] SRAM data changed too soon after guest write", $time);
+        ram_data_change = $realtime;
+    end
+
+    always @(posedge guest_slot_i) begin
+        #0.001;
+        if (!ram_we_ni)
+            $fatal(1, "[%0t] SRAM write remained active when the guest slot began", $time);
+    end
+
+    // Guest writes occur during PHI2 high. Require a full nominal clock of
+    // slack beyond the SRAM pulse/data minima and before falling PHI2. Fitted
+    // pad and PCB skew must still be checked against this margin.
+    always @(negedge ram_we_ni) begin
+        realtime start_time;
+        start_time = $realtime;
+        #0.001;
+        if (guest_slot_i) begin
+            if (!cpu_clock_i)
+                $fatal(1, "[%0t] Guest SRAM write started while PHI2 was low", $time);
+            if (ram_guest_write_done)
+                $fatal(1, "[%0t] Multiple SRAM writes in one guest cycle", $time);
+            ram_guest_write_active = 1'b1;
+            ram_write_start = start_time;
+        end
+    end
+
+    always @(posedge ram_we_ni) begin
+        if (ram_guest_write_active) begin
+            ram_write_end = $realtime;
+            ram_guest_write_active = 1'b0;
+            ram_guest_write_done = 1'b1;
+            ram_write_end_seen = 1'b1;
+            if (ram_write_end - ram_write_start < real'(SRAM_tWP) + NS_PER_CYCLE)
+                $fatal(1, "[%0t] Guest SRAM WE pulse %.3fns lacks a full clock of margin over %0dns",
+                    $time, ram_write_end - ram_write_start, SRAM_tWP);
+            #0.001;
+            if (!bus_data_oe_o)
+                $fatal(1, "[%0t] Guest SRAM write data bus is undriven", $time);
+            if (ram_write_end - ram_data_change < real'(SRAM_tDW) + NS_PER_CYCLE)
+                $fatal(1, "[%0t] Guest SRAM write data setup %.3fns lacks required margin",
+                    $time, ram_write_end - ram_data_change);
+            if ($isunknown(ram_addr_i) || ram_write_end - ram_addr_change < real'(SRAM_tAW))
+                $fatal(1, "[%0t] Guest SRAM write address setup %.3fns violates %0dns",
+                    $time, ram_write_end - ram_addr_change, SRAM_tAW);
+        end
+    end
+
+    always @(negedge cpu_clock_i) begin
+        #0.001;
+        if (ram_guest_write_active)
+            $fatal(1, "[%0t] Guest SRAM write did not finish by falling PHI2", $time);
+        ram_guest_write_done = 1'b0;
+    end
+
     // Arbitrate between FPGA and CPU driving address bus.
     wire top_driving_addr = top_addr_oe_i;                  // FPGA drives address bus when OE asserted.
     wire cpu_driving_addr = cpu_be_i;                       // CPU drives address bus when BE asserted.
@@ -94,6 +303,43 @@ module mock_bus (
                   :                 1'b1;    // released: no writer
     wire io_driving_data  = !io_oe_n_i && eff_we_n;         // I/O chips drive data bus when IO asserted and CPU/FPGA are reading.
     wire [3:0] data_drivers = {io_driving_data, ram_data_oe_i, cpu_driving_data, top_driving_data};
+
+    // Track the CPU-side I/O transceiver output even after /IO_OE is deasserted.
+    always @(negedge io_oe_n_i or posedge eff_we_n) begin
+        realtime start_time;
+        start_time = $realtime;
+        #0.001;
+        if (io_oe_n_i === 1'b0 && eff_we_n !== 1'b0) begin
+            if (top_data_oe_i !== 1'b0 ||
+                (fpga_data_seen && (!fpga_data_release_seen ||
+                 start_time - fpga_data_release < NS_PER_CYCLE)))
+                $fatal(1, "[%0t] I/O transceiver read enabled before FPGA data release", $time);
+            io_read_seen = 1'b1;
+            io_read_release_seen = 1'b0;
+        end
+    end
+
+    always @(posedge io_oe_n_i) begin
+        if (io_read_seen && !io_read_release_seen) begin
+            io_read_release = $realtime;
+            io_read_release_seen = 1'b1;
+        end
+    end
+
+    always @(posedge top_data_oe_i) begin
+        realtime start_time;
+        start_time = $realtime;
+        #0.001;
+        if (io_read_seen && (!io_read_release_seen ||
+            start_time - io_read_release < real'(IOTX_tPHZ)))
+            $fatal(1, "[%0t] FPGA data enabled before I/O transceiver read release", $time);
+    end
+
+    always @(data_drivers) begin
+        #0.001;
+        if (!$onehot0(data_drivers))
+            $fatal(1, "[%0t] Multiple data bus drivers between clock edges: %b", $time, data_drivers);
+    end
 
     always_comb begin
         bus_data_oe_o = 1'b0;

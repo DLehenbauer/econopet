@@ -41,7 +41,7 @@ module ieee (
 
     // CPU bus snoop/inject
     input  logic                     cpu_be_i,
-    input  logic                     cpu_addr_strobe_i,
+    input  logic                     cpu_addr_strobe_pre_i,
     input  logic                     cpu_data_strobe_i,
     input  logic [   DATA_WIDTH-1:0] cpu_data_i,
     output logic [   DATA_WIDTH-1:0] cpu_data_o,
@@ -119,9 +119,9 @@ module ieee (
         end else begin
             // Gate snap_dly and snap_valid with cpu_be_i so MCU io_ctl bridge cycles
             // (when cpu_be_i == 0) never overwrite the snooped guest I/O shadows.
-            snap_dly <= {snap_dly[1:0], cpu_addr_strobe_i && cpu_be_i};
+            snap_dly <= {snap_dly[1:0], cpu_addr_strobe_pre_i && cpu_be_i};
             // BE fall ends the cycle (a stale snapshot must not inject into the next).
-            if (cpu_addr_strobe_i || !cpu_be_i) snap_valid <= 1'b0;
+            if (cpu_addr_strobe_pre_i || !cpu_be_i) snap_valid <= 1'b0;
             if (snap_dly[2] && cpu_be_i) begin
                 snap_valid <= 1'b1;
                 snap_pia1  <= pia1_cs_i;
@@ -808,7 +808,7 @@ module ieee (
     // Compose PIA2 Port A readback from output-configured ORA bits and input-configured virtual DIO bits.
     wire [7:0] pia2_pa_composed = (pia2_ora & pia2_ddra) | (bus_dio & ~pia2_ddra);
 
-    // Register per-chip external transceiver/chip-select claims on both cpu_addr_strobe_i
+    // Register per-chip external transceiver/chip-select claims on both cpu_addr_strobe_pre_i
     // (one clock before rising PHI2, matching typical tBVD setup) and snap_dly[0]
     // (at rising PHI2, covering worst-case 30 ns W65C02S tBVD plus pad/fabric
     // routing alongside address_decoding.sv), then hold steady across PHI2 and
@@ -830,7 +830,7 @@ module ieee (
             claim_pia2   <= 1'b0;
             claim_via_oe <= 1'b0;
             claim_via_cs <= 1'b0;
-        end else if (cpu_addr_strobe_i || snap_dly[0]) begin
+        end else if (cpu_addr_strobe_pre_i || snap_dly[0]) begin
             claim_pia1   <= !cpu_we_i && pia1_read_claim;
             claim_pia2   <= 1'b1;
             claim_via_oe <= via_oe_claim;
@@ -845,7 +845,7 @@ module ieee (
         end else begin
             cpu_data_oe <= 1'b0;
 
-            if (cpu_addr_strobe_i) cpu_data_oe <= 1'b0;
+            if (cpu_addr_strobe_pre_i) cpu_data_oe <= 1'b0;
             if (enable && cpu_be_i && snap_valid && !snap_we) begin
                 if (snap_pia2 && claim_pia2) begin
                     // Serve all four PIA2 addresses from the internal virtual-bus and shadow model.

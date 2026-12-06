@@ -85,16 +85,19 @@ module video_crtc_timing_tb;
 
     timing timing (
         .sys_clock_i(clock),
+        .cpu_io_reserve_i(1'b0),
         .clk16_en_o(clk16_en),
         .clk8_en_o(clk8_en),
         .cpu_be_o(),
+        .bus_owner_pre_o(),
+        .cpu_io_en_pre_o(),
         .cpu_clock_o(cpu_clock),
         .soft_cpu_clock_o(),
-        .cpu_addr_strobe_o(),
+        .cpu_addr_strobe_pre_o(),
         .cpu_data_strobe_o(crtc_clk_en),
-        .cpu_data_en_o(),
+        .cpu_data_en_pre_o(),
         .cpu_hold_strobe_o(),
-        .cpu_wr_en_o(),
+        .cpu_wr_en_pre_o(),
         .load_sr1_o(load_sr1),
         .load_sr2_o(load_sr2),
         .grant_o(grant),
@@ -337,11 +340,11 @@ module video_crtc_timing_tb;
         // Edge must occur while PHI2 is low so PIA1 CB1 -> /IRQ settles before PHI2 falls.
         `assert_equal(cpu_clock, 1'b0);
         @(posedge cpu_clock);
-        `assert_equal(sys_cycle_counter - edge_cycle, 64'd35);
+        `assert_equal(sys_cycle_counter - edge_cycle, 64'd36);
         @(negedge cpu_clock);
-        `assert_equal(sys_cycle_counter - edge_cycle, 64'd43);
+        `assert_equal(sys_cycle_counter - edge_cycle, 64'd42);
         @(posedge video_h_sync_9in);
-        `assert_equal(sys_cycle_counter - edge_cycle, 64'(5 * SYS_CLOCK_MHZ + 47));
+        `assert_equal(sys_cycle_counter - edge_cycle, 64'(5 * SYS_CLOCK_MHZ + 48));
 
         // Count PHI2 falling edges from the falling edge of video_on_o (including the
         // same-cycle PHI2 fall where the 6502 samples /IRQ) to the accepted Wishbone
@@ -377,11 +380,11 @@ module video_crtc_timing_tb;
         edge_cycle = sys_cycle_counter;
         `assert_equal(cpu_clock, 1'b0);
         @(posedge cpu_clock);
-        `assert_equal(sys_cycle_counter - edge_cycle, 64'd35);
+        `assert_equal(sys_cycle_counter - edge_cycle, 64'd36);
         @(negedge cpu_clock);
-        `assert_equal(sys_cycle_counter - edge_cycle, 64'd43);
+        `assert_equal(sys_cycle_counter - edge_cycle, 64'd42);
         @(posedge video_h_sync_9in);
-        `assert_equal(sys_cycle_counter - edge_cycle, 64'(5 * SYS_CLOCK_MHZ + 47));
+        `assert_equal(sys_cycle_counter - edge_cycle, 64'(5 * SYS_CLOCK_MHZ + 48));
     endtask
 
     task run;
