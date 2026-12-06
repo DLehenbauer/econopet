@@ -13,15 +13,25 @@
 set board_delay_max 2.0
 set board_delay_min 0.0
 
-# Bypass-mode GPIO_OUT max pad delays from outflow/EconoPET.pt_timing.rpt (C3).
-# Including GPIO_OUT_max in set_output_delay (per Efinity bypass-mode STA)
-# bounds core FF-to-pad routing to ~2.3-4.6 ns (after the ~5.9 ns clock tree),
-# ensuring the one-cycle I/O setup, hold, and bus-turnaround margins hold in
-# silicon across banks with different pad speeds.
-set gpio_out_fast_max     3.1   ;# cpu_clock_o, cpu_be_o, ram_oe/we, cpu_we (2.86-3.03 ns)
-set gpio_out_pia1_clk_max 5.0   ;# pia1_clock_o (4.98 ns)
-set gpio_out_oe_max       5.1   ;# cpu_data_oe[*], cpu_addr_oe[4..11] (5.03 ns)
-set gpio_out_io_max       5.5   ;# io_oe_n_o, pia1/pia2/via_cs_n_o (5.37-5.50 ns)
+# Efinity-specific STA quirk (Efinity Timing Closure User Guide v7.4,
+# https://www.efinixinc.com/docs/efinity-timing-closure-v7.4.pdf, "I/O
+# Constraints" / bypass-mode "Unsynchronized I/O"): unlike Vivado or Quartus,
+# Efinity's core static timing analyzer stops at the core-to-interface boundary
+# rather than the package pins. For non-registered (bypass-mode) GPIO outputs
+# driven by fabric flip-flops, Efinity does not add the I/O buffer delay
+# automatically. Designers must add GPIO_OUT_max from Interface Designer's
+# outflow/EconoPET.pt_timing.rpt (C3) to set_output_delay -max so the timer
+# accounts for pad speed differences and bounds core FF-to-pad routing (about
+# 2.3-4.6 ns remaining after the ~5.9 ns internal clock tree).
+#
+# Pad delays differ by physical I/O cell type on Trion T20Q144 even though all
+# pins run in 3.3 V LVCMOS mode (drive_strength="1"):
+#   - LVDS-capable bottom-edge pads (GPIOB_*, is_lvds_gpio="true"): 2.86-3.03 ns
+#   - Standard right-edge GPIO pads (GPIOR_*, is_lvds_gpio="false"): 4.98-5.50 ns
+set gpio_out_fast_max     3.1   ;# GPIOB_* LVDS-capable pads (2.86-3.03 ns)
+set gpio_out_pia1_clk_max 5.0   ;# pia1_clock_o on GPIOR_158 (4.98 ns)
+set gpio_out_oe_max       5.1   ;# GPIOR_* addr[4..11]/data pads (4.98-5.03 ns)
+set gpio_out_io_max       5.5   ;# GPIOR_* io_oe_n and pia/via CS pads (5.37-5.50 ns)
 set io_ctrl_output_delay_max [expr { $board_delay_max + $gpio_out_io_max }]
 
 # ============================================================================
@@ -126,17 +136,20 @@ set_false_path -from [get_ports {spi0_cs_ni}]
 
 # CPU clock, PIA1 clock, and BE are registered in timing.sv; RDY OE follows CPU control.
 set_output_delay -clock sys_clock_i -max [expr { $board_delay_max + $gpio_out_fast_max }]     [get_ports {cpu_clock_o}]
-set_output_delay -clock sys_clock_i -min 0                                                     [get_ports {cpu_clock_o}]
+set_output_delay -clock sys_clock_i -min 0                                                    [get_ports {cpu_clock_o}]
 set_output_delay -clock sys_clock_i -max [expr { $board_delay_max + $gpio_out_pia1_clk_max }] [get_ports {pia1_clock_o}]
-set_output_delay -clock sys_clock_i -min 0                                                     [get_ports {pia1_clock_o}]
+set_output_delay -clock sys_clock_i -min 0                                                    [get_ports {pia1_clock_o}]
 set_output_delay -clock sys_clock_i -max [expr { $board_delay_max + $gpio_out_fast_max }]     [get_ports {cpu_be_o}]
-set_output_delay -clock sys_clock_i -min 0                                                     [get_ports {cpu_be_o}]
+set_output_delay -clock sys_clock_i -min 0                                                    [get_ports {cpu_be_o}]
 set_output_delay -clock sys_clock_i -max [expr { $board_delay_max + $gpio_out_fast_max }]     [get_ports {cpu_ready_oe}]
-set_output_delay -clock sys_clock_i -min 0                                                     [get_ports {cpu_ready_oe}]
+set_output_delay -clock sys_clock_i -min 0                                                    [get_ports {cpu_ready_oe}]
 
 # SRAM address, data, R/W, and their registered tristate output enables.
-# Use per-bank GPIO_OUT_max values from outflow/EconoPET.pt_timing.rpt so each
-# pad's core FF-to-pad budget reflects its real bank speed.
+# Efinity's core timer excludes bypass-mode pad delays (see the GPIO_OUT note
+# above), so each pin group adds its bank's GPIO_OUT_max from
+# outflow/EconoPET.pt_timing.rpt. cpu_addr[15:0] is split because bits
+# 0..3 and 12..15 sit on faster LVDS-capable GPIOB_* pads (2.86-2.92 ns),
+# while bits 4..11 sit on slower standard GPIOR_* pads (4.98-5.03 ns).
 set_output_delay -clock sys_clock_i -max [expr { $board_delay_max + $gpio_out_fast_max }] \
     [get_ports {ram_addr_a15_o ram_addr_a16_o cpu_addr_o[0] cpu_addr_o[1] cpu_addr_o[2] cpu_addr_o[3] cpu_addr_o[12] cpu_addr_o[13] cpu_addr_o[14] cpu_addr_o[15] cpu_addr_oe[0] cpu_addr_oe[1] cpu_addr_oe[2] cpu_addr_oe[3] cpu_addr_oe[12] cpu_addr_oe[13] cpu_addr_oe[14] cpu_addr_oe[15]}]
 set_output_delay -clock sys_clock_i -min 0 \
@@ -145,24 +158,25 @@ set_output_delay -clock sys_clock_i -max [expr { $board_delay_max + $gpio_out_oe
     [get_ports {ram_addr_a10_o ram_addr_a11_o cpu_addr_o[4] cpu_addr_o[5] cpu_addr_o[6] cpu_addr_o[7] cpu_addr_o[8] cpu_addr_o[9] cpu_addr_o[10] cpu_addr_o[11]}]
 set_output_delay -clock sys_clock_i -min 0 \
     [get_ports {ram_addr_a10_o ram_addr_a11_o cpu_addr_o[4] cpu_addr_o[5] cpu_addr_o[6] cpu_addr_o[7] cpu_addr_o[8] cpu_addr_o[9] cpu_addr_o[10] cpu_addr_o[11]}]
-# cpu_addr_oe[4..11] shares one fanout-16 FF across opposite banks; bounding
-# by GPIO_OUT_max (5.1 ns) caps core routing at <= 4.66 ns (total <= 9.7 ns),
-# leaving > 9 ns of turnaround margin before BE rises one cycle later.
+# cpu_addr_oe[4..11] shares one fanout-16 FF across opposite edges of the die.
+# Bounding it by GPIO_OUT_max alone (5.1 ns) caps core routing at <= 4.66 ns
+# (total pad delay <= 9.7 ns), leaving > 9 ns of turnaround margin before BE
+# rises one cycle later.
 set_output_delay -clock sys_clock_i -max $gpio_out_oe_max \
     [get_ports {cpu_addr_oe[4] cpu_addr_oe[5] cpu_addr_oe[6] cpu_addr_oe[7] cpu_addr_oe[8] cpu_addr_oe[9] cpu_addr_oe[10] cpu_addr_oe[11]}]
 set_output_delay -clock sys_clock_i -min 0 \
     [get_ports {cpu_addr_oe[4] cpu_addr_oe[5] cpu_addr_oe[6] cpu_addr_oe[7] cpu_addr_oe[8] cpu_addr_oe[9] cpu_addr_oe[10] cpu_addr_oe[11]}]
 set_output_delay -clock sys_clock_i -max [expr { $board_delay_max + $gpio_out_oe_max }]   [get_ports {cpu_data_o[*] cpu_data_oe[*]}]
-set_output_delay -clock sys_clock_i -min 0                                                 [get_ports {cpu_data_o[*] cpu_data_oe[*]}]
+set_output_delay -clock sys_clock_i -min 0                                                [get_ports {cpu_data_o[*] cpu_data_oe[*]}]
 set_output_delay -clock sys_clock_i -max [expr { $board_delay_max + $gpio_out_fast_max }] [get_ports {cpu_we_n_o cpu_we_n_oe}]
-set_output_delay -clock sys_clock_i -min 0                                                 [get_ports {cpu_we_n_o cpu_we_n_oe}]
+set_output_delay -clock sys_clock_i -min 0                                                [get_ports {cpu_we_n_o cpu_we_n_oe}]
 
 # SRAM control: OE and WE must be tightly aligned with address/data outputs.
 # The bus arbiter guarantees tAS (0 ns) and tDW (25 ns) via multi-cycle state machine.
 set_output_delay -clock sys_clock_i -max [expr { $board_delay_max + $gpio_out_fast_max }] [get_ports {ram_oe_n_o}]
-set_output_delay -clock sys_clock_i -min 0                                                 [get_ports {ram_oe_n_o}]
+set_output_delay -clock sys_clock_i -min 0                                                [get_ports {ram_oe_n_o}]
 set_output_delay -clock sys_clock_i -max [expr { $board_delay_max + $gpio_out_fast_max }] [get_ports {ram_we_n_o}]
-set_output_delay -clock sys_clock_i -min 0                                                 [get_ports {ram_we_n_o}]
+set_output_delay -clock sys_clock_i -min 0                                                [get_ports {ram_we_n_o}]
 
 # I/O chip selects and transceiver enable (active during CPU bus slots only).
 # Tightened to bound core FF-to-pad routing for the 1-cycle I/O setup and

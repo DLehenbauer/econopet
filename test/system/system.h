@@ -1548,13 +1548,32 @@ class System {
         dut_->sp7_i = stimulus.spare[4];
         dut_->sp8_i = stimulus.spare[5];
     }
+    // Resolve the shared CPU address bus between the FPGA and a physical CPU.
+    uint16_t bus_address() const {
+        const Vsystem& dut = *dut_;
+        if (dut.cpu_addr_oe && dut.cpu_be_o)
+            throw failure<std::runtime_error>("bus address", "physical CPU and FPGA both drive the address bus");
+        if (dut.cpu_addr_oe) return dut.cpu_addr_o;
+        if (dut.cpu_be_o) return dut.cpu_addr_i;
+        return 0;
+    }
+    // Resolve the shared R/W net (active-low write). When undriven, the FPGA's
+    // internal weak pull-up biases the net high (read).
+    bool bus_we_n() const {
+        const Vsystem& dut = *dut_;
+        if (dut.cpu_we_n_oe && dut.cpu_be_o)
+            throw failure<std::runtime_error>("bus R/W", "physical CPU and FPGA both drive R/W");
+        if (dut.cpu_we_n_oe) return dut.cpu_we_n_o != 0;
+        if (dut.cpu_be_o) return dut.cpu_we_n_i != 0;
+        return true;
+    }
     // Reconstruct the physical SRAM address from split production address pins.
     econopet::SramAddress ram_address() const {
         const Vsystem& dut = *dut_;
         return econopet::SramAddress{
             (static_cast<uint32_t>(dut.ram_addr_a16_o) << 16) | (static_cast<uint32_t>(dut.ram_addr_a15_o) << 15) |
             (static_cast<uint32_t>(dut.ram_addr_a11_o) << 11) | (static_cast<uint32_t>(dut.ram_addr_a10_o) << 10) |
-            (dut.cpu_addr_o & SharedRamAddressMask)};
+            (bus_address() & SharedRamAddressMask)};
     }
     // A physical CPU releases its data whenever the FPGA deasserts BE.
     bool physical_cpu_driving() const {
@@ -1573,14 +1592,14 @@ class System {
         }
         if (dut.cpu_data_oe & DataBusEnabled)
             return dut.cpu_data_o;
-        if (!dut.io_oe_n_o && dut.cpu_we_n_o)
+        if (!dut.io_oe_n_o && bus_we_n())
             return io_read_data();
         return dut.ram_oe_n_o ? econopet::io::PortAllHigh : ram_[ram_address().value()];
     }
     // Preview the physically selected peripheral without acknowledging its read.
     uint8_t io_read_data() const {
         const Vsystem& dut = *dut_;
-        const uint8_t reg = dut.cpu_addr_o & econopet::io::ViaRegisterMask;
+        const uint8_t reg = bus_address() & econopet::io::ViaRegisterMask;
         if (!dut.pia1_cs_n_o)
             return io_.pia1().peek(static_cast<econopet::io::PiaRegister>(reg & econopet::io::PiaRegisterMask));
         if (!dut.pia2_cs_n_o)
@@ -1631,8 +1650,8 @@ class System {
         econopet::io::ChipSelects written = ChipSelect::None;
         try {
             written = io_.sample({dut.cpu_clock_o != 0, dut.cpu_reset_active_o != 0, selects,
-                                  static_cast<uint8_t>(dut.cpu_addr_o & econopet::io::ViaRegisterMask),
-                                  write_bus_data(), dut.cpu_we_n_o == 0, dut.pia1_clock_o != 0},
+                                  static_cast<uint8_t>(bus_address() & econopet::io::ViaRegisterMask),
+                                  write_bus_data(), !bus_we_n(), dut.pia1_clock_o != 0},
                                  completed);
         } catch (const std::logic_error& error) {
             throw failure<std::logic_error>("I/O sample", error.what());
