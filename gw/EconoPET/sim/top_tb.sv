@@ -363,6 +363,7 @@ module top_tb;
         logic [DATA_WIDTH-1:0] dout;
         logic [DATA_WIDTH-1:0] addr_lo;
         logic [DATA_WIDTH-1:0] addr_hi;
+        realtime bp_rdy_fall_time;
         integer i;
 
         $display("[%t] Begin Breakpoint Test", $time);
@@ -391,8 +392,17 @@ module top_tb;
         mock_system.spi_write_at(common_pkg::wb_reg_addr(REG_CPU), 8'b0000_0001);
         `assert_equal(cpu_ready, 1'b1);
 
-        // Wait for the reset sequence (~7 cycles) and the opcode fetch at $027A.
-        repeat (20) @(posedge cpu_clock);
+        // Wait for the breakpoint to pull RDY low and verify RDY setup time
+        // before falling PHI2 meets tPCS + board trace delay.
+        @(negedge cpu_ready);
+        bp_rdy_fall_time = $realtime;
+        @(negedge cpu_clock);
+        assert ($realtime - bp_rdy_fall_time >= real'(CPU_tPCS + 2 * MAX_TRACE_DELAY_NS))
+            else $fatal(1, "Breakpoint RDY setup %.3fns violates tPCS + 2*trace >= %0dns",
+                $realtime - bp_rdy_fall_time, CPU_tPCS + 2 * MAX_TRACE_DELAY_NS);
+
+        // Wait a few cycles to ensure the CPU stays halted.
+        repeat (5) @(posedge cpu_clock);
 
         // ---- Verify initial halt ----
         mock_system.spi_read_at(common_pkg::wb_reg_addr(REG_STATUS), dout);

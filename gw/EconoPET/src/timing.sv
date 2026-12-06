@@ -308,6 +308,13 @@ module timing (
             $fatal(1, "CPU_DATA_STROBE (%0d) must be in [CPU_PHI_START (%0d), CPU_PHI_END (%0d))",
                 CPU_DATA_STROBE, CPU_PHI_START, CPU_PHI_END);
 
+        // Breakpoint detection registers RDY deassertion on the sys_clock_i edge
+        // after CPU_DATA_STROBE; it must settle CPU_tPCS + trace before falling PHI2.
+        if ((CPU_PHI_END - (CPU_DATA_STROBE + 1)) * NS_PER_CYCLE < CPU_tPCS + 2 * MAX_TRACE_DELAY_NS)
+            $fatal(1, "Breakpoint RDY setup %.1fns violates tPCS + 2*trace >= %0dns",
+                (CPU_PHI_END - (CPU_DATA_STROBE + 1)) * NS_PER_CYCLE,
+                CPU_tPCS + 2 * MAX_TRACE_DELAY_NS);
+
         // RAM read setup: address out (tBVD + trace) then access time (tAA + trace)
         if ((CPU_DATA_STROBE - CPU_BE_START) * NS_PER_CYCLE < CPU_tBVD + SRAM_tAA + 2 * MAX_TRACE_DELAY_NS)
             $fatal(1, "RAM read setup %.1fns violates tBVD + tAA + 2*trace >= %0dns",

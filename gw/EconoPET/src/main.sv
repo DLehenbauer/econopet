@@ -305,6 +305,10 @@ module main (
     // Delay the consumer strobe so same-edge consumers see the new capture.
     // Both soft cores and the physical CPU share this captured-data boundary.
     // Video/WB keep the raw pins and raw strobe.
+    // Soft-core writes and injected reads must not race their own external
+    // pad round trip (hardware-marginal; sim's ideal feedback hides it).
+    wire [DATA_WIDTH-1:0] cpu_bus_data_live = (cpu_be && fpga_data_oe) ? fpga_data : cpu_data_i;
+
     logic [DATA_WIDTH-1:0] cpu_bus_data_q = '0;
     logic                  timing_data_strobe_q = 1'b0;
     logic                  cpu_data_strobe_q = 1'b0;
@@ -312,10 +316,7 @@ module main (
     (* syn_preserve = "true" *) logic [DATA_WIDTH-1:0] cpu_rdata_q = '0;
     always_ff @(posedge sys_clock_i) begin
         if (timing_data_strobe) begin
-            // Soft-core writes and injected reads must not race their own
-            // external pad round trip (hardware-marginal; sim's ideal feedback
-            // hides it).
-            cpu_bus_data_q <= (cpu_be && fpga_data_oe) ? fpga_data : cpu_data_i;
+            cpu_bus_data_q <= cpu_bus_data_live;
             if (cpu_be)
                 cpu_rdata_q <= fpga_data_oe ? fpga_data : cpu_data_i;
         end
@@ -505,12 +506,15 @@ module main (
                  : cpu_is_soft6502 ? m6502_sync
                  :                   cpu_sync_i;
 
+    // Sample on timing_data_strobe (cycle 57, matching cpu_bus_data_q) so RDY
+    // drops two sys_clock cycles (31.25 ns) before falling PHI2 at cycle 59,
+    // leaving ample margin over W65C02S tPCS (15 ns) plus pad/board skew.
     breakpoint breakpoint (
         .sys_clock_i(sys_clock_i),
         .cpu_sync_i(bp_sync),
-        .cpu_data_i(cpu_bus_data_q),
+        .cpu_data_i(cpu_bus_data_live),
         .cpu_addr_i(cpu_addr),
-        .cpu_data_strobe_i(cpu_data_strobe),
+        .cpu_data_strobe_i(timing_data_strobe),
         .cpu_be_i(cpu_be),
         .cpu_ready_i(reg_cpu_ready),
         .clear_i(bp_clear),
