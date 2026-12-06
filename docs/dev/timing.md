@@ -59,35 +59,36 @@ Within the 64-cycle, 64MHz arbiter frame:
 
 | Event | Arbiter cycle | Purpose |
 |-------|--------------:|---------|
-| External PHI2 rises | 52 | Starts the physical peripheral transfer |
-| CPU data strobe | 55 | External read or write data is guaranteed valid |
-| External PHI2 falls | 60 | PIA and VIA latch the transfer |
+| External PHI2 rises | 53 | Starts the physical peripheral transfer |
+| CPU data strobe | 56 | External read or write data is guaranteed valid |
+| External PHI2 falls | 59 | PIA and VIA latch the transfer |
 | Soft 6809 Q falls | 60 | Samples synchronized interrupt inputs |
 | Soft 6502 clock and 6809 E fall | 61 | Advances the selected soft CPU |
 
-The 15.625ns interval from external PHI2 falling at cycle 60 to the soft-CPU
-falling edge at cycle 61 exceeds the VIA's worst-case 10ns hold requirement.
-Consequently, soft-CPU address, R/W, and write data remain stable without
-adding bus latches.
+The 31.25ns interval from external PHI2 falling at cycle 59 to the soft-CPU
+falling edge at cycle 61 exceeds the VIA's worst-case 10ns hold requirement and
+leaves one cycle for the registered I/O transceiver `/IO_OE` to disable before
+`BE` falls. Consequently, soft-CPU address, R/W, and write data remain stable
+without adding bus latches.
 
 `cpu_data_strobe` is itself registered. `main.sv` observes it on the following
-system-clock edge, captures `cpu_data_q` for system-clock consumers, and raises
-the delayed consumer strobe. That pulse also clocks `soft_cpu_data_q`, an
-independent copy used only by the soft cores. This gives external data one
-system-clock period to reach both capture registers. The soft-core copy remains
-stable for five more system cycles before the selected core falls.
+system-clock edge (cycle 57), captures `cpu_bus_data_q` for system-clock
+consumers, captures `cpu_rdata_q` for the soft cores, and raises the delayed
+consumer strobe. Both capture registers bypass the external pad round trip when
+the FPGA itself is driving read or write data (`fpga_data_oe`). The soft-core
+copy `cpu_rdata_q` remains stable for four more system cycles before the
+selected core falls at cycle 61.
 
 `EconoPET.sdc` models the short soft-core pulses with explicit generated-clock
 edges. The first rising edge processes the initial `cycle_count` value 63, so
 arbiter cycle 0 is processed on the second rising edge. SDC numbers every
 source-clock transition (rise 1, fall 2, next rise 3), so arbiter cycle N
-corresponds to source edge `2N+3`. The SDC also constrains the pin-to-capture
-path to one system period. The delayed `cpu_data_strobe_q` pulse directly clocks
-`soft_cpu_data_q` at cycle 56 and is declared as its generated launch clock.
-STA can therefore derive the five-cycle setup and full-frame hold relationships
-without a data-path exception. Keeping `cpu_data_q` on `sys_clock_i` separately
-gives its consumers an ordinary one-cycle relationship. Remaining hold
-adjustments are limited to edge-elastic READY/interrupt controls. The 6809's
+corresponds to source edge `2N+3`. `cpu_rdata_q` stays on `sys_clock_i` and is
+marked `syn_preserve` so `EconoPET.sdc` can apply a 3-cycle setup / 2-cycle
+hold multicycle path from `cpu_rdata_q` to the soft-CPU clock domains (`cpu_phi`
+and `e6809`), while keeping `cpu_bus_data_q` on an ordinary single-cycle
+`sys_clock_i` path. Remaining hold adjustments are limited to edge-elastic
+READY/interrupt controls. The 6809's
 IRQ sample register provides the first Q-domain synchronizer stage.
 
 ## W65C21N (PIA)

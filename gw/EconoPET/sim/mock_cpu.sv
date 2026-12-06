@@ -69,10 +69,12 @@ module mock_cpu (
         $display("[%t]   CPU Write %04x <- %02x", $time, addr, data);
 
         @(posedge cpu_clock_i);
+        @(negedge cpu_clock_i);
+        assert (ready_i === 1'b1)
+            else $fatal(1, "[%0t] Manual CPU write at $%04x while RDY=%b", $time, addr, ready_i);
 
         // Return to read mode after write completes to avoid unintended
-        // repeated writes on subsequent bus cycles
-        @(negedge cpu_clock_i);
+        // repeated writes on subsequent bus cycles.
         set_we = 1'b0;
     endtask
 
@@ -92,7 +94,8 @@ module mock_cpu (
         // drive valid data onto the bus.
         @(posedge cpu_clock_i);
         @(negedge cpu_clock_i);
-
+        assert (ready_i === 1'b1)
+            else $fatal(1, "[%0t] Manual CPU read at $%04x while RDY=%b", $time, addr, ready_i);
         assert(data_valid_i)
             else $fatal(1, "[%0t] CPU sampled an undriven data bus at $%04x", $time, addr);
         data = data_i;
@@ -125,10 +128,10 @@ module mock_cpu (
 
     assign data_o = manual_mode ? set_data : cpu_data;
 
-    // BE and RWB together enable the W65C02S's data drivers, which then need
-    // tBVD to reach valid data or high-Z. That turn-on delay is what lets the
-    // SRAM release (tOHZ) before the CPU takes the bus.
-    wire drive_data = be_i && (manual_mode ? set_we : !cpu_rw);
+    // The W65C02S only drives write data while PHI2 is high (after tMDS) and
+    // holds it past falling PHI2 (tDHW). Delaying both edges by tBVD models
+    // write-data launch during PHI2 and release after PHI2/BE.
+    wire drive_data = be_i && cpu_clock_i && (manual_mode ? set_we : !cpu_rw);
     assign #(CPU_tBVD) data_oe_o = drive_data;
 
     assign sync_o = manual_mode ? 1'b0 : cpu_sync_early;

@@ -165,17 +165,19 @@ module main (
     logic grant_valid;
     logic wb_io_reserve;
     logic soft_cpu_clock;
+    bus_owner_t timing_bus_owner_pre;
 
     // Raw bus-cycle strobes and enables from timing.sv. These mark the
     // scheduled bus phases (BE, address/data valid, write window, and post-PHI2
     // hold) before gating by CPU selection, READY, or I/O bridge reservation
     // (see also the qualified cpu_* signals below).
-    logic timing_cpu_be;        // Scheduled CPU bus-enable window
-    logic timing_addr_strobe;   // Pulsed one cycle before cpu_addr_i is valid
-    logic timing_data_strobe;   // Pulsed when read/write bus data is valid
-    logic timing_data_en;       // Safe external write-data drive window
-    logic timing_hold_strobe;   // Pulsed when post-PHI2 bus hold time has been met
-    logic timing_wr_en;         // Scheduled SRAM write-pulse window
+    logic timing_cpu_be;          // Scheduled CPU bus-enable window
+    logic timing_addr_strobe_pre; // Pulsed one cycle before cpu_addr_i is valid
+    logic timing_data_strobe;     // Pulsed when read/write bus data is valid
+    logic timing_data_en_pre;     // Pre-registered soft-CPU write-data drive window
+    logic timing_io_en_pre;       // Pre-registered external I/O and read window
+    logic timing_hold_strobe;     // Pulsed when post-PHI2 bus hold time has been met
+    logic timing_wr_en_pre;       // Pre-registered SRAM write-pulse window
 
     // CPU select, driven by the register file below (REG_CPU_SEL).
     // Three options share one bitstream; switching does not reconfigure the
@@ -199,16 +201,21 @@ module main (
 
     timing timing (
         .sys_clock_i(sys_clock_i),
+        .cpu_soft_i(cpu_soft),
+        .cpu_io_reserve_i(wb_io_reserve),
         .clk16_en_o(clk16_en),
         .clk8_en_o(clk8_en),
         .cpu_be_o(timing_cpu_be),
+        .cpu_phys_be_o(cpu_be_o),
+        .bus_owner_pre_o(timing_bus_owner_pre),
+        .cpu_io_en_pre_o(timing_io_en_pre),
         .cpu_clock_o(cpu_clock_o),
         .soft_cpu_clock_o(soft_cpu_clock),
-        .cpu_addr_strobe_o(timing_addr_strobe),
+        .cpu_addr_strobe_pre_o(timing_addr_strobe_pre),
         .cpu_data_strobe_o(timing_data_strobe),
-        .cpu_data_en_o(timing_data_en),
+        .cpu_data_en_pre_o(timing_data_en_pre),
         .cpu_hold_strobe_o(timing_hold_strobe),
-        .cpu_wr_en_o(timing_wr_en),
+        .cpu_wr_en_pre_o(timing_wr_en_pre),
         .load_sr1_o(load_sr1),
         .load_sr2_o(load_sr2),
         .grant_o(grant),
@@ -220,19 +227,19 @@ module main (
     // shared CPU clock.
     assign pia1_clock_o = cpu_clock_o;
 
-    // phys_cpu_be describes physical bus ownership, independent of execution.
-    // The arbiter grants the socketed CPU an address/data window, but a pending
-    // I/O-controller reservation preempts that grant so the FPGA can borrow
-    // the slot. READY is intentionally absent: a stopped W65C02S must retain
-    // bus-buffer ownership until BE preempts it for an I/O bridge transaction.
+    // Derive CPU-slot ownership once from timing_bus_owner_pre so every
+    // consumer agrees on who owns the external bus:
+    //   timing_cpu_own   - physical or soft CPU owns the bus (independent of
+    //                      RDY so a halted physical W65C02S keeps bus-buffer
+    //                      ownership until BE preempts it for the I/O bridge)
+    //   timing_wb_io_own - Wishbone I/O bridge borrowed the halted CPU slot
     //
-    // cpu6502_be instead describes an active 6502 guest access. It combines
-    // bus ownership with RDY and is used for all internal decode, strobes, and
-    // peripheral side effects. Thus READY stops execution without making the
-    // FPGA and physical CPU contend for address/R-W ownership.
-    wire phys_cpu_be = timing_cpu_be && !wb_io_reserve;
-    wire cpu6502_be  = phys_cpu_be && cpu_ready_o;
-    assign cpu_be_o  = cpu_soft ? 1'b0 : phys_cpu_be;
+    // cpu6502_be combines CPU bus ownership with RDY and gates all internal
+    // decode, strobes, and peripheral side effects for the 6502.
+    wire timing_cpu_own   = (timing_bus_owner_pre == OWNER_CPU);
+    wire timing_wb_io_own = (timing_bus_owner_pre == OWNER_WB_IO);
+
+    wire cpu6502_be = timing_cpu_own && cpu_ready_o;
 
     //
     // SuperPET soft 6809
@@ -252,7 +259,7 @@ module main (
     // 6809 clock phases (E/Q) and READY-qualified bus-cycle strobes from
     // timing_6809.sv (gated by wb_io_reserve when muxed into cpu_* below).
     logic cpu6809_be, cpu6809_e, cpu6809_q;
-    logic cpu6809_addr_strobe, cpu6809_hold_strobe, cpu6809_wr_en;
+    logic cpu6809_addr_strobe_pre, cpu6809_hold_strobe, cpu6809_wr_en_pre;
     logic cpu6809_halted;
 
     // cpu_irq_i is asynchronous to sys_clock_i (wire-ORed by the real
@@ -278,16 +285,16 @@ module main (
         .cpu_reset_i(cpu_reset_i || !cpu_is_6809),
         .cpu_be_i(timing_cpu_be),
         .cpu_clock_i(cpu_clock_o),
-        .cpu_addr_strobe_i(timing_addr_strobe),
+        .cpu_addr_strobe_pre_i(timing_addr_strobe_pre),
         .cpu_hold_strobe_i(timing_hold_strobe),
-        .cpu_wr_en_i(timing_wr_en),
+        .cpu_wr_en_pre_i(timing_wr_en_pre),
 
         .cpu6809_be_o(cpu6809_be),
         .cpu6809_e_o(cpu6809_e),
         .cpu6809_q_o(cpu6809_q),
-        .cpu6809_addr_strobe_o(cpu6809_addr_strobe),
+        .cpu6809_addr_strobe_pre_o(cpu6809_addr_strobe_pre),
         .cpu6809_hold_strobe_o(cpu6809_hold_strobe),
-        .cpu6809_wr_en_o(cpu6809_wr_en),
+        .cpu6809_wr_en_pre_o(cpu6809_wr_en_pre),
         .cpu6809_halted_o(cpu6809_halted)
     );
 
@@ -299,6 +306,10 @@ module main (
     // Delay the consumer strobe so same-edge consumers see the new capture.
     // Both soft cores and the physical CPU share this captured-data boundary.
     // Video/WB keep the raw pins and raw strobe.
+    // Soft-core writes and injected reads must not race their own external
+    // pad round trip (hardware-marginal; sim's ideal feedback hides it).
+    wire [DATA_WIDTH-1:0] cpu_bus_data_live = (cpu_be && fpga_data_oe) ? fpga_data : cpu_data_i;
+
     logic [DATA_WIDTH-1:0] cpu_bus_data_q = '0;
     logic                  timing_data_strobe_q = 1'b0;
     logic                  cpu_data_strobe_q = 1'b0;
@@ -306,10 +317,7 @@ module main (
     (* syn_preserve = "true" *) logic [DATA_WIDTH-1:0] cpu_rdata_q = '0;
     always_ff @(posedge sys_clock_i) begin
         if (timing_data_strobe) begin
-            // Soft-core writes must not depend on the one-cycle pad-enable feedback path.
-            cpu_bus_data_q <= (cpu_soft && cpu_be && cpu_we) ? cpu_dout : cpu_data_i;
-            // Injected read data must not race its own pad round trip
-            // (hardware-marginal; sim's ideal feedback hides it).
+            cpu_bus_data_q <= cpu_bus_data_live;
             if (cpu_be)
                 cpu_rdata_q <= fpga_data_oe ? fpga_data : cpu_data_i;
         end
@@ -383,15 +391,15 @@ module main (
                                               : cpu_is_soft6502 ? !m6502_rw
                                               :                   cpu_we_i;
     wire [    DATA_WIDTH-1:0] cpu_dout        = cpu_is_6809 ? mc6809_dout : m6502_dout;
-    // Reset keeps E/Q clocking so the 6809 can sample nRESET. Bridge
-    // reservations still block its bus access.
-    wire                      cpu_be          = cpu_is_6809 ? cpu6809_be && !wb_io_reserve
+    // Reset keeps E/Q clocking so the 6809 can sample nRESET. Gate its bus
+    // strobes by timing_cpu_own so bridge reservations block its bus access.
+    wire                      cpu_be          = cpu_is_6809 ? cpu6809_be && timing_cpu_own
                                                             : cpu6502_be;
-    wire                      cpu_addr_strobe = cpu_is_6809 ? cpu6809_addr_strobe && !wb_io_reserve
-                                                            : timing_addr_strobe && cpu6502_be;
-    wire                      cpu_data_strobe = cpu_data_strobe_q;
-    wire                      cpu_wr_en       = cpu_is_6809 ? cpu6809_wr_en && !wb_io_reserve
-                                                            : timing_wr_en && cpu6502_be;
+    wire                      cpu_addr_strobe_pre = cpu_is_6809 ? cpu6809_addr_strobe_pre && timing_cpu_own
+                                                                : timing_addr_strobe_pre && cpu6502_be;
+    wire                      cpu_data_strobe     = cpu_data_strobe_q;
+    wire                      cpu_wr_en_pre       = cpu_is_6809 ? cpu6809_wr_en_pre && timing_cpu_own
+                                                                : timing_wr_en_pre && cpu6502_be;
 
     wire cpu_wr_strobe = cpu_data_strobe && cpu_we;
 
@@ -499,12 +507,15 @@ module main (
                  : cpu_is_soft6502 ? m6502_sync
                  :                   cpu_sync_i;
 
+    // Sample on timing_data_strobe (cycle 57, matching cpu_bus_data_q) so RDY
+    // drops two sys_clock cycles (31.25 ns) before falling PHI2 at cycle 59,
+    // leaving ample margin over W65C02S tPCS (15 ns) plus pad/board skew.
     breakpoint breakpoint (
         .sys_clock_i(sys_clock_i),
         .cpu_sync_i(bp_sync),
-        .cpu_data_i(cpu_bus_data_q),
+        .cpu_data_i(cpu_bus_data_live),
         .cpu_addr_i(cpu_addr),
-        .cpu_data_strobe_i(cpu_data_strobe),
+        .cpu_data_strobe_i(timing_data_strobe),
         .cpu_be_i(cpu_be),
         .cpu_ready_i(reg_cpu_ready),
         .clear_i(bp_clear),
@@ -763,7 +774,7 @@ module main (
         .wbp_sel_i(io_wb_sel),
 
         .cpu_ready_i(reg_cpu_ready),
-        .cpu_slot_be_i(timing_cpu_be),
+        .cpu_slot_be_i(timing_wb_io_own),
         .cpu_data_strobe_i(timing_data_strobe),
         .cpu_hold_strobe_i(timing_hold_strobe),
         .cpu_data_i(cpu_data_i),
@@ -808,7 +819,7 @@ module main (
         .wbp_sel_i(ieee_wb_sel),
 
         .cpu_be_i(cpu_be),
-        .cpu_addr_strobe_i(cpu_addr_strobe),
+        .cpu_addr_strobe_pre_i(cpu_addr_strobe_pre),
         .cpu_data_strobe_i(cpu_data_strobe),
         .cpu_data_i(cpu_bus_data_q),
         .cpu_data_o(ieee_dout),
@@ -940,16 +951,18 @@ module main (
     ) system_bus (
         .sys_clock_i(sys_clock_i),
 
+        .bus_owner_pre_i(timing_bus_owner_pre),
+        .timing_data_en_pre_i(timing_data_en_pre),
+        .timing_io_en_pre_i(timing_io_en_pre),
+
         .cpu_soft_i(cpu_soft),
-        .phys_cpu_be_i(phys_cpu_be),
         .cpu_be_i(cpu_be),
         .cpu_data_strobe_i(cpu_data_strobe),
-        .cpu_wr_en_i(cpu_wr_en),
+        .cpu_wr_en_pre_i(cpu_wr_en_pre),
         .cpu_addr_i(cpu_addr),
         .cpu_we_i(cpu_we),
         .cpu_dout_i(cpu_dout),
         .cpu_bus_data_i(cpu_bus_data_q),
-        .timing_data_en_i(timing_data_en),
 
         .dec_ram_en_i(dec_ram_en),
         .dec_pia1_en_i(dec_pia1_en),

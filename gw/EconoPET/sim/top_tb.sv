@@ -363,6 +363,7 @@ module top_tb;
         logic [DATA_WIDTH-1:0] dout;
         logic [DATA_WIDTH-1:0] addr_lo;
         logic [DATA_WIDTH-1:0] addr_hi;
+        realtime bp_rdy_fall_time;
         integer i;
 
         $display("[%t] Begin Breakpoint Test", $time);
@@ -391,8 +392,17 @@ module top_tb;
         mock_system.spi_write_at(common_pkg::wb_reg_addr(REG_CPU), 8'b0000_0001);
         `assert_equal(cpu_ready, 1'b1);
 
-        // Wait for the reset sequence (~7 cycles) and the opcode fetch at $027A.
-        repeat (20) @(posedge cpu_clock);
+        // Wait for the breakpoint to pull RDY low and verify RDY setup time
+        // before falling PHI2 meets tPCS + board trace delay.
+        @(negedge cpu_ready);
+        bp_rdy_fall_time = $realtime;
+        @(negedge cpu_clock);
+        assert ($realtime - bp_rdy_fall_time >= real'(CPU_tPCS + 2 * MAX_TRACE_DELAY_NS))
+            else $fatal(1, "Breakpoint RDY setup %.3fns violates tPCS + 2*trace >= %0dns",
+                $realtime - bp_rdy_fall_time, CPU_tPCS + 2 * MAX_TRACE_DELAY_NS);
+
+        // Wait a few cycles to ensure the CPU stays halted.
+        repeat (5) @(posedge cpu_clock);
 
         // ---- Verify initial halt ----
         mock_system.spi_read_at(common_pkg::wb_reg_addr(REG_STATUS), dout);
@@ -407,9 +417,9 @@ module top_tb;
 
         // RDY stops guest accesses, but BE remains with the physical CPU until
         // an I/O-controller reservation preempts the next raw bus slot.
-        @(posedge mock_system.top.main.phys_cpu_be);
+        @(posedge mock_system.top.main.timing_cpu_own);
         #1;
-        `assert_equal(mock_system.top.main.phys_cpu_be, 1'b1);
+        `assert_equal(mock_system.top.main.timing_cpu_own, 1'b1);
         `assert_equal(mock_system.top.main.cpu6502_be, 1'b0);
         `assert_equal(mock_system.top.main.cpu_be, 1'b0);
         `assert_equal(mock_system.cpu_be, 1'b1);
@@ -614,6 +624,85 @@ module top_tb;
         $display("[%t] End Open Bus Test", $time);
     endtask
 
+    // Verify open-drain RDY, physical/soft CPU switching, late-direction SRAM
+    // write, and registered /IO_OE release when physical R/W flips after falling PHI2.
+    task static bus_turnaround_test;
+        logic [DATA_WIDTH-1:0] data;
+
+        // Open-drain RDY: FPGA only pulls low when halted; when released, external
+        // pull-up or W65C02S WAI determines the net level.
+        `assert_equal(mock_system.top.cpu_ready_o, 1'b0)
+        `assert_equal(mock_system.top.cpu_ready_oe, 1'b1)
+        mock_system.spi_write_at(common_pkg::wb_reg_addr(REG_CPU), REG_CPU_READY_MASK);
+        `assert_equal(mock_system.top.cpu_ready_oe, 1'b0)
+        `assert_equal(cpu_ready, 1'b1)
+
+        // Late-direction physical SRAM write: start with stale read R/W during
+        // tBVD; /RAM_OE must stay inactive until tBVD expires, and the write
+        // must complete cleanly even when the physical W65C02S changes address
+        // at tAH and releases write data at tDHW after falling PHI2.
+        @(negedge cpu_clock);
+        mock_system.mock_cpu.set_addr = 16'h0400;
+        mock_system.mock_cpu.set_data = 8'h5a;
+        mock_system.mock_cpu.set_we   = 1'b1;
+        force mock_system.cpu_we_n    = 1'b1;
+        force mock_system.cpu_data_oe = 1'b0;
+        @(posedge mock_system.cpu_be);
+        #(CPU_tBVD + MAX_TRACE_DELAY_NS);
+        `assert_equal(mock_system.ram_oe_n_o, 1'b1)
+        force mock_system.cpu_we_n = 1'b0;
+        @(posedge cpu_clock);
+        force mock_system.cpu_data_oe = 1'b1;
+        @(negedge cpu_clock);
+        // Physical W65C02S is only required to hold address for tAH (10 ns)
+        // and write data for tDHW (10 ns) after falling PHI2 (SRAM tWR=tDH=0).
+        #(CPU_tAH);
+        force mock_system.cpu_addr    = 16'h0401;
+        force mock_system.cpu_data_oe = 1'b0;
+        @(negedge mock_system.cpu_be);
+        mock_system.mock_cpu.set_we = 1'b0;
+        release mock_system.cpu_addr;
+        release mock_system.cpu_data_oe;
+        release mock_system.cpu_we_n;
+        mock_system.cpu_read(16'h0400, data);
+        `assert_equal(data, 8'h5a)
+
+        // Pre-tBVD R/W skew on physical VIA read: start with stale write R/W
+        // during tBVD, then settle to read before tBVD expires. /IO_OE must
+        // stay inactive before tBVD, then assert cleanly for PHI2.
+        @(negedge cpu_clock);
+        mock_system.mock_cpu.set_addr = 16'hE844;
+        mock_system.mock_cpu.set_we   = 1'b0;
+        force mock_system.cpu_we_n    = 1'b0;
+        @(posedge mock_system.cpu_be);
+        #(CPU_tBVD - 5);
+        `assert_equal(mock_system.io_oe_n, 1'b1)
+        force mock_system.cpu_we_n = 1'b1;
+        @(posedge cpu_clock);
+        `assert_equal(mock_system.io_oe_n, 1'b0)
+        @(negedge cpu_clock);
+        `assert_equal(mock_system.bus_data, 8'h10)
+        // Hold R/W low from tAH through the end of BE to exercise mock_io's
+        // post-PHI2 physical-CPU window and confirm registered /IO_OE releases
+        // on the following sys_clock_i edge (before BE falls).
+        #(CPU_tAH);
+        force mock_system.cpu_we_n = 1'b0;
+        @(posedge mock_system.sys_clock);
+        #1;
+        `assert_equal(mock_system.io_oe_n, 1'b1)
+        @(negedge mock_system.cpu_be);
+        release mock_system.cpu_we_n;
+
+        // Switching to soft 6502 / soft 6809 and back must honor physical release.
+        mock_system.spi_write_at(common_pkg::wb_reg_addr(REG_CPU), 8'h00);
+        mock_system.spi_write_at(common_pkg::wb_reg_addr(REG_CPU_SEL), DATA_WIDTH'(CPU_SEL_SOFT_6502));
+        repeat (3) @(posedge cpu_clock);
+        mock_system.spi_write_at(common_pkg::wb_reg_addr(REG_CPU_SEL), DATA_WIDTH'(CPU_SEL_SOFT_6809));
+        repeat (3) @(posedge cpu_clock);
+        mock_system.spi_write_at(common_pkg::wb_reg_addr(REG_CPU_SEL), DATA_WIDTH'(CPU_SEL_PHYS_6502));
+        repeat (3) @(negedge mock_system.cpu_be);
+    endtask
+
     task static run;
         logic [DATA_WIDTH-1:0] cpu_dout;
         int count;
@@ -622,6 +711,7 @@ module top_tb;
         mock_system.init;
         future_gpio_test;
         audio_detect_test;
+        bus_turnaround_test;
         // mock_system.ram_fill(17'h08000, 17'h087ff, 8'd66);      // Fill VRAM with fine checkerboard pattern
 
         spi_ram_test;

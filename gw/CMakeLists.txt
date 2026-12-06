@@ -84,9 +84,10 @@ add_custom_command(
     COMMENT "Compiling FPGA bitstream using Efinity tools (be patient)"
     WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
     ${XML_CHECK_COMMAND}
-    # Use timing-directed P&R for CPU-slot control into the SID's falling-edge registers.
+    # External bus outputs are registered in system_bus.sv and timing.sv, so
+    # TIMING_1 at default placer effort (2) with seed=0 closes timing cleanly.
     COMMAND "./efx.sh" --flow compile --output_dir "${FPGA_OUTPUT_DIR}" --work_dir "${FPGA_WORK_DIR}"
-        --pnr_opts seed=0 optimization_level=TIMING_3 placer_effort_level=3
+        --pnr_opts seed=0 optimization_level=TIMING_1 placer_effort_level=2
     ${XML_RESTORE_COMMAND}
     OUTPUT ${FPGA_BITSTREAM_FILE}
     BYPRODUCTS "${FPGA_OUTPUT_DIR}" "${FPGA_WORK_DIR}"

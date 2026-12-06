@@ -27,17 +27,21 @@ Instructions for developing SystemVerilog gateware for the Efinix FPGA.
 
 ### Naming Suffixes
 
-| Suffix | Meaning | Example |
-|--------|---------|---------|
-| `_i` | Input port | `clock_i` |
-| `_o` | Output port | `data_o` |
-| `_n` | Active-low  | `reset_n` |
-| `_ni` | Active-low input | `cs_ni` |
-| `_no` | Active-low output | `irq_no` |
-| `_en` | Enable signal | `write_en` |
-| `_oe` | Output enable | `data_oe` |
-| `_d` | Combinational next state (D input) | `state_d` |
-| `_q` | Registered output (Q output) | `state_q` |
+Append suffixes in order from innermost to outermost: `<role>_<stage>_<polarity><direction>` (for example, `cpu_wr_en_pre_o` and `io_oe_n_o`, not `cpu_wr_pre_en_o`).
+
+| Slot | Suffix | Meaning | Example |
+|------|--------|---------|---------|
+| Role | `_en` | Enable signal | `write_en` |
+| Role | `_oe` | Output enable | `data_oe` |
+| Role | `_own` | Exclusive bus-pin ownership (including turnaround margins) | `phys_cpu_bus_own_pre`, `wb_io_bus_own` |
+| Stage | `_pre` | Pre-registered signal phased 1 `sys_clock_i` cycle ahead of a downstream register stage | `cpu_io_en_pre_o`, `cpu_wr_en_pre_o` |
+| Stage | `_d` | Combinational next state (D input) | `state_d` |
+| Stage | `_q` | Registered output (Q output) | `state_q` |
+| Polarity / Direction | `_n` | Active-low | `reset_n` |
+| Polarity / Direction | `_i` | Input port | `clock_i` |
+| Polarity / Direction | `_o` | Output port | `data_o` |
+| Polarity / Direction | `_ni` | Active-low input | `cs_ni` |
+| Polarity / Direction | `_no` | Active-low output | `irq_no` |
 
 ### Wishbone Bus Prefixes
 
@@ -52,7 +56,7 @@ Instructions for developing SystemVerilog gateware for the Efinix FPGA.
 | Prefix | Meaning | Example |
 |--------|---------|---------|
 | `timing_` | Raw CPU bus-cycle strobes from `timing.sv` (ungated) | `timing_cpu_be`, `timing_data_strobe` |
-| `phys_` | Physical W65C02S socket-only signals | `phys_cpu_be` |
+| `phys_` | Physical W65C02S socket-only signals | `phys_cpu_be`, `phys_cpu_bus_own_pre` |
 | `cpu_` | Unified active-CPU view across physical 6502, soft 6502, and soft 6809 | `cpu_addr`, `cpu_be`, `cpu_rdata_q`, `cpu_bus_data_q` |
 | `dec_` | Decoded outputs of `address_decoding.sv` | `dec_ram_en`, `dec_pia1_en`, `dec_a15` |
 | `wb_ram_` | Wishbone-to-RAM controller (`ram.sv`) system-bus side | `wb_ram_addr`, `wb_ram_oe`, `wb_ram_we` |
@@ -73,6 +77,20 @@ For SPI signals specifically, follow the [OSHWA resolution](https://oshwa.org/re
 | `SDO` / `SDI` | `MOSI` / `MISO` |
 | `PICO` / `POCI` | (for bidirectional devices) |
 | `CS` | `SS` |
+
+### `always_ff` Read-Before-Write Ordering
+
+When a register is both read and updated with a non-blocking assignment (`<=`) in the same `always_ff` block, place all reads of that register before its assignment so the pre-edge value is obvious without mentally simulating NBA deferral.
+
+```systemverilog
+// Good: reads io_oe_q before updating it
+if (!io_oe_q) begin
+    cpu_we_o <= external_bus_we_d;
+end
+io_oe_q <= io_oe_d;
+```
+
+Default-then-override assignments (e.g., `strobe_q <= 1'b0; if (hit) strobe_q <= 1'b1;`) write without reading and are unaffected by this rule.
 
 ## Code Review Checklist
 
