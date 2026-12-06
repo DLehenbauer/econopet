@@ -629,7 +629,8 @@ module top_tb;
 
         // Late-direction physical SRAM write: start with stale read R/W during
         // tBVD; /RAM_OE must stay inactive until tBVD expires, and the write
-        // must complete cleanly.
+        // must complete cleanly even when the physical W65C02S changes address
+        // at tAH and releases write data at tDHW after falling PHI2.
         @(negedge cpu_clock);
         mock_system.mock_cpu.set_addr = 16'h0400;
         mock_system.mock_cpu.set_data = 8'h5a;
@@ -643,8 +644,14 @@ module top_tb;
         @(posedge cpu_clock);
         force mock_system.cpu_data_oe = 1'b1;
         @(negedge cpu_clock);
-        #(CPU_tDHW);
+        // Physical W65C02S is only required to hold address for tAH (10 ns)
+        // and write data for tDHW (10 ns) after falling PHI2 (SRAM tWR=tDH=0).
+        #(CPU_tAH);
+        force mock_system.cpu_addr    = 16'h0401;
+        force mock_system.cpu_data_oe = 1'b0;
+        @(negedge mock_system.cpu_be);
         mock_system.mock_cpu.set_we = 1'b0;
+        release mock_system.cpu_addr;
         release mock_system.cpu_data_oe;
         release mock_system.cpu_we_n;
         mock_system.cpu_read(16'h0400, data);

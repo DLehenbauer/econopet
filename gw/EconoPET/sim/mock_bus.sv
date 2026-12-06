@@ -67,6 +67,7 @@ module mock_bus (
     bit ram_guest_write_active = 1'b0;
     bit ram_guest_write_done = 1'b0;
     bit ram_write_end_seen = 1'b0;
+    bit ram_write_was_phys = 1'b0;
 
     // Check assumed CPU release time before an FPGA address or R/W driver starts.
     task automatic check_cpu_release(input realtime change_time, input string signal_name);
@@ -182,15 +183,32 @@ module mock_bus (
         end
     end
 
-    always @(ram_addr_i) begin
+    // On physical-CPU writes, the W65C02S guarantees tAH (10 ns) on shared
+    // address lines and tDHW (10 ns) on write data after falling PHI2 (while
+    // SRAM requires 0 ns hold after WE rises). FPGA-driven signals (soft-CPU
+    // address/data and SRAM A10/A11/A15/A16) must hold for a full sys_clock.
+    wire [3:0] fpga_ram_addr_bits = {
+        ram_addr_i[16:15],
+        ram_addr_i[11:10]
+    };
+
+    always @(fpga_ram_addr_bits) begin
         if (ram_write_end_seen && $realtime - ram_write_end < NS_PER_CYCLE)
-            $fatal(1, "[%0t] SRAM address changed too soon after guest write", $time);
+            $fatal(1, "[%0t] FPGA SRAM address bits changed too soon after guest write (%.3fns)",
+                $time, $realtime - ram_write_end);
+    end
+
+    always @(ram_addr_i) begin
+        if (ram_write_end_seen && $realtime - ram_write_end < (ram_write_was_phys ? real'(CPU_tAH) : NS_PER_CYCLE))
+            $fatal(1, "[%0t] SRAM address changed too soon after guest write (%.3fns)",
+                $time, $realtime - ram_write_end);
         ram_addr_change = $realtime;
     end
 
     always @(bus_data_o or bus_data_oe_o) begin
-        if (ram_write_end_seen && $realtime - ram_write_end < NS_PER_CYCLE)
-            $fatal(1, "[%0t] SRAM data changed too soon after guest write", $time);
+        if (ram_write_end_seen && $realtime - ram_write_end < (ram_write_was_phys ? real'(CPU_tDHW) : NS_PER_CYCLE))
+            $fatal(1, "[%0t] SRAM data changed too soon after guest write (%.3fns)",
+                $time, $realtime - ram_write_end);
         ram_data_change = $realtime;
     end
 
@@ -223,6 +241,7 @@ module mock_bus (
             ram_guest_write_active = 1'b0;
             ram_guest_write_done = 1'b1;
             ram_write_end_seen = 1'b1;
+            ram_write_was_phys = (cpu_be_i === 1'b1);
             if (ram_write_end - ram_write_start < real'(SRAM_tWP) + NS_PER_CYCLE)
                 $fatal(1, "[%0t] Guest SRAM WE pulse %.3fns lacks a full clock of margin over %0dns",
                     $time, ram_write_end - ram_write_start, SRAM_tWP);

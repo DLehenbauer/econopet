@@ -129,7 +129,7 @@ module mock_system (
         .config_hz_i(config_hz)
     );
 
-    logic [CPU_ADDR_WIDTH-1:0] cpu_addr;
+    wire [CPU_ADDR_WIDTH-1:0] cpu_addr;
     logic [DATA_WIDTH-1:0] cpu_data;
     wire cpu_data_oe;
     wire cpu_we_n;
