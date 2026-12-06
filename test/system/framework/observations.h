@@ -120,13 +120,13 @@ inline IeeeBusLevels physical_ieee_bus_levels(const System& board) {
 
 /** Resolve the guest-visible bus, keeping physical-only observations independently available. */
 inline IeeeBusLevels ieee_bus_levels(const System& board) {
-    const auto pins = board.snapshot();
-    if (pins.ieee_enabled_o) {
+    const auto pins = board.ieee_bus_pins();
+    if (pins.enabled) {
         return {
-            pins.ieee_bus_dav_no,
-            pins.ieee_bus_atn_no,
-            pins.ieee_bus_eoi_no,
-            static_cast<uint8_t>(~pins.ieee_bus_dio_o)};
+            pins.dav_released,
+            pins.atn_released,
+            pins.eoi_released,
+            static_cast<uint8_t>(~pins.dio)};
     }
     return physical_ieee_bus_levels(board);
 }
@@ -160,9 +160,9 @@ public:
 private:
     // Resolve the same digital bundle initially and at completed-cycle boundaries.
     static Levels levels(const System& board) {
-        const auto pins = board.snapshot();
-        return {pins.video_o, pins.horiz_drive_o, pins.vert_drive_o,
-            pins.jiffy_clock_o, pins.audio_l_o, pins.audio_r_o};
+        const auto pins = board.av_pins();
+        return {pins.video, pins.horizontal, pins.vertical,
+            pins.jiffy, pins.audio_left, pins.audio_right};
     }
     // Validate before registration, including forged policies.
     static std::function<void(const System&, TraceState<Record>&)> sampler(System& board, Sampling sampling) {

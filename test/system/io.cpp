@@ -258,12 +258,13 @@ void Via6522::set_timer1_fault(Timer1Fault fault) {
 }
 
 // Latch one stable access at falling PHI2, with reset taking precedence.
-void Io::sample(const BusSample& bus, CycleTime at) {
+ChipSelects Io::sample(const BusSample& bus, CycleTime at) {
     if (edits_.guard) edits_.guard();
     if (edits_.active) throw std::logic_error("device inputs: sampling during editing is not allowed");
     const bool cpu_falling = previous_.phi2 && !bus.phi2 && !previous_.reset;
     const bool pia1_falling = previous_.pia1_phi2.value_or(previous_.phi2)
         && !bus.pia1_phi2.value_or(bus.phi2) && !previous_.reset;
+    ChipSelects written = ChipSelect::None;
     // Reset ignores physical selects and cancels any pending access.
     if (!bus.reset && bus.selects != ChipSelect::None && bus.selects != ChipSelect::Pia1
         && bus.selects != ChipSelect::Pia2 && bus.selects != ChipSelect::Via) {
@@ -290,16 +291,24 @@ void Io::sample(const BusSample& bus, CycleTime at) {
             Via6522::validate(via_access);
         }
         // Advance each fitted chip only at its own validated PHI2 boundary.
-        if (pia1_falling)
-            pia1_.clock(previous_.selects == ChipSelect::Pia1 ? std::optional<Pia6520::BusAccess>(pia_access) : std::nullopt);
+        if (pia1_falling) {
+            const bool selected = previous_.selects == ChipSelect::Pia1;
+            pia1_.clock(selected ? std::optional<Pia6520::BusAccess>(pia_access) : std::nullopt);
+            if (selected && previous_.write) written = written | ChipSelect::Pia1;
+        }
         if (cpu_falling) {
-            pia2_.clock(previous_.selects == ChipSelect::Pia2 ? std::optional<Pia6520::BusAccess>(pia_access) : std::nullopt);
-            via_.clock(previous_.selects == ChipSelect::Via ? std::optional<Via6522::BusAccess>(via_access) : std::nullopt);
+            const bool pia2_selected = previous_.selects == ChipSelect::Pia2;
+            const bool via_selected = previous_.selects == ChipSelect::Via;
+            pia2_.clock(pia2_selected ? std::optional<Pia6520::BusAccess>(pia_access) : std::nullopt);
+            via_.clock(via_selected ? std::optional<Via6522::BusAccess>(via_access) : std::nullopt);
+            if (pia2_selected && previous_.write) written = written | ChipSelect::Pia2;
+            if (via_selected && previous_.write) written = written | ChipSelect::Via;
             ++clocks_;
         }
     }
     // Retain the current levels for the next latch/reset transition.
     previous_ = bus;
+    return written;
 }
 
 // Clear observations independently of reset, fault injection and bus levels.

@@ -370,8 +370,10 @@ template<size_t Size> using Instruction = test_asm::Instruction<Mos6502, Size>;
 using Label = test_asm::Label<Mos6502>;
 enum Opcode : uint8_t {
     Sei = 0x78, Cli = 0x58, Rti = 0x40, Rts = 0x60, Txs = 0x9a,
+    AndImmediate = 0x29, CmpImmediate = 0xc9,
     LdaImmediate = 0xa9, LdaZeroPage = 0xa5, LdaAbsolute = 0xad, LdxImmediate = 0xa2,
-    StaZeroPage = 0x85, StaAbsolute = 0x8d, JsrAbsolute = 0x20, JmpAbsolute = 0x4c, Beq = 0xf0,
+    StaZeroPage = 0x85, StaAbsolute = 0x8d, JsrAbsolute = 0x20, JmpAbsolute = 0x4c,
+    Bne = 0xd0, Beq = 0xf0,
 };
 // Encode interrupt masking.
 constexpr Instruction<1> sei() { return {{Sei}}; }
@@ -383,6 +385,10 @@ constexpr Instruction<1> rti() { return {{Rti}}; }
 constexpr Instruction<1> rts() { return {{Rts}}; }
 // Encode stack-pointer transfer from X.
 constexpr Instruction<1> txs() { return {{Txs}}; }
+// Encode an accumulator immediate bitwise AND.
+constexpr Instruction<2> and_imm(uint8_t value) { return {{AndImmediate, value}}; }
+// Encode an accumulator immediate comparison.
+constexpr Instruction<2> cmp_imm(uint8_t value) { return {{CmpImmediate, value}}; }
 // Encode an accumulator immediate load.
 constexpr Instruction<2> lda_imm(uint8_t value) { return {{LdaImmediate, value}}; }
 // Encode an X-register immediate load.
@@ -411,6 +417,8 @@ constexpr Instruction<3> jmp_abs(econopet::CpuAddress address) {
 inline LabelInstruction<Mos6502> jmp_abs(const Label& label) { return {JmpAbsolute, label, Relocation::LittleEndian16}; }
 // Encode a call to an owned program label.
 inline LabelInstruction<Mos6502> jsr_abs(const Label& label) { return {JsrAbsolute, label, Relocation::LittleEndian16}; }
+// Encode an inequality branch to an owned program label.
+inline LabelInstruction<Mos6502> bne(const Label& label) { return {Bne, label, Relocation::Relative8}; }
 // Encode an equality branch to an owned program label.
 inline LabelInstruction<Mos6502> beq(const Label& label) { return {Beq, label, Relocation::Relative8}; }
 }

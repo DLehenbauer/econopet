@@ -402,8 +402,8 @@ public:
     Via6522& via() { return via_; }
     // Inspect the VIA from read-only board observations.
     const Via6522& via() const { return via_; }
-    // Timestamp completed writes at the containing full-cycle boundary.
-    void sample(const BusSample& bus, CycleTime at);
+    // Timestamp completed writes at the containing full-cycle boundary and report which chips wrote.
+    ChipSelects sample(const BusSample& bus, CycleTime at);
     // Combine physical device IRQs for the FPGA input.
     bool irq() const { return pia1_.irq() || pia2_.irq() || via_.irq(); }
     // Return completed physical PHI2 cycles for timer timing assertions.
