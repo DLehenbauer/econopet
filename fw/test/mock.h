@@ -122,7 +122,7 @@ void mock_sd_prepare_set_handler(bool (*handler)(void));
 /** Publish a freshly scanned physical PET matrix at the FPGA boundary. */
 void mock_input_pet_snapshot(const uint8_t matrix[ECONOPET_KBD_COL_COUNT]);
 /** Supply CRTC bytes independently of the firmware's cached display state. */
-void mock_input_crtc_snapshot(const uint8_t registers[CRTC_REG_COUNT]);
+void mock_input_crtc_snapshot(const uint8_t registers[ECONOPET_CRTC_SYNC_REG_COUNT]);
 /** Inspect the most recently published runtime matrix, independent of physical input. */
 const uint8_t* mock_input_published_matrix(void);
 /** Count FPGA exchanges and individual hardware service calls. */

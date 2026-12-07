@@ -71,13 +71,7 @@ void roms_use_builtin_char_rom(void) {
 }
 
 const uint8_t* roms_get_char_rom(video_text_mode_t mode) {
-    // Quadrant is {crtc_chr_option, mode}, matching video.sv.
-    // crtc_chr_option is MA13 -- bit 5 of R12.
-    const bool crtc_chr_option =
-        (system_state.pet_crtc_registers[CRTC_R12_START_ADDR_HI] & 0x20) != 0;
-    const unsigned int quadrant =
-        ((unsigned int) crtc_chr_option << 1) | (mode == video_text_mode_lower ? 1u : 0u);
-    return custom_char_rom + quadrant * 0x400;
+    return custom_char_rom + roms_get_char_rom_quadrant(mode) * 0x400;
 }
 
 /** Load menu.rom into SRAM, point the reset vector at reason, and reset the soft 6502. */

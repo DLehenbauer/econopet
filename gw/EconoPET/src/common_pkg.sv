@@ -652,6 +652,13 @@ package common_pkg;
 
                CRTC_REG_COUNT             = CRTC_R31_DUMMY_REG + 1'b1;
 
+    // Number of CRTC registers (R0-R13) synchronized between the FPGA and firmware.
+    localparam int unsigned CRTC_SYNC_REG_COUNT = CRTC_R13_START_ADDR_LO + 1;
+
+    // CRTC R12[5] (MA13) selects the upper 2KB character ROM option.
+    localparam int unsigned CRTC_R12_CHR_OPTION_BIT = 5;
+    localparam logic [DATA_WIDTH-1:0] CRTC_R12_CHR_OPTION_MASK = (1 << CRTC_R12_CHR_OPTION_BIT);
+
     // Bit width of the CRTC's internal address register.
     localparam int unsigned CRTC_ADDR_REG_WIDTH = $clog2(CRTC_REG_COUNT);
 

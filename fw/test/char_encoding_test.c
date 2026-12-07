@@ -49,72 +49,108 @@ START_TEST(test_ascii_to_vrom) {
     ck_assert_uint_eq(ascii_to_vrom(255), 0x00);  // Out of range
 } END_TEST
 
-// Test VROM to terminal conversion returns valid strings
+// Test VROM to terminal conversion returns valid strings for every quadrant and glyph
 START_TEST(test_vrom_to_term_not_null) {
-    // All 128 VROM values should return non-null strings
-    for (uint8_t i = 0; i < 128; i++) {
-        const char* str = vrom_to_term(i);
-        ck_assert_ptr_nonnull(str);
-        ck_assert_uint_gt(strlen(str), 0);
+    for (unsigned int q = 0; q < VROM_QUADRANT_COUNT; q++) {
+        for (uint8_t i = 0; i < VROM_GLYPH_COUNT; i++) {
+            const char* str = vrom_to_term(q, i);
+            ck_assert_ptr_nonnull(str);
+            ck_assert_uint_gt(strlen(str), 0);
+        }
     }
 } END_TEST
 
-// Test VROM to terminal for standard ASCII characters
+// Test VROM to terminal for representative glyphs in all four character ROM quadrants
 START_TEST(test_vrom_to_term_standard_chars) {
-    // Space
-    ck_assert_str_eq(vrom_to_term(0x20), " ");
+    // Quadrant 0: PET uppercase / graphics
+    ck_assert_str_eq(vrom_to_term(0, 0x01), "A");
+    ck_assert_str_eq(vrom_to_term(0, 0x1A), "Z");
+    ck_assert_str_eq(vrom_to_term(0, 0x20), " ");
+    ck_assert_str_eq(vrom_to_term(0, 0x30), "0");
+    ck_assert_str_eq(vrom_to_term(0, 0x39), "9");
+    ck_assert_str_eq(vrom_to_term(0, 0x5A), "\e(0`\e(B");
+    ck_assert_str_eq(vrom_to_term(0, 0x5E), "\e(0{\e(B");
+    ck_assert_str_eq(vrom_to_term(0, 0x60), " ");
+    ck_assert_str_eq(vrom_to_term(0, 0x7A), "\e(0j\e(B");
 
-    // Digits
-    ck_assert_str_eq(vrom_to_term(0x30), "0");
-    ck_assert_str_eq(vrom_to_term(0x39), "9");
+    // Quadrant 1: PET lowercase / business
+    ck_assert_str_eq(vrom_to_term(1, 0x01), "a");
+    ck_assert_str_eq(vrom_to_term(1, 0x1A), "z");
+    ck_assert_str_eq(vrom_to_term(1, 0x20), " ");
+    ck_assert_str_eq(vrom_to_term(1, 0x30), "0");
+    ck_assert_str_eq(vrom_to_term(1, 0x39), "9");
+    ck_assert_str_eq(vrom_to_term(1, 0x41), "A");
+    ck_assert_str_eq(vrom_to_term(1, 0x5A), "Z");
+    ck_assert_str_eq(vrom_to_term(1, 0x7A), "v");
 
-    // Uppercase letters
-    ck_assert_str_eq(vrom_to_term(0x41), "A");
-    ck_assert_str_eq(vrom_to_term(0x5A), "Z");
+    // Quadrant 2: SuperPET ASCII
+    ck_assert_str_eq(vrom_to_term(2, 0x01), "\e(0x\e(B");
+    ck_assert_str_eq(vrom_to_term(2, 0x1F), "u");
+    ck_assert_str_eq(vrom_to_term(2, 0x41), "A");
+    ck_assert_str_eq(vrom_to_term(2, 0x61), "a");
+    ck_assert_str_eq(vrom_to_term(2, 0x7B), "{");
+    ck_assert_str_eq(vrom_to_term(2, 0x7E), "~");
 
-    // Lowercase letters (in PET VROM)
-    ck_assert_str_eq(vrom_to_term(0x01), "a");
-    ck_assert_str_eq(vrom_to_term(0x1A), "z");
+    // Quadrant 3: SuperPET APL
+    ck_assert_str_eq(vrom_to_term(3, 0x24), "\e(0y\e(B");
+    ck_assert_str_eq(vrom_to_term(3, 0x2A), "\e(0|\e(B");
+    ck_assert_str_eq(vrom_to_term(3, 0x4A), "\e(0f\e(B");
+    ck_assert_str_eq(vrom_to_term(3, 0x5E), "\e(0z\e(B");
+    ck_assert_str_eq(vrom_to_term(3, 0x5F), "-");
+    ck_assert_str_eq(vrom_to_term(3, 0x60), "\e(0`\e(B");
+    ck_assert_str_eq(vrom_to_term(3, 0x61), "A");
+    ck_assert_str_eq(vrom_to_term(3, 0x7A), "Z");
+    ck_assert_str_eq(vrom_to_term(3, 0x7C), "\e(0u\e(B");
 } END_TEST
 
 // Test VROM to terminal masks high bit (reverse video)
 START_TEST(test_vrom_to_term_high_bit_mask) {
     // High bit should be masked - same output regardless of bit 7
-    ck_assert_str_eq(vrom_to_term(0x20), vrom_to_term(0xA0));
-    ck_assert_str_eq(vrom_to_term(0x41), vrom_to_term(0xC1));
-    ck_assert_str_eq(vrom_to_term(0x01), vrom_to_term(0x81));
+    for (unsigned int q = 0; q < VROM_QUADRANT_COUNT; q++) {
+        ck_assert_str_eq(vrom_to_term(q, 0x20), vrom_to_term(q, 0xA0));
+        ck_assert_str_eq(vrom_to_term(q, 0x41), vrom_to_term(q, 0xC1));
+        ck_assert_str_eq(vrom_to_term(q, 0x01), vrom_to_term(q, 0x81));
+    }
 } END_TEST
 
 // Test VROM to terminal for line drawing characters (use escape sequences)
 START_TEST(test_vrom_to_term_line_drawing) {
-    // 0x40 is horizontal line - uses VT-100 line drawing mode
-    const char* hl = vrom_to_term(0x40);
+    // 0x40 is horizontal line in quadrants 0 and 1 - uses VT102 DEC Special Graphics mode
+    const char* hl = vrom_to_term(1, 0x40);
     ck_assert_ptr_nonnull(strstr(hl, "\e(0"));  // Enters line drawing mode
     ck_assert_ptr_nonnull(strstr(hl, "\e(B"));  // Exits line drawing mode
 
-    // 0x5D is vertical line
-    const char* vl = vrom_to_term(0x5D);
+    // 0x5D is vertical line in quadrants 0 and 1
+    const char* vl = vrom_to_term(1, 0x5D);
     ck_assert_ptr_nonnull(strstr(vl, "\e(0"));
 
-    // 0x70 is top-left corner
-    const char* tl = vrom_to_term(0x70);
+    // 0x70 is top-left corner in quadrants 0 and 1
+    const char* tl = vrom_to_term(1, 0x70);
     ck_assert_ptr_nonnull(strstr(tl, "\e(0"));
+
+    // 0x02 is horizontal line in quadrants 2 and 3
+    const char* sp_hl = vrom_to_term(2, 0x02);
+    ck_assert_ptr_nonnull(strstr(sp_hl, "\e(0"));
+    ck_assert_ptr_nonnull(strstr(sp_hl, "\e(B"));
 } END_TEST
 
-// Test roundtrip for common ASCII characters
+// Test roundtrip for common ASCII characters (lowercase PET charset = quadrant 1)
 START_TEST(test_roundtrip_ascii) {
     // For simple printable ASCII, converting to VROM then to term should give recognizable output
-    const char* term_space = vrom_to_term(ascii_to_vrom(' '));
+    const char* term_space = vrom_to_term(1, ascii_to_vrom(' '));
     ck_assert_str_eq(term_space, " ");
 
-    const char* term_A = vrom_to_term(ascii_to_vrom('A'));
+    const char* term_A = vrom_to_term(1, ascii_to_vrom('A'));
     ck_assert_str_eq(term_A, "A");
 
-    const char* term_0 = vrom_to_term(ascii_to_vrom('0'));
+    const char* term_0 = vrom_to_term(1, ascii_to_vrom('0'));
     ck_assert_str_eq(term_0, "0");
 
-    const char* term_a = vrom_to_term(ascii_to_vrom('a'));
+    const char* term_a = vrom_to_term(1, ascii_to_vrom('a'));
     ck_assert_str_eq(term_a, "a");
+
+    const char* term_us = vrom_to_term(1, ascii_to_vrom('_'));
+    ck_assert_str_eq(term_us, "_");
 } END_TEST
 
 Suite* char_encoding_suite(void) {

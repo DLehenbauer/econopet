@@ -31,9 +31,9 @@ START_TEST(test_default_models) {
     ck_assert_int_eq(system_state.pet_keyboard_model, pet_keyboard_model_graphics);
     ck_assert_int_eq(system_state.pet_video_type, pet_video_type_fixed);
     ck_assert_int_eq(system_state.pet_video_refresh, pet_video_refresh_50hz);
-    ck_assert_uint_eq(system_state.pet_crtc_registers[CRTC_R4_V_TOTAL], 0x31u);
-    ck_assert_uint_eq(system_state.pet_crtc_registers[CRTC_R5_V_ADJUST], 0x00u);
-    ck_assert_uint_eq(system_state.pet_crtc_registers[CRTC_R7_V_SYNC_POS], 0x25u);
+    ck_assert_uint_eq(system_state.pet_crtc_registers[ECONOPET_CRTC_R4_V_TOTAL], 0x31u);
+    ck_assert_uint_eq(system_state.pet_crtc_registers[ECONOPET_CRTC_R5_V_ADJUST], 0x00u);
+    ck_assert_uint_eq(system_state.pet_crtc_registers[ECONOPET_CRTC_R7_V_SYNC_POS], 0x25u);
 }
 END_TEST
 

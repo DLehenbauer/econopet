@@ -28,6 +28,21 @@ void roms_refresh_char_rom(void);
 /** Load built-in flash glyphs into the HDMI renderer's SRAM font without SPI access. */
 void roms_use_builtin_char_rom(void);
 
+/**
+ * Return the active 1KB character-ROM quadrant (0-3) selected by CRTC R12[5] and text mode.
+ * In fixed-video mode (9-inch non-CRTC PET), video_crtc_reg.sv forces the display start
+ * address to 14'h1000, so MA13 (R12[5]) is always 0 regardless of the stored R12 value.
+ */
+static inline unsigned int roms_get_char_rom_quadrant(video_text_mode_t mode) {
+    // Quadrant is {crtc_chr_option, mode}, matching video.sv and video_crtc_reg.sv.
+    // crtc_chr_option is MA13 (bit 5 of R12), active only in CRTC video mode.
+    const bool crtc_chr_option =
+        system_state.pet_video_type == pet_video_type_crtc &&
+        (system_state.pet_crtc_registers[ECONOPET_CRTC_R12_START_ADDR_HI] &
+         ECONOPET_CRTC_R12_CHR_OPTION_MASK) != 0;
+    return ((unsigned int)crtc_chr_option << 1) | (mode == video_text_mode_lower ? 1u : 0u);
+}
+
 // 1KB glyph table for the HDMI renderer.
 const uint8_t* roms_get_char_rom(video_text_mode_t mode);
 

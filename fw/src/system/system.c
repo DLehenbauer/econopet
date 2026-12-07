@@ -33,7 +33,7 @@ static struct {
     console_borrow_state_t state;
     uint8_t screen[CONSOLE_SCREEN_BYTES], colors[CONSOLE_COLOR_BYTES], font[CONSOLE_FONT_BYTES];
     uint8_t physical_colors[VIDEO_RAM_UNIT_BYTES];
-    uint8_t crtc[CRTC_REG_COUNT], host_crtc[CRTC_REG_COUNT];
+    uint8_t crtc[ECONOPET_CRTC_SYNC_REG_COUNT], host_crtc[ECONOPET_CRTC_SYNC_REG_COUNT];
     uint8_t cra, crb, ddra, ddrb, ora, pcr, video, audio, cpu, selection;
     /** Whether virtual IEEE emulation was active when system_suspend() borrowed the console. */
     bool ieee_enabled;

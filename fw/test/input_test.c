@@ -117,7 +117,7 @@ START_TEST(test_production_runtime_publication) {
     system_state.usb_keymap_data[system_state.pet_keyboard_model][usb_keymap_kind_symbolic][HID_KEY_A] = uart_cell;
     system_state.usb_keymap_data[system_state.pet_keyboard_model][usb_keymap_kind_symbolic][HID_KEY_B] = usb_cell;
     keyboard_core_reset(&system_state);
-    uint8_t crtc[CRTC_REG_COUNT];
+    uint8_t crtc[ECONOPET_CRTC_SYNC_REG_COUNT];
     memset(crtc, 0x12, sizeof(crtc));
     mock_input_crtc_snapshot(crtc);
     mock_set_text_mode_lower(false);

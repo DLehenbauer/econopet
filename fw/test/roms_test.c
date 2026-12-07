@@ -39,14 +39,14 @@ static void advance_diagnostic_rom(void) {
     const uint8_t next = (uint8_t)(spi_read_once(MENU_ROM_STAGE_ADDRESS) + 1u);
     if (next == MENU_ROM_STAGE_INIT) {
         // Simulate menu.rom's fixed 50 Hz CRTC writes before publishing INIT.
-        spi_write_at(ECONOPET_WB_CRTC_BASE_ADDR + CRTC_R4_V_TOTAL, 0x31u);
-        spi_write_at(ECONOPET_WB_CRTC_BASE_ADDR + CRTC_R5_V_ADJUST, 0x00u);
-        spi_write_at(ECONOPET_WB_CRTC_BASE_ADDR + CRTC_R7_V_SYNC_POS, 0x25u);
+        spi_write_at(ECONOPET_WB_CRTC_BASE_ADDR + ECONOPET_CRTC_R4_V_TOTAL, 0x31u);
+        spi_write_at(ECONOPET_WB_CRTC_BASE_ADDR + ECONOPET_CRTC_R5_V_ADJUST, 0x00u);
+        spi_write_at(ECONOPET_WB_CRTC_BASE_ADDR + ECONOPET_CRTC_R7_V_SYNC_POS, 0x25u);
     } else if (next == MENU_ROM_STAGE_DONE) {
         // Verify DIP-selected 60 Hz CRTC defaults were restored before waiting for DONE.
-        ck_assert_uint_eq(spi_read_at(ECONOPET_WB_CRTC_BASE_ADDR + CRTC_R4_V_TOTAL), 0x28u);
-        ck_assert_uint_eq(spi_read_at(ECONOPET_WB_CRTC_BASE_ADDR + CRTC_R5_V_ADJUST), 0x05u);
-        ck_assert_uint_eq(spi_read_at(ECONOPET_WB_CRTC_BASE_ADDR + CRTC_R7_V_SYNC_POS), 0x21u);
+        ck_assert_uint_eq(spi_read_at(ECONOPET_WB_CRTC_BASE_ADDR + ECONOPET_CRTC_R4_V_TOTAL), 0x28u);
+        ck_assert_uint_eq(spi_read_at(ECONOPET_WB_CRTC_BASE_ADDR + ECONOPET_CRTC_R5_V_ADJUST), 0x05u);
+        ck_assert_uint_eq(spi_read_at(ECONOPET_WB_CRTC_BASE_ADDR + ECONOPET_CRTC_R7_V_SYNC_POS), 0x21u);
     }
     spi_write_at(MENU_ROM_STAGE_ADDRESS, next);
 }
@@ -54,7 +54,7 @@ static void advance_diagnostic_rom(void) {
 /** Jump straight to DONE on the first poll to verify monotonic stage handling. */
 static void complete_diagnostic_rom_immediately(void) {
     ++rom_wait_services;
-    spi_write_at(ECONOPET_WB_CRTC_BASE_ADDR + CRTC_R4_V_TOTAL, 0x31u);
+    spi_write_at(ECONOPET_WB_CRTC_BASE_ADDR + ECONOPET_CRTC_R4_V_TOTAL, 0x31u);
     spi_write_at(MENU_ROM_STAGE_ADDRESS, MENU_ROM_STAGE_DONE);
 }
 
@@ -76,9 +76,9 @@ static void check_rom_boot(menu_rom_boot_reason_t reason) {
     ck_assert(mock_breakpoint_halt_was_cleared());
     ck_assert(!system_state.bp_halted);
     ck_assert_int_eq(get_cpu(), CPU_HALT);
-    ck_assert_uint_eq(spi_read_at(ECONOPET_WB_CRTC_BASE_ADDR + CRTC_R4_V_TOTAL), 0x28u);
-    ck_assert_uint_eq(spi_read_at(ECONOPET_WB_CRTC_BASE_ADDR + CRTC_R5_V_ADJUST), 0x05u);
-    ck_assert_uint_eq(spi_read_at(ECONOPET_WB_CRTC_BASE_ADDR + CRTC_R7_V_SYNC_POS), 0x21u);
+    ck_assert_uint_eq(spi_read_at(ECONOPET_WB_CRTC_BASE_ADDR + ECONOPET_CRTC_R4_V_TOTAL), 0x28u);
+    ck_assert_uint_eq(spi_read_at(ECONOPET_WB_CRTC_BASE_ADDR + ECONOPET_CRTC_R5_V_ADJUST), 0x05u);
+    ck_assert_uint_eq(spi_read_at(ECONOPET_WB_CRTC_BASE_ADDR + ECONOPET_CRTC_R7_V_SYNC_POS), 0x21u);
 }
 
 /** Fatal rendering must not request an SD keymap. */
@@ -116,7 +116,7 @@ static void check_rom_timeout_log(void) {
 /** Simulate a ROM that writes 50 Hz CRTC registers then stalls before publishing INIT. */
 static void dirty_crtc_on_ready(cpu_state_t state) {
     if (state == CPU_READY) {
-        spi_write_at(ECONOPET_WB_CRTC_BASE_ADDR + CRTC_R4_V_TOTAL, 0x31u);
+        spi_write_at(ECONOPET_WB_CRTC_BASE_ADDR + ECONOPET_CRTC_R4_V_TOTAL, 0x31u);
     }
 }
 
@@ -132,7 +132,7 @@ static void reach_init_then_stall_done(void) {
     ++rom_wait_services;
     if (rom_wait_services == 1u) {
         mock_clock_advance(1500000u);
-        spi_write_at(ECONOPET_WB_CRTC_BASE_ADDR + CRTC_R4_V_TOTAL, 0x31u);
+        spi_write_at(ECONOPET_WB_CRTC_BASE_ADDR + ECONOPET_CRTC_R4_V_TOTAL, 0x31u);
         spi_write_at(MENU_ROM_STAGE_ADDRESS, MENU_ROM_STAGE_INIT);
         return;
     }
@@ -147,7 +147,7 @@ START_TEST(test_rom_try_run_skips_to_done) {
     ck_assert(menu_rom_try_run(MENU_ROM_BOOT_NORMAL, complete_diagnostic_rom_immediately));
     ck_assert_uint_eq(rom_wait_services, 1);
     ck_assert_int_eq(get_cpu(), CPU_HALT);
-    ck_assert_uint_eq(spi_read_at(ECONOPET_WB_CRTC_BASE_ADDR + CRTC_R4_V_TOTAL), 0x28u);
+    ck_assert_uint_eq(spi_read_at(ECONOPET_WB_CRTC_BASE_ADDR + ECONOPET_CRTC_R4_V_TOTAL), 0x28u);
 }
 END_TEST
 
@@ -162,7 +162,7 @@ START_TEST(test_rom_try_run_timeout_returns_false) {
     mock_cpu_set_state_observer(NULL);
     ck_assert_uint_ge(time_us_64(), 2000000u);
     ck_assert_int_eq(get_cpu(), CPU_HALT);
-    ck_assert_uint_eq(spi_read_at(ECONOPET_WB_CRTC_BASE_ADDR + CRTC_R4_V_TOTAL), 0x28u);
+    ck_assert_uint_eq(spi_read_at(ECONOPET_WB_CRTC_BASE_ADDR + ECONOPET_CRTC_R4_V_TOTAL), 0x28u);
 }
 END_TEST
 
@@ -191,7 +191,7 @@ START_TEST(test_rom_try_run_done_timeout_shares_deadline) {
     ck_assert_uint_ge(time_us_64(), 2000000u);
     ck_assert_uint_lt(time_us_64(), 2500000u);
     ck_assert_int_eq(get_cpu(), CPU_HALT);
-    ck_assert_uint_eq(spi_read_at(ECONOPET_WB_CRTC_BASE_ADDR + CRTC_R4_V_TOTAL), 0x28u);
+    ck_assert_uint_eq(spi_read_at(ECONOPET_WB_CRTC_BASE_ADDR + ECONOPET_CRTC_R4_V_TOTAL), 0x28u);
 }
 END_TEST
 

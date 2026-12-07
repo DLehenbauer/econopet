@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include <assert.h>
 #include <stdint.h>
 
 /**
@@ -11,13 +12,17 @@
  *
  * This module provides the canonical tables for converting between:
  * - ASCII characters and PET Video ROM (VROM) offsets
- * - PET VROM offsets and VT-100 terminal escape sequences
+ * - PET VROM offsets (per 4KB character ROM quadrant) and VT102 terminal strings
  *
  * These tables are used by:
  * - window.c: For rendering ASCII text to the character buffer
  * - menu_ui.c and diag.c: For shared display glyphs
- * - display.c: For terminal output to VT-100 compatible terminals
+ * - display.c: For terminal output to VT102 compatible terminals
  */
+
+/** Number of 1KB quadrants in the 4KB character ROM and glyphs per quadrant. */
+#define VROM_QUADRANT_COUNT 4u
+#define VROM_GLYPH_COUNT 128u
 
 /** PET VROM reverse-video bit and shared screen glyphs. */
 #define VROM_REVERSE_MASK 0x80u
@@ -49,17 +54,23 @@
 extern const uint8_t ascii_to_vrom_map[128];
 
 /**
- * Maps PET Video ROM offsets (0x00-0x7F) to VT-100 terminal strings.
- * Used for rendering PET characters on a VT-100 compatible terminal.
+ * Maps 4KB character ROM quadrant (0-3) and PET Video ROM offset (0x00-0x7F)
+ * to VT102 terminal strings. Used for rendering PET characters on a VT102
+ * compatible terminal.
  *
- * Index: PET VROM offset (0-127)
+ * First index: Character ROM quadrant (0-3), matching {crtc_chr_option, text_mode}:
+ *   0 = PET uppercase / graphics
+ *   1 = PET lowercase / business
+ *   2 = SuperPET ASCII
+ *   3 = SuperPET APL
+ * Second index: PET VROM offset (0-127)
  * Value: Pointer to null-terminated string (may contain escape sequences)
  *
- * Note: Some PET graphics characters use VT-100 line drawing mode:
- *   \e(0 enters line drawing mode
- *   \e(B returns to normal mode
+ * Note: Graphics and math glyphs use VT102 DEC Special Graphics mode:
+ *   \e(0 enters DEC Special Graphics mode
+ *   \e(B returns to US-ASCII mode
  */
-extern const char* const vrom_to_term_map[128];
+extern const char* const vrom_to_term_map[VROM_QUADRANT_COUNT][VROM_GLYPH_COUNT];
 
 /**
  * Convert an ASCII character to a PET VROM offset.
@@ -72,11 +83,13 @@ static inline uint8_t ascii_to_vrom(uint8_t ascii) {
 }
 
 /**
- * Convert a PET VROM offset to a VT-100 terminal string.
+ * Convert a character ROM quadrant and PET VROM offset to a VT102 terminal string.
  *
+ * @param quadrant Character ROM quadrant (0-3)
  * @param vrom PET VROM offset (0-127, high bit ignored)
  * @return Pointer to terminal string representation
  */
-static inline const char* vrom_to_term(uint8_t vrom) {
-    return vrom_to_term_map[vrom & (uint8_t)~VROM_REVERSE_MASK];
+static inline const char* vrom_to_term(unsigned int quadrant, uint8_t vrom) {
+    assert(quadrant < VROM_QUADRANT_COUNT);
+    return vrom_to_term_map[quadrant & (VROM_QUADRANT_COUNT - 1u)][vrom & (uint8_t)~VROM_REVERSE_MASK];
 }
