@@ -26,27 +26,75 @@ const uint8_t ascii_to_vrom_map[128] = {
     /* 7 |   p */ 0x10, /*   q */ 0x11, /*   r */ 0x12, /*   s */ 0x13, /*   t */ 0x14, /*   u */ 0x15, /*   v */ 0x16, /*   w */ 0x17, /*   x */ 0x18, /*   y */ 0x19, /*   z */ 0x1A, /*   { */ 0x6B, /*   | */ 0x5B, /*   } */ 0x73, /*   ~ */ 0x71, /* DEL */ 0x7F,
 };
 
+#define VT_G(c) TERM_CHARSET_LINE_DRAWING c TERM_CHARSET_ASCII
+
 /**
- * PET Video ROM offset to VT-100 terminal string mapping table.
+ * 4KB Character ROM quadrant + VROM offset to VT102 terminal string mapping table.
  *
- * This table maps PET VROM offsets (0x00-0x7F) to their closest VT-100
- * compatible terminal representations. Some PET graphics characters are
- * approximated using VT-100 line drawing mode escape sequences:
- *   \e(0 - Enter line drawing mode
- *   \e(B - Return to normal mode
+ * First index selects the active 1KB quadrant of the 4KB character ROM
+ * ({crtc_chr_option, video_text_mode}):
+ *   0: PET uppercase / graphics
+ *   1: PET lowercase / business
+ *   2: SuperPET ASCII
+ *   3: SuperPET APL
  *
- * Layout: 8 rows x 16 columns, organized by VROM offset.
+ * Second index is the PET VROM offset (0x00-0x7F). Graphics and math symbols
+ * are approximated using VT102 DEC Special Graphics escape sequences:
+ *   \e(0 - Enter DEC Special Graphics mode
+ *   \e(B - Return to US-ASCII mode
+ *
+ * Layout per quadrant: 8 rows x 16 columns, organized by VROM offset.
  */
-const char* const vrom_to_term_map[128] = {
-    //            0        1     2    3    4    5    6    7    8    9    A    B     C        D           E         F
-    /* 00 */         "@", "a",  "b", "c", "d", "e", "f", "g", "h", "i", "j", "k",  "l",         "m",         "n", "o",
-    /* 10 */         "p", "q",  "r", "s", "t", "u", "v", "w", "x", "y", "z", "[", "\\",         "]",         "^", "<",
-    /* 20 */         " ", "!", "\"", "#", "$", "%", "&", "'", "(", ")", "*", "+",  ",",         "-",         ".", "/",
-    /* 30 */         "0", "1",  "2", "3", "4", "5", "6", "7", "8", "9", ":", ";",  "<",         "=",         ">", "?",
-    /* 40 */ TERM_CHARSET_LINE_DRAWING "q" TERM_CHARSET_ASCII, "A", "B", "C", "D", "E", "F", "G", "H", "I", "J", "K", "L", "M", "N", "O",
-    /* 50 */ "P", "Q", "R", "S", "T", "U", "V", "W", "X", "Y", "Z", "_", "_", TERM_CHARSET_LINE_DRAWING "x" TERM_CHARSET_ASCII, "_", "_",
-    /* 60 */ "_", "_", "_", "_", "_", "_", "_", "_", "_", "_", "_", "_", "_",
-             TERM_CHARSET_LINE_DRAWING "m" TERM_CHARSET_ASCII, TERM_CHARSET_LINE_DRAWING "k" TERM_CHARSET_ASCII, "_",
-    /* 70 */ TERM_CHARSET_LINE_DRAWING "l" TERM_CHARSET_ASCII, "_", "_", "_", "_", "_", "_", "_", "_", "_", "_", "_", "_",
-             TERM_CHARSET_LINE_DRAWING "j" TERM_CHARSET_ASCII, "_", "_"
+const char* const vrom_to_term_map[VROM_QUADRANT_COUNT][VROM_GLYPH_COUNT] = {
+    // Quadrant 0: PET uppercase / graphics (CRTC R12[5]=0, CA2=0)
+    {
+        //       0          1          2          3          4          5          6          7          8          9          A          B          C          D          E          F
+        /* 00 */ "@",       "A",       "B",       "C",       "D",       "E",       "F",       "G",       "H",       "I",       "J",       "K",       "L",       "M",       "N",       "O",
+        /* 10 */ "P",       "Q",       "R",       "S",       "T",       "U",       "V",       "W",       "X",       "Y",       "Z",       "[",       "\\",      "]",       "^",       "<",
+        /* 20 */ " ",       "!",       "\"",      "#",       "$",       "%",       "&",       "'",       "(",       ")",       "*",       "+",       ",",       "-",       ".",       "/",
+        /* 30 */ "0",       "1",       "2",       "3",       "4",       "5",       "6",       "7",       "8",       "9",       ":",       ";",       "<",       "=",       ">",       "?",
+        /* 40 */ VT_G("q"), "^",       VT_G("x"), VT_G("p"), VT_G("p"), VT_G("o"), VT_G("r"), VT_G("x"), VT_G("x"), VT_G("k"), VT_G("m"), VT_G("j"), VT_G("m"), "\\",      "/",       VT_G("l"),
+        /* 50 */ VT_G("k"), VT_G("~"), VT_G("s"), "v",       VT_G("x"), VT_G("l"), "X",       "o",       "*",       VT_G("x"), VT_G("`"), VT_G("n"), VT_G("a"), VT_G("x"), VT_G("{"), "\\",
+        /* 60 */ " ",       VT_G("a"), VT_G("a"), VT_G("o"), "_",       VT_G("x"), VT_G("a"), VT_G("x"), ".",       "/",       VT_G("x"), VT_G("t"), ".",       VT_G("m"), VT_G("k"), VT_G("s"),
+        /* 70 */ VT_G("l"), VT_G("v"), VT_G("w"), VT_G("u"), VT_G("x"), VT_G("x"), VT_G("x"), VT_G("o"), VT_G("o"), VT_G("s"), VT_G("j"), ".",       "'",       VT_G("j"), "`",       VT_G("a"),
+    },
+
+    // Quadrant 1: PET lowercase / business (CRTC R12[5]=0, CA2=1)
+    {
+        //       0          1          2          3          4          5          6          7          8          9          A          B          C          D          E          F
+        /* 00 */ "@",       "a",       "b",       "c",       "d",       "e",       "f",       "g",       "h",       "i",       "j",       "k",       "l",       "m",       "n",       "o",
+        /* 10 */ "p",       "q",       "r",       "s",       "t",       "u",       "v",       "w",       "x",       "y",       "z",       "[",       "\\",      "]",       "^",       "<",
+        /* 20 */ " ",       "!",       "\"",      "#",       "$",       "%",       "&",       "'",       "(",       ")",       "*",       "+",       ",",       "-",       ".",       "/",
+        /* 30 */ "0",       "1",       "2",       "3",       "4",       "5",       "6",       "7",       "8",       "9",       ":",       ";",       "<",       "=",       ">",       "?",
+        /* 40 */ VT_G("q"), "A",       "B",       "C",       "D",       "E",       "F",       "G",       "H",       "I",       "J",       "K",       "L",       "M",       "N",       "O",
+        /* 50 */ "P",       "Q",       "R",       "S",       "T",       "U",       "V",       "W",       "X",       "Y",       "Z",       VT_G("n"), VT_G("a"), VT_G("x"), VT_G("a"), "\\",
+        /* 60 */ " ",       VT_G("a"), VT_G("a"), VT_G("o"), "_",       VT_G("x"), VT_G("a"), VT_G("x"), ".",       "/",       VT_G("x"), VT_G("t"), ".",       VT_G("m"), VT_G("k"), VT_G("s"),
+        /* 70 */ VT_G("l"), VT_G("v"), VT_G("w"), VT_G("u"), VT_G("x"), VT_G("x"), VT_G("x"), VT_G("o"), VT_G("o"), VT_G("s"), "v",       ".",       "'",       VT_G("j"), "`",       VT_G("a"),
+    },
+
+    // Quadrant 2: SuperPET ASCII (CRTC R12[5]=1, CA2=0)
+    {
+        //       0          1          2          3          4          5          6          7          8          9          A          B          C          D          E          F
+        /* 00 */ VT_G("a"), VT_G("x"), VT_G("q"), VT_G("j"), VT_G("m"), VT_G("l"), VT_G("k"), VT_G("v"), VT_G("t"), VT_G("w"), VT_G("u"), VT_G("n"), VT_G("a"), VT_G("a"), VT_G("a"), VT_G("a"),
+        /* 10 */ VT_G("a"), VT_G("a"), VT_G("a"), VT_G("a"), VT_G("a"), VT_G("a"), VT_G("a"), VT_G("a"), VT_G("a"), VT_G("a"), VT_G("a"), VT_G("a"), VT_G("a"), VT_G("a"), VT_G("a"), "u",
+        /* 20 */ " ",       "!",       "\"",      "#",       "$",       "%",       "&",       "'",       "(",       ")",       "*",       "+",       ",",       "-",       ".",       "/",
+        /* 30 */ "0",       "1",       "2",       "3",       "4",       "5",       "6",       "7",       "8",       "9",       ":",       ";",       "<",       "=",       ">",       "?",
+        /* 40 */ "@",       "A",       "B",       "C",       "D",       "E",       "F",       "G",       "H",       "I",       "J",       "K",       "L",       "M",       "N",       "O",
+        /* 50 */ "P",       "Q",       "R",       "S",       "T",       "U",       "V",       "W",       "X",       "Y",       "Z",       "[",       "\\",      "]",       "^",       "_",
+        /* 60 */ "`",       "a",       "b",       "c",       "d",       "e",       "f",       "g",       "h",       "i",       "j",       "k",       "l",       "m",       "n",       "o",
+        /* 70 */ "p",       "q",       "r",       "s",       "t",       "u",       "v",       "w",       "x",       "y",       "z",       "{",       "|",       "}",       "~",       VT_G("a"),
+    },
+
+    // Quadrant 3: SuperPET APL (CRTC R12[5]=1, CA2=1)
+    {
+        //       0          1          2          3          4          5          6          7          8          9          A          B          C          D          E          F
+        /* 00 */ VT_G("a"), VT_G("x"), VT_G("q"), VT_G("j"), VT_G("m"), VT_G("l"), VT_G("k"), VT_G("v"), VT_G("t"), VT_G("w"), VT_G("u"), VT_G("n"), VT_G("a"), VT_G("a"), "v",       "^",
+        /* 10 */ "v",       "^",       "0",       "0",       "0",       "*",       "v",       VT_G("v"), VT_G("w"), "\\",      "/",       "A",       "#",       "!",       "%",       "I",
+        /* 20 */ " ",       "\"",      ")",       "<",       VT_G("y"), "=",       ">",       "]",       "v",       "^",       VT_G("|"), "/",       ",",       "+",       ".",       "/",
+        /* 30 */ "0",       "1",       "2",       "3",       "4",       "5",       "6",       "7",       "8",       "9",       "(",       "[",       ";",       "x",       ":",       "\\",
+        /* 40 */ VT_G("o"), "a",       VT_G("v"), "n",       VT_G("m"), "e",       "_",       "v",       "^",       "i",       VT_G("f"), "'",       "#",       "|",       VT_G("w"), "o",
+        /* 50 */ "*",       "?",       "p",       VT_G("l"), "~",       "v",       "u",       "w",       ")",       "^",       "(",       "<",       VT_G("t"), ">",       VT_G("z"), "-",
+        /* 60 */ VT_G("`"), "A",       "B",       "C",       "D",       "E",       "F",       "G",       "H",       "I",       "J",       "K",       "L",       "M",       "N",       "O",
+        /* 70 */ "P",       "Q",       "R",       "S",       "T",       "U",       "V",       "W",       "X",       "Y",       "Z",       "{",       VT_G("u"), "}",       "$",       VT_G("a"),
+    },
 };

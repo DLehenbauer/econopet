@@ -48,21 +48,21 @@ TEST_F(FirmwareTest, AssembledDiagnosticRomCompletesBeforeBootDeadline) {
                     saw_init = true;
                     // Verify menu.rom installed its 50 Hz CRTC table before publishing INIT,
                     // then switch to 60 Hz over SPI to verify the remaining tune leaves CRTC untouched.
-                    EXPECT_EQ(spi_read_at(ECONOPET_WB_CRTC_BASE_ADDR + CRTC_R4_V_TOTAL), 0x31u);
-                    EXPECT_EQ(spi_read_at(ECONOPET_WB_CRTC_BASE_ADDR + CRTC_R5_V_ADJUST), 0x00u);
-                    EXPECT_EQ(spi_read_at(ECONOPET_WB_CRTC_BASE_ADDR + CRTC_R7_V_SYNC_POS), 0x25u);
-                    spi_write_at(ECONOPET_WB_CRTC_BASE_ADDR + CRTC_R4_V_TOTAL, 0x28u);
-                    spi_write_at(ECONOPET_WB_CRTC_BASE_ADDR + CRTC_R5_V_ADJUST, 0x05u);
-                    spi_write_at(ECONOPET_WB_CRTC_BASE_ADDR + CRTC_R7_V_SYNC_POS, 0x21u);
+                    EXPECT_EQ(spi_read_at(ECONOPET_WB_CRTC_BASE_ADDR + ECONOPET_CRTC_R4_V_TOTAL), 0x31u);
+                    EXPECT_EQ(spi_read_at(ECONOPET_WB_CRTC_BASE_ADDR + ECONOPET_CRTC_R5_V_ADJUST), 0x00u);
+                    EXPECT_EQ(spi_read_at(ECONOPET_WB_CRTC_BASE_ADDR + ECONOPET_CRTC_R7_V_SYNC_POS), 0x25u);
+                    spi_write_at(ECONOPET_WB_CRTC_BASE_ADDR + ECONOPET_CRTC_R4_V_TOTAL, 0x28u);
+                    spi_write_at(ECONOPET_WB_CRTC_BASE_ADDR + ECONOPET_CRTC_R5_V_ADJUST, 0x05u);
+                    spi_write_at(ECONOPET_WB_CRTC_BASE_ADDR + ECONOPET_CRTC_R7_V_SYNC_POS, 0x21u);
                 }
             })
             .until([&](const System&) { return observed >= MENU_ROM_STAGE_DONE; })
             .run("assembled diagnostic completion");
         EXPECT_LT(system.time() - start, BootBudget);
         EXPECT_TRUE(saw_init);
-        EXPECT_EQ(spi_read_at(ECONOPET_WB_CRTC_BASE_ADDR + CRTC_R4_V_TOTAL), 0x28u);
-        EXPECT_EQ(spi_read_at(ECONOPET_WB_CRTC_BASE_ADDR + CRTC_R5_V_ADJUST), 0x05u);
-        EXPECT_EQ(spi_read_at(ECONOPET_WB_CRTC_BASE_ADDR + CRTC_R7_V_SYNC_POS), 0x21u);
+        EXPECT_EQ(spi_read_at(ECONOPET_WB_CRTC_BASE_ADDR + ECONOPET_CRTC_R4_V_TOTAL), 0x28u);
+        EXPECT_EQ(spi_read_at(ECONOPET_WB_CRTC_BASE_ADDR + ECONOPET_CRTC_R5_V_ADJUST), 0x05u);
+        EXPECT_EQ(spi_read_at(ECONOPET_WB_CRTC_BASE_ADDR + ECONOPET_CRTC_R7_V_SYNC_POS), 0x21u);
         EXPECT_EQ(system.peek(econopet::SramAddress{MENU_ROM_STAGE_ADDRESS}),
             MENU_ROM_STAGE_DONE);
         EXPECT_NE(spi_read_at(ECONOPET_WB_STATUS_ADDR) & ECONOPET_REG_STATUS_TEXT_MODE_MASK, 0);

@@ -14,43 +14,20 @@
 // video, DVI output, and the terminal.
 #define PET_MAX_VIDEO_RAM_BYTES 0x2000
 
-// Number of CRTC (6545) registers synchronized from the FPGA
-#define CRTC_REG_COUNT 14
-
-// ---------------------------------------------------------------------------
-// CRTC (6545) register indices
-// http://archive.6502.org/datasheets/rockwell_r6545-1_crtc.pdf
-// ---------------------------------------------------------------------------
-
-#define CRTC_R0_H_TOTAL             0   // [7:0] Total displayed and non-displayed characters, minus one, per horizontal line.
-#define CRTC_R1_H_DISPLAYED         1   // [7:0] Number of displayed characters per horizontal line.
-#define CRTC_R2_H_SYNC_POS          2   // [7:0] Position of the HSYNC on the horizontal line.
-#define CRTC_R3_SYNC_WIDTH          3   // [3:0] Width of HSYNC, [7:4] Width of VSYNC
-#define CRTC_R4_V_TOTAL             4   // [6:0] Total number of character rows in a frame, minus one.
-#define CRTC_R5_V_ADJUST            5   // [4:0] Number of additional scan lines to complete a frame.
-#define CRTC_R6_V_DISPLAYED         6   // [6:0] Number of displayed character rows in each frame.
-#define CRTC_R7_V_SYNC_POS          7   // [6:0] Character row at which VSYNC pulse occurs.
-#define CRTC_R8_MODE_CONTROL        8   // [7:0] Operating mode (not implemented)
-#define CRTC_R9_MAX_SCAN_LINE       9   // [4:0] Number of scan lines per character row, minus one.
-#define CRTC_R10_CURSOR_START_LINE  10  // [6:0] Cursor blink mode and starting scan line (not implemented)
-#define CRTC_R11_CURSOR_END_LINE    11  // [4:0] Ending scan line of cursor (not implemented)
-#define CRTC_R12_START_ADDR_HI      12  // [5:0] High 6 bits of display start address.
-#define CRTC_R13_START_ADDR_LO      13  // [7:0] Low 8 bits of display start address.
-
 /** Canonical 50 Hz 12" CRTC state for 40-column upper/graphics mode (edit-4-40-n-50Hz.901498-01). */
 #define CRTC_DEFAULTS_50HZ_INIT { \
-    [CRTC_R0_H_TOTAL]        = 0x31, /* Horizontal total (minus one) */ \
-    [CRTC_R1_H_DISPLAYED]    = 0x28, /* Displayed (40 chars) */ \
-    [CRTC_R2_H_SYNC_POS]     = 0x29, /* HSYNC position */ \
-    [CRTC_R3_SYNC_WIDTH]     = 0x0f, /* Sync widths */ \
-    [CRTC_R4_V_TOTAL]        = 0x31, /* Vertical total (minus one, 50 Hz) */ \
-    [CRTC_R5_V_ADJUST]       = 0x00, /* Vertical adjust (50 Hz) */ \
-    [CRTC_R6_V_DISPLAYED]    = 0x19, /* Vertical displayed (25 rows) */ \
-    [CRTC_R7_V_SYNC_POS]     = 0x25, /* VSYNC position (50 Hz) */ \
-    [CRTC_R8_MODE_CONTROL]   = 0x00, /* Mode control (unused) */ \
-    [CRTC_R9_MAX_SCAN_LINE]  = 0x07, /* Num scan lines per row (minus one) */ \
-    [CRTC_R12_START_ADDR_HI] = 0x10, /* Display start high (ma[13]=0: no option ROM, ma[12]=1: normal video) */ \
-    [CRTC_R13_START_ADDR_LO] = 0x00, /* Display start low */ \
+    [ECONOPET_CRTC_R0_H_TOTAL]        = 0x31, /* Horizontal total (minus one) */ \
+    [ECONOPET_CRTC_R1_H_DISPLAYED]    = 0x28, /* Displayed (40 chars) */ \
+    [ECONOPET_CRTC_R2_H_SYNC_POS]     = 0x29, /* HSYNC position */ \
+    [ECONOPET_CRTC_R3_SYNC_WIDTH]     = 0x0f, /* Sync widths */ \
+    [ECONOPET_CRTC_R4_V_TOTAL]        = 0x31, /* Vertical total (minus one, 50 Hz) */ \
+    [ECONOPET_CRTC_R5_V_ADJUST]       = 0x00, /* Vertical adjust (50 Hz) */ \
+    [ECONOPET_CRTC_R6_V_DISPLAYED]    = 0x19, /* Vertical displayed (25 rows) */ \
+    [ECONOPET_CRTC_R7_V_SYNC_POS]     = 0x25, /* VSYNC position (50 Hz) */ \
+    [ECONOPET_CRTC_R8_MODE_CONTROL]   = 0x00, /* Mode control (unused) */ \
+    [ECONOPET_CRTC_R9_MAX_SCAN_LINE]  = 0x07, /* Num scan lines per row (minus one) */ \
+    [ECONOPET_CRTC_R12_START_ADDR_HI] = 0x10, /* Display start high (ma[13]=0: no option ROM, ma[12]=1: normal video) */ \
+    [ECONOPET_CRTC_R13_START_ADDR_LO] = 0x00, /* Display start low */ \
 }
 
 typedef enum pet_keyboard_model_e {
@@ -169,7 +146,7 @@ typedef struct system_state_s {
     bool bp_halted;
 
     // CRTC (6545) registers read from the FPGA, controlling video timing
-    uint8_t pet_crtc_registers[CRTC_REG_COUNT];
+    uint8_t pet_crtc_registers[ECONOPET_CRTC_SYNC_REG_COUNT];
 } system_state_t;
 
 extern system_state_t system_state;

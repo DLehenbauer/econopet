@@ -43,7 +43,7 @@ static bool button_pressed;
 static bool sd_card_present;
 static uint8_t physical_matrix[ECONOPET_KBD_COL_COUNT];
 static uint8_t published_matrix[ECONOPET_KBD_COL_COUNT];
-static uint8_t fpga_crtc[CRTC_REG_COUNT];
+static uint8_t fpga_crtc[ECONOPET_CRTC_SYNC_REG_COUNT];
 static unsigned int matrix_publish_count;
 static unsigned int spi_read_count, spi_write_count;
 static unsigned int spi_access_count;
@@ -417,7 +417,7 @@ static uint8_t spi_read_at_raw(uint32_t addr) {
     if (addr == ECONOPET_WB_VIDEO_ADDR) {
         return video_control;
     }
-    if (addr >= ECONOPET_WB_CRTC_BASE_ADDR && addr - ECONOPET_WB_CRTC_BASE_ADDR < CRTC_REG_COUNT) {
+    if (addr >= ECONOPET_WB_CRTC_BASE_ADDR && addr - ECONOPET_WB_CRTC_BASE_ADDR < ECONOPET_CRTC_SYNC_REG_COUNT) {
         return fpga_crtc[addr - ECONOPET_WB_CRTC_BASE_ADDR];
     }
     if (addr == ECONOPET_WB_STATUS_ADDR) {
@@ -541,7 +541,7 @@ void spi_read(uint32_t addr, size_t byteLength, uint8_t* pDest) {
         return;
     }
     if (addr == ECONOPET_WB_CRTC_BASE_ADDR) {
-        ck_assert_uint_eq(byteLength, CRTC_REG_COUNT);
+        ck_assert_uint_eq(byteLength, ECONOPET_CRTC_SYNC_REG_COUNT);
         memcpy(pDest, fpga_crtc, byteLength);
         return;
     }
@@ -563,7 +563,7 @@ uint8_t spi_write_at(uint32_t addr, uint8_t data) {
         video_control = data;
         return 0;
     }
-    if (addr >= ECONOPET_WB_CRTC_BASE_ADDR && addr - ECONOPET_WB_CRTC_BASE_ADDR < CRTC_REG_COUNT) {
+    if (addr >= ECONOPET_WB_CRTC_BASE_ADDR && addr - ECONOPET_WB_CRTC_BASE_ADDR < ECONOPET_CRTC_SYNC_REG_COUNT) {
         fpga_crtc[addr - ECONOPET_WB_CRTC_BASE_ADDR] = data;
         return 0;
     }
@@ -1492,7 +1492,7 @@ void mock_input_pet_snapshot(const uint8_t matrix[ECONOPET_KBD_COL_COUNT]) {
     memcpy(physical_matrix, matrix, sizeof(physical_matrix));
 }
 
-void mock_input_crtc_snapshot(const uint8_t registers[CRTC_REG_COUNT]) {
+void mock_input_crtc_snapshot(const uint8_t registers[ECONOPET_CRTC_SYNC_REG_COUNT]) {
     memcpy(fpga_crtc, registers, sizeof(fpga_crtc));
 }
 

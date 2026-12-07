@@ -304,9 +304,9 @@ static void check_fatal_rom_release(cpu_state_t state) {
         ck_assert(!pet_keyboard_active());
         ck_assert_uint_eq(spi_read_at(ECONOPET_WB_AUDIO_ADDR), ECONOPET_REG_AUDIO_ENABLE_MASK);
         // Simulate menu.rom writing its fixed 50 Hz CRTC table and finishing its tune.
-        spi_write_at(ECONOPET_WB_CRTC_BASE_ADDR + CRTC_R4_V_TOTAL, 0x31u);
-        spi_write_at(ECONOPET_WB_CRTC_BASE_ADDR + CRTC_R5_V_ADJUST, 0x00u);
-        spi_write_at(ECONOPET_WB_CRTC_BASE_ADDR + CRTC_R7_V_SYNC_POS, 0x25u);
+        spi_write_at(ECONOPET_WB_CRTC_BASE_ADDR + ECONOPET_CRTC_R4_V_TOTAL, 0x31u);
+        spi_write_at(ECONOPET_WB_CRTC_BASE_ADDR + ECONOPET_CRTC_R5_V_ADJUST, 0x00u);
+        spi_write_at(ECONOPET_WB_CRTC_BASE_ADDR + ECONOPET_CRTC_R7_V_SYNC_POS, 0x25u);
         spi_write_at(MENU_ROM_STAGE_ADDRESS, MENU_ROM_STAGE_DONE);
     }
 }
@@ -352,13 +352,13 @@ START_TEST(test_fatal_display_preserves_uart_and_recovers_console_audio) {
     ck_assert_int_eq(system_state.video_source, video_source_firmware);
     ck_assert_int_eq(system_state.video_text_mode, video_text_mode_lower);
     ck_assert_int_eq(system_state.pet_display_columns, pet_display_columns_40);
-    ck_assert_uint_eq(system_state.pet_crtc_registers[CRTC_R1_H_DISPLAYED], DISPLAY_COLS_40);
-    ck_assert_uint_eq(system_state.pet_crtc_registers[CRTC_R6_V_DISPLAYED], DISPLAY_ROWS);
-    ck_assert_uint_eq(system_state.pet_crtc_registers[CRTC_R12_START_ADDR_HI], 0x10);
+    ck_assert_uint_eq(system_state.pet_crtc_registers[ECONOPET_CRTC_R1_H_DISPLAYED], DISPLAY_COLS_40);
+    ck_assert_uint_eq(system_state.pet_crtc_registers[ECONOPET_CRTC_R6_V_DISPLAYED], DISPLAY_ROWS);
+    ck_assert_uint_eq(system_state.pet_crtc_registers[ECONOPET_CRTC_R12_START_ADDR_HI], 0x10);
     // Verify DIP-selected 60 Hz CRTC defaults were restored to FPGA after menu.rom ran.
-    ck_assert_uint_eq(spi_read_at(ECONOPET_WB_CRTC_BASE_ADDR + CRTC_R4_V_TOTAL), 0x28u);
-    ck_assert_uint_eq(spi_read_at(ECONOPET_WB_CRTC_BASE_ADDR + CRTC_R5_V_ADJUST), 0x05u);
-    ck_assert_uint_eq(spi_read_at(ECONOPET_WB_CRTC_BASE_ADDR + CRTC_R7_V_SYNC_POS), 0x21u);
+    ck_assert_uint_eq(spi_read_at(ECONOPET_WB_CRTC_BASE_ADDR + ECONOPET_CRTC_R4_V_TOTAL), 0x28u);
+    ck_assert_uint_eq(spi_read_at(ECONOPET_WB_CRTC_BASE_ADDR + ECONOPET_CRTC_R5_V_ADJUST), 0x05u);
+    ck_assert_uint_eq(spi_read_at(ECONOPET_WB_CRTC_BASE_ADDR + ECONOPET_CRTC_R7_V_SYNC_POS), 0x21u);
     for (size_t i = 0; i < VIDEO_COLOR_CAPACITY; ++i)
         ck_assert_uint_eq(system_state.video_char_buffer[VIDEO_COLOR_OFFSET + i], VIDEO_DEFAULT_ATTRIBUTE);
     const uint8_t first_row[] = {

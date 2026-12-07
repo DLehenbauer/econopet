@@ -56,7 +56,7 @@ typedef struct dvi_display_geometry_s {
  * @param out           Output geometry structure
  */
 static inline void crtc_calculate_geometry(
-    const uint8_t crtc[CRTC_REG_COUNT],
+    const uint8_t crtc[ECONOPET_CRTC_SYNC_REG_COUNT],
     pet_display_columns_t columns,
     uint frame_width,
     uint frame_height,
@@ -67,7 +67,7 @@ static inline void crtc_calculate_geometry(
     const uint words_per_lane = frame_width / symbols_per_word;
 
     // Extract values from CRTC registers
-    uint h_displayed   = crtc[CRTC_R1_H_DISPLAYED];                     // R1[7:0]: Horizontal displayed characters
+    uint h_displayed   = crtc[ECONOPET_CRTC_R1_H_DISPLAYED];            // R1[7:0]: Horizontal displayed characters
 
     // Clamp h_displayed to prevent unsigned underflow when computing margins.
     // This guards against garbage CRTC register values during initialization.
@@ -76,8 +76,8 @@ static inline void crtc_calculate_geometry(
         h_displayed = max_h_displayed;
     }
 
-    const uint v_displayed   = crtc[CRTC_R6_V_DISPLAYED] & 0x7F;        // R6[6:0]: Vertical displayed character rows
-    uint lines_per_row = (crtc[CRTC_R9_MAX_SCAN_LINE] & 0x1F) + 1;      // R9[4:0]: Scan lines per character row (plus one)
+    const uint v_displayed   = crtc[ECONOPET_CRTC_R6_V_DISPLAYED] & 0x7F;   // R6[6:0]: Vertical displayed character rows
+    uint lines_per_row = (crtc[ECONOPET_CRTC_R9_MAX_SCAN_LINE] & 0x1F) + 1; // R9[4:0]: Scan lines per character row (plus one)
 
     // Clamp lines_per_row to fit v_displayed rows within frame_height, ensuring at least
     // one blank scanline per frame to reload CRTC values. Guards against division by zero.
@@ -88,8 +88,8 @@ static inline void crtc_calculate_geometry(
         }
     }
 
-    uint display_start = ((crtc[CRTC_R12_START_ADDR_HI] & 0x3f) << 8)   // R12[5:0]: High 6 bits of display start address
-                         | crtc[CRTC_R13_START_ADDR_LO];                // R13[7:0]: Low 8 bits of display start address
+    uint display_start = ((crtc[ECONOPET_CRTC_R12_START_ADDR_HI] & 0x3f) << 8) // R12[5:0]: High 6 bits of display start address
+                         | crtc[ECONOPET_CRTC_R13_START_ADDR_LO];              // R13[7:0]: Low 8 bits of display start address
 
     // ma[12] = invert video (1 = normal, 0 = inverted)
     out->invert_mask = display_start & (1 << 12) ? 0x00 : 0xff;
