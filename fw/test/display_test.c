@@ -316,24 +316,31 @@ START_TEST(test_display_clear_preserves_display_state) {
 }
 END_TEST
 
-/** Terminal mirroring selects the character ROM quadrant from CRTC R12[5] and text mode. */
+/** Terminal mirroring selects the character ROM quadrant from video type, CRTC R12[5], and text mode. */
 START_TEST(test_terminal_quadrant_selection) {
     static const struct {
+        pet_video_type_t video_type;
         uint8_t r12;
         video_text_mode_t mode;
+        unsigned int expected_quadrant;
         uint8_t vrom;
         const char* expected;
     } cases[] = {
-        {0x10u, video_text_mode_graphics, 0x01u, "A"},
-        {0x10u, video_text_mode_lower,    0x01u, "a"},
-        {0x30u, video_text_mode_graphics, 0x61u, "a"},
-        {0x30u, video_text_mode_lower,    0x61u, "A"},
+        {pet_video_type_crtc,  0x10u, video_text_mode_graphics, 0u, 0x01u, "A"},
+        {pet_video_type_crtc,  0x10u, video_text_mode_lower,    1u, 0x01u, "a"},
+        {pet_video_type_crtc,  0x30u, video_text_mode_graphics, 2u, 0x61u, "a"},
+        {pet_video_type_crtc,  0x30u, video_text_mode_lower,    3u, 0x61u, "A"},
+        // Fixed-video mode forces MA13=0 in video_crtc_reg.sv even when stored R12[5] is set.
+        {pet_video_type_fixed, 0x30u, video_text_mode_graphics, 0u, 0x01u, "A"},
+        {pet_video_type_fixed, 0x30u, video_text_mode_lower,    1u, 0x01u, "a"},
     };
 
     const system_state_t saved_state = system_state;
     system_state.pet_display_columns = pet_display_columns_40;
+    system_state.pet_video_type = cases[_i].video_type;
     system_state.pet_crtc_registers[ECONOPET_CRTC_R12_START_ADDR_HI] = cases[_i].r12;
     system_state.video_text_mode = cases[_i].mode;
+    ck_assert_uint_eq(roms_get_char_rom_quadrant(cases[_i].mode), cases[_i].expected_quadrant);
     memset(system_state.video_char_buffer, VROM_SPACE, VIDEO_PLANE_CAPACITY);
     system_state.video_char_buffer[0] = cases[_i].vrom;
 
@@ -363,7 +370,7 @@ Suite* display_suite(void) {
     tcase_add_loop_test(synchronization, test_display_init_local, 0, 4);
     tcase_add_loop_test(synchronization, test_display_reset_crtc_honors_refresh_switch, 0, 2);
     tcase_add_loop_test(synchronization, test_terminal_width, 0, 2);
-    tcase_add_loop_test(synchronization, test_terminal_quadrant_selection, 0, 4);
+    tcase_add_loop_test(synchronization, test_terminal_quadrant_selection, 0, 6);
     tcase_add_loop_test(synchronization, test_terminal_cli_recovery, 0, 2);
     tcase_add_loop_test(synchronization, test_terminal_prompt_normalization, 0, 2);
     tcase_add_test(synchronization, test_terminal_remote_begin);
