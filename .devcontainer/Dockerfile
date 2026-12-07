@@ -110,11 +110,12 @@ ENV EFINITY_HOME="/opt/efinity/${EFINITY_MAJOR_MINOR}"
 #   python3-pip
 #   python3-venv
 #
-# PDF inspection for AI agents (text extraction, rendering, and AES support):
+# PDF and image inspection for AI agents (text extraction, rendering, imaging, and AES support):
 #
 #   poppler-utils
-#   python3-pypdf
 #   python3-cryptography
+#   python3-pil
+#   python3-pypdf
 
 # Clipboard support through forwarded Wayland (for gh auth login):
 #
@@ -181,6 +182,7 @@ RUN apt-get update && apt-get -y install --no-install-recommends \
     poppler-utils \
     python3 \
     python3-cryptography \
+    python3-pil \
     python3-pip \
     python3-pypdf \
     python3-venv \
@@ -194,9 +196,9 @@ RUN apt-get update && apt-get -y install --no-install-recommends \
 # Fail build if CMake is not installed correctly.
 RUN cmake --version
 
-# Use the distro Python for APT-installed PDF libraries.
+# Use the distro Python for APT-installed PDF and image libraries.
 RUN pdftotext -v && \
-    /usr/bin/python3 -c "from pypdf import PdfReader; from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes"
+    /usr/bin/python3 -c "from PIL import Image; from pypdf import PdfReader; from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes"
 
 # Fix warnings from Cortex-Debug extension
 # (See https://forums.raspberrypi.com/viewtopic.php?t=333146)
