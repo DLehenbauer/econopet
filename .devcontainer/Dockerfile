@@ -189,7 +189,8 @@ RUN apt-get update && apt-get -y install --no-install-recommends \
     texinfo \
     universal-ctags \
     vice \
-    wl-clipboard && \
+    wl-clipboard \
+    xz-utils && \
     apt-get clean && \
     rm -rf /var/lib/apt/lists/*
 
@@ -290,6 +291,14 @@ RUN curl -fsSL "https://github.com/caddyserver/caddy/releases/download/v${CADDY_
     tar -xzf /tmp/caddy.tar.gz -C /tmp && \
     install -m 0755 /tmp/caddy /usr/local/bin/caddy && \
     rm -f /tmp/caddy.tar.gz /tmp/caddy
+
+# Install Typst for generating the user manual.
+# From https://github.com/typst/typst/releases
+ARG TYPST_VERSION="v0.15.1"
+RUN curl -fsSL "https://github.com/typst/typst/releases/download/${TYPST_VERSION}/typst-x86_64-unknown-linux-musl.tar.xz" -o /tmp/typst.tar.xz && \
+    tar -xJf /tmp/typst.tar.xz -C /usr/local/bin --strip-components=1 typst-x86_64-unknown-linux-musl/typst && \
+    rm -f /tmp/typst.tar.xz && \
+    typst --version
 
 # Install uv (Python package manager for m6502 tests)
 # (See: https://github.com/astral-sh/uv)
