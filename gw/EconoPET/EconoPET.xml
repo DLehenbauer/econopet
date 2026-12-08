@@ -1,4 +1,4 @@
-<efx:project xmlns:efx="http://www.efinixinc.com/enf_proj" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" name="EconoPET" description="" last_change="1794782470" sw_version="2025.2.288.2.10" last_run_state="pass" last_run_flow="bitstream" config_result_in_sync="sync" design_ood="sync" place_ood="sync" route_ood="sync" xsi:schemaLocation="http://www.efinixinc.com/enf_proj enf_proj.xsd">
+<efx:project xmlns:efx="http://www.efinixinc.com/enf_proj" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" name="EconoPET" description="" last_change="1796588840" sw_version="2025.2.288.2.10" last_run_state="pass" last_run_flow="bitstream" config_result_in_sync="sync" design_ood="sync" place_ood="sync" route_ood="sync" xsi:schemaLocation="http://www.efinixinc.com/enf_proj enf_proj.xsd">
     <efx:device_info>
         <efx:family name="Trion" />
         <efx:device name="T20Q144" />
@@ -17,7 +17,7 @@
         <efx:design_file name="src/ram.sv" version="default" library="default" />
         <efx:design_file name="src/timing.sv" version="default" library="default" />
         <efx:design_file name="src/main.sv" version="default" library="default" />
-        <efx:design_file name="external/m6502/rtl/cpu_6502_pkg.sv" version="default" library="default" />
+        <efx:design_file name="external/m6502/rtl/m6502_types.sv" version="default" library="default" />
         <efx:design_file name="external/m6502/rtl/cpu_6502_alu.sv" version="default" library="default" />
         <efx:design_file name="external/m6502/rtl/cpu_6502_ir_decoder.sv" version="default" library="default" />
         <efx:design_file name="external/m6502/rtl/cpu_6502_microcode.sv" version="default" library="default" />
@@ -54,6 +54,7 @@
         <efx:design_file name="src/io_controller.sv" version="default" library="default" />
         <efx:design_file name="src/delay.sv" version="default" library="default" />
         <efx:design_file name="src/cpu_data_mux.sv" version="default" library="default" />
+        <efx:design_file name="src/system_bus.sv" version="default" library="default" />
         <efx:design_file name="src/open_bus.sv" version="default" library="default" />
         <efx:design_file name="src/breakpoint.sv" version="default" library="default" />
         <efx:top_vhdl_arch name="" />
@@ -100,6 +101,7 @@
         <efx:sim_file name="sim/wbc_mux_tb.sv" />
         <efx:sim_file name="sim/wb_driver.sv" />
         <efx:sim_file name="sim/mock_sram.sv" />
+        <efx:sim_file name="sim/mock_io.sv" />
         <efx:sim_file name="sim/mock_sram_tb.sv" />
         <efx:sim_file name="sim/mock_cpu.sv" />
         <efx:sim_file name="sim/mock_bus.sv" />
@@ -108,6 +110,7 @@
         <efx:sim_file name="sim/audio_tb.sv" />
         <efx:sim_file name="sim/memory_map_tb.sv" />
         <efx:sim_file name="sim/cpu_data_mux_tb.sv" />
+        <efx:sim_file name="sim/system_bus_tb.sv" />
         <efx:sim_file name="sim/open_bus_tb.sv" />
         <efx:sim_file name="sim/breakpoint_tb.sv" />
         <efx:sim_file name="sim/dongle6702_tb.sv" />

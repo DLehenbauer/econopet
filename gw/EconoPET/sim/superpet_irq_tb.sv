@@ -48,7 +48,6 @@ module superpet_irq_tb;
 
     logic cpu_be;
     logic cpu_clock;
-    logic cpu_ready;
 
     logic [CPU_ADDR_WIDTH-1:0] top_addr;
     logic [CPU_ADDR_WIDTH-1:0] top_addr_oe;
@@ -68,7 +67,9 @@ module superpet_irq_tb;
         .sys_clock_i(sys_clock),
 
         .cpu_be_o(cpu_be),
-        .cpu_ready_o(cpu_ready),
+        .cpu_ready_i(1'b1),
+        .cpu_ready_o(),
+        .cpu_ready_oe(),
         .cpu_reset_n_i(cpu_reset_n),
         .cpu_reset_n_o(top_reset_n),
         .cpu_reset_n_oe(top_reset_n_oe),
@@ -134,6 +135,8 @@ module superpet_irq_tb;
 
     mock_bus mock_bus (
         .clock_i(sys_clock),
+        .cpu_clock_i(cpu_clock),
+        .guest_slot_i(top.main.timing_cpu_be),
 
         .top_addr_i(top_addr),
         .top_addr_oe_i(top_addr_oe[0]),
@@ -150,6 +153,9 @@ module superpet_irq_tb;
 
         .ram_data_i(ram_data),
         .ram_data_oe_i(ram_data_oe),
+        .ram_addr_i(ram_addr),
+        .ram_oe_ni(ram_oe_n_o),
+        .ram_we_ni(ram_we_n_o),
 
         .io_data_i(8'h10),
         .io_oe_n_i(io_oe_n),
@@ -158,6 +164,17 @@ module superpet_irq_tb;
         .bus_data_o(bus_data_mux),
         .bus_data_oe_o(bus_data_mux_oe),
         .bus_we_n_o(bus_we_n)
+    );
+
+    mock_io mock_io (
+        .phi2_i(cpu_clock),
+        .phys_cpu_be_i(cpu_be),
+        .io_oe_ni(io_oe_n),
+        .pia1_cs_ni(pia1_cs_n),
+        .pia2_cs_ni(pia2_cs_n),
+        .via_cs_ni(via_cs_n),
+        .rs_i(bus_addr[3:0]),
+        .we_ni(bus_we_n)
     );
 
     spi1_driver spi1_driver (
@@ -175,7 +192,7 @@ module superpet_irq_tb;
     logic prev_fff8 = 0;
     always_ff @(posedge sys_clock) begin
         logic now_fff8;
-        now_fff8 = top.main.cpu6809_be && (top.main.active_cpu_addr == 16'hFFF8) && !top.main.active_cpu_we;
+        now_fff8 = top.main.cpu6809_be && (top.main.cpu_addr == 16'hFFF8) && !top.main.cpu_we;
         if (now_fff8 && !prev_fff8) vector_fetches <= vector_fetches + 1;
         prev_fff8 <= now_fff8;
     end

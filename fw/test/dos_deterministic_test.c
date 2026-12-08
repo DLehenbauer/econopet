@@ -2393,7 +2393,7 @@ START_TEST(det_sliced_scans) {
         }
         dos_cluster_cleanup(&c);
 
-        // 3. `dos_opchnl` (`OPNWCH` side-sector buffer exhaustion `157-158`):
+        // 3. `dos_opchnl` (`OPNWCH` side-sector buffer exhaustion):
         //    4 `SEQ` readers (`8` buffers) + `IRSA` (`2` buffers during `OPEN`) leave `2` free buffers;
         //    creating a `REL` file acquires both in `GETWCH` and fails `GETBUF` for `SS` -> `70,NO CHANNEL`!
         setup_single_unit(&c, model, DOS_CORPUS_RICH_DIR);

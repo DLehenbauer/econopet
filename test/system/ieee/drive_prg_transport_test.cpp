@@ -590,6 +590,10 @@ TEST_P(DrivePrgMailboxTest, PublicationWrapWaitsForConsumptionAndCommitsPayloadL
     expected[TARGET_DIAG_OFF_ACK] = old[TARGET_DIAG_OFF_ACK];
     expected[TARGET_DIAG_OFF_PUBLISHED] = 0;
     expected[TARGET_DIAG_OFF_CONSUMED] = 0xff;
+    // Reserved bytes and host-owned ARG0..ARG3 must remain untouched by target publication.
+    for (size_t i = TARGET_DIAG_PAYLOAD_LAST + 1; i < expected.size(); ++i) {
+        expected[i] = old[i];
+    }
     EXPECT_EQ(peek_mailbox(system, address), expected);
     for (size_t i = 0; i < expected.size(); ++i) {
         EXPECT_EQ(system.spi().read(WishboneAddress{address + i}), expected[i]);

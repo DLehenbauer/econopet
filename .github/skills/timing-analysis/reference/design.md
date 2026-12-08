@@ -104,8 +104,11 @@ bridge as bus controllers based on the current grant.
 
 The CPU address bus (A0-A15), data bus (D0-D7), PHI2, BE, RDY, RWB, /RES,
 /NMI, and /IRQ connect directly to FPGA I/O pins (no transceiver). The FPGA
-generates PHI2 (cpu_clock_o), BE (cpu_be_o), and RDY (cpu_ready_o). /RES and
-/NMI are active-low open-drain, driven via output-enable on the FPGA side.
+generates PHI2 (`cpu_clock_o`) and BE (`cpu_be_o`). `/RES`, `/NMI`, and `RDY`
+are open-drain and driven low via output-enable (`_oe`) on the FPGA side (with
+on-board 4.7 kOhm pull-ups). `RWB` (`cpu_we_n`) has no external pull-up on the
+PCB, so `EconoPET.peri.xml` enables the FPGA's internal weak pull-up on
+`cpu_we_n` to bias the net high (read) whenever undriven.
 
 ### AS6C1008-55PCN SRAM (128KB)
 

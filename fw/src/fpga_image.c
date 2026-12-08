@@ -2,14 +2,13 @@
 // https://github.com/dlehenbauer/econopet
 
 #include "pch.h"
+#include "crc32.h"
 #include "fpga_image.h"
 
 /// EFP1 header size: magic plus little-endian 32-bit version, length and CRC.
 #define FPGA_IMAGE_HEADER_SIZE 16u
 /// Supported image-format version, independent of the gateware release.
 #define FPGA_IMAGE_VERSION 1u
-/// Reflected CRC-32/ISO-HDLC polynomial, matching the image writer's zlib CRC.
-#define CRC32_POLYNOMIAL 0xedb88320u
 /// Maximum payload bytes copied into RAM for one callback invocation.
 #define FPGA_IMAGE_CHUNK_SIZE 256u
 
@@ -67,7 +66,7 @@ bool fpga_image_read_header(const uint8_t* image, size_t capacity, fpga_image_t*
 bool fpga_image_stream(const fpga_image_t* image, fpga_image_read_callback_t callback, void* context) {
     // Reuse one stack buffer and initialize CRC-32/ISO-HDLC's all-ones accumulator.
     uint8_t buffer[FPGA_IMAGE_CHUNK_SIZE];
-    uint32_t crc = UINT32_MAX;
+    uint32_t crc = CRC32_INIT;
 
     // Read the payload once, delivering each bounded chunk before advancing.
     for (size_t offset = 0; offset < image->length;) {
@@ -75,16 +74,9 @@ bool fpga_image_stream(const fpga_image_t* image, fpga_image_read_callback_t cal
         const size_t remaining = image->length - offset;
         const size_t count = remaining < sizeof(buffer) ? remaining : sizeof(buffer);
 
-        // Hash the same copied bytes that the callback receives, not a second flash read.
-        for (size_t i = 0; i < count; i++) {
-            buffer[i] = image->data[offset + i];
-            crc ^= buffer[i];
-
-            // Subtracting the low bit from zero selects the polynomial without a branch.
-            for (unsigned int bit = 0; bit < 8; bit++) {
-                crc = (crc >> 1) ^ ((0u - (crc & 1u)) & CRC32_POLYNOMIAL);
-            }
-        }
+        // Copy into RAM once and hash the same bytes that the callback receives.
+        memcpy(buffer, image->data + offset, count);
+        crc = crc32_update(crc, buffer, count);
 
         // Require synchronous acceptance before reusing the buffer for another chunk.
         if (!callback(buffer, count, context)) {
@@ -94,5 +86,5 @@ bool fpga_image_stream(const fpga_image_t* image, fpga_image_read_callback_t cal
     }
 
     // Apply the CRC's final XOR only after the complete payload has been delivered.
-    return (crc ^ UINT32_MAX) == image->crc;
+    return crc32_final(crc) == image->crc;
 }

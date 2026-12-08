@@ -13,27 +13,27 @@
 #define WORDS_PER_LANE (FRAME_WIDTH / SYMBOLS_PER_WORD)
 
 // Helper to initialize CRTC registers with typical PET values
-static void init_crtc_40col(uint8_t crtc[CRTC_REG_COUNT]) {
-    memset(crtc, 0, CRTC_REG_COUNT);
-    crtc[CRTC_R1_H_DISPLAYED] = 40;         // 40 characters displayed
-    crtc[CRTC_R6_V_DISPLAYED] = 25;         // 25 rows
-    crtc[CRTC_R9_MAX_SCAN_LINE] = 7;        // 8 scanlines per row (7 + 1)
-    crtc[CRTC_R12_START_ADDR_HI] = 0x10;    // Start at $1000 (bit 12 set = normal video)
-    crtc[CRTC_R13_START_ADDR_LO] = 0x00;
+static void init_crtc_40col(uint8_t crtc[ECONOPET_CRTC_SYNC_REG_COUNT]) {
+    memset(crtc, 0, ECONOPET_CRTC_SYNC_REG_COUNT);
+    crtc[ECONOPET_CRTC_R1_H_DISPLAYED] = 40;         // 40 characters displayed
+    crtc[ECONOPET_CRTC_R6_V_DISPLAYED] = 25;         // 25 rows
+    crtc[ECONOPET_CRTC_R9_MAX_SCAN_LINE] = 7;        // 8 scanlines per row (7 + 1)
+    crtc[ECONOPET_CRTC_R12_START_ADDR_HI] = 0x10;    // Start at $1000 (bit 12 set = normal video)
+    crtc[ECONOPET_CRTC_R13_START_ADDR_LO] = 0x00;
 }
 
-static void init_crtc_80col(uint8_t crtc[CRTC_REG_COUNT]) {
-    memset(crtc, 0, CRTC_REG_COUNT);
-    crtc[CRTC_R1_H_DISPLAYED] = 40;         // 40 in register, doubled for 80-col mode
-    crtc[CRTC_R6_V_DISPLAYED] = 25;         // 25 rows
-    crtc[CRTC_R9_MAX_SCAN_LINE] = 7;        // 8 scanlines per row (7 + 1)
-    crtc[CRTC_R12_START_ADDR_HI] = 0x10;    // Start at $1000 (bit 12 set = normal video)
-    crtc[CRTC_R13_START_ADDR_LO] = 0x00;
+static void init_crtc_80col(uint8_t crtc[ECONOPET_CRTC_SYNC_REG_COUNT]) {
+    memset(crtc, 0, ECONOPET_CRTC_SYNC_REG_COUNT);
+    crtc[ECONOPET_CRTC_R1_H_DISPLAYED] = 40;         // 40 in register, doubled for 80-col mode
+    crtc[ECONOPET_CRTC_R6_V_DISPLAYED] = 25;         // 25 rows
+    crtc[ECONOPET_CRTC_R9_MAX_SCAN_LINE] = 7;        // 8 scanlines per row (7 + 1)
+    crtc[ECONOPET_CRTC_R12_START_ADDR_HI] = 0x10;    // Start at $1000 (bit 12 set = normal video)
+    crtc[ECONOPET_CRTC_R13_START_ADDR_LO] = 0x00;
 }
 
 // Test: Basic 40-column mode geometry
 START_TEST(test_40col_basic_geometry) {
-    uint8_t crtc[CRTC_REG_COUNT];
+    uint8_t crtc[ECONOPET_CRTC_SYNC_REG_COUNT];
     init_crtc_40col(crtc);
     
     dvi_display_geometry_t geo;
@@ -50,7 +50,7 @@ END_TEST
 
 // Test: Basic 80-column mode geometry
 START_TEST(test_80col_basic_geometry) {
-    uint8_t crtc[CRTC_REG_COUNT];
+    uint8_t crtc[ECONOPET_CRTC_SYNC_REG_COUNT];
     init_crtc_80col(crtc);
     
     dvi_display_geometry_t geo;
@@ -67,7 +67,7 @@ END_TEST
 
 // Test: Video RAM masking for 40-column mode
 START_TEST(test_40col_vram_mask) {
-    uint8_t crtc[CRTC_REG_COUNT];
+    uint8_t crtc[ECONOPET_CRTC_SYNC_REG_COUNT];
     init_crtc_40col(crtc);
     
     dvi_display_geometry_t geo;
@@ -80,7 +80,7 @@ END_TEST
 
 // Test: Video RAM masking for 80-column mode
 START_TEST(test_80col_vram_mask) {
-    uint8_t crtc[CRTC_REG_COUNT];
+    uint8_t crtc[ECONOPET_CRTC_SYNC_REG_COUNT];
     init_crtc_80col(crtc);
     
     dvi_display_geometry_t geo;
@@ -93,10 +93,10 @@ END_TEST
 
 // Test: Display start address for 40-column mode
 START_TEST(test_40col_vram_start) {
-    uint8_t crtc[CRTC_REG_COUNT];
+    uint8_t crtc[ECONOPET_CRTC_SYNC_REG_COUNT];
     init_crtc_40col(crtc);
-    crtc[CRTC_R12_START_ADDR_HI] = 0x10;  // $1000
-    crtc[CRTC_R13_START_ADDR_LO] = 0x80;  // + $80 = $1080
+    crtc[ECONOPET_CRTC_R12_START_ADDR_HI] = 0x10;  // $1000
+    crtc[ECONOPET_CRTC_R13_START_ADDR_LO] = 0x80;  // + $80 = $1080
     
     dvi_display_geometry_t geo;
     crtc_calculate_geometry(crtc, pet_display_columns_40, FRAME_WIDTH, FRAME_HEIGHT,
@@ -109,10 +109,10 @@ END_TEST
 
 // Test: Display start address for 80-column mode (doubled)
 START_TEST(test_80col_vram_start) {
-    uint8_t crtc[CRTC_REG_COUNT];
+    uint8_t crtc[ECONOPET_CRTC_SYNC_REG_COUNT];
     init_crtc_80col(crtc);
-    crtc[CRTC_R12_START_ADDR_HI] = 0x10;  // $1000
-    crtc[CRTC_R13_START_ADDR_LO] = 0x40;  // + $40 = $1040
+    crtc[ECONOPET_CRTC_R12_START_ADDR_HI] = 0x10;  // $1000
+    crtc[ECONOPET_CRTC_R13_START_ADDR_LO] = 0x40;  // + $40 = $1040
     
     dvi_display_geometry_t geo;
     crtc_calculate_geometry(crtc, pet_display_columns_80, FRAME_WIDTH, FRAME_HEIGHT,
@@ -126,9 +126,9 @@ END_TEST
 
 // Test: Video inversion when bit 12 is clear
 START_TEST(test_video_inverted) {
-    uint8_t crtc[CRTC_REG_COUNT];
+    uint8_t crtc[ECONOPET_CRTC_SYNC_REG_COUNT];
     init_crtc_40col(crtc);
-    crtc[CRTC_R12_START_ADDR_HI] = 0x00;  // Bit 12 clear = inverted
+    crtc[ECONOPET_CRTC_R12_START_ADDR_HI] = 0x00;  // Bit 12 clear = inverted
     
     dvi_display_geometry_t geo;
     crtc_calculate_geometry(crtc, pet_display_columns_40, FRAME_WIDTH, FRAME_HEIGHT,
@@ -140,9 +140,9 @@ END_TEST
 
 // Test: Video normal when bit 12 is set
 START_TEST(test_video_normal) {
-    uint8_t crtc[CRTC_REG_COUNT];
+    uint8_t crtc[ECONOPET_CRTC_SYNC_REG_COUNT];
     init_crtc_40col(crtc);
-    crtc[CRTC_R12_START_ADDR_HI] = 0x10;  // Bit 12 set = normal
+    crtc[ECONOPET_CRTC_R12_START_ADDR_HI] = 0x10;  // Bit 12 set = normal
     
     dvi_display_geometry_t geo;
     crtc_calculate_geometry(crtc, pet_display_columns_40, FRAME_WIDTH, FRAME_HEIGHT,
@@ -154,7 +154,7 @@ END_TEST
 
 // Test: Top margin calculation (centered display)
 START_TEST(test_top_margin_centered) {
-    uint8_t crtc[CRTC_REG_COUNT];
+    uint8_t crtc[ECONOPET_CRTC_SYNC_REG_COUNT];
     init_crtc_40col(crtc);
     
     dvi_display_geometry_t geo;
@@ -169,7 +169,7 @@ END_TEST
 
 // Test: TMDS margin calculations for 40-column mode
 START_TEST(test_40col_tmds_margins) {
-    uint8_t crtc[CRTC_REG_COUNT];
+    uint8_t crtc[ECONOPET_CRTC_SYNC_REG_COUNT];
     init_crtc_40col(crtc);
     
     dvi_display_geometry_t geo;
@@ -195,7 +195,7 @@ END_TEST
 
 // Test: TMDS margin calculations for 80-column mode
 START_TEST(test_80col_tmds_margins) {
-    uint8_t crtc[CRTC_REG_COUNT];
+    uint8_t crtc[ECONOPET_CRTC_SYNC_REG_COUNT];
     init_crtc_80col(crtc);
     
     dvi_display_geometry_t geo;
@@ -211,10 +211,10 @@ END_TEST
 
 // Test: Scanlines per row clamping to prevent overflow
 START_TEST(test_scanlines_clamped) {
-    uint8_t crtc[CRTC_REG_COUNT];
+    uint8_t crtc[ECONOPET_CRTC_SYNC_REG_COUNT];
     init_crtc_40col(crtc);
-    crtc[CRTC_R9_MAX_SCAN_LINE] = 31;  // Would give 32 scanlines per row
-    crtc[CRTC_R6_V_DISPLAYED] = 25;    // 25 * 32 = 800, exceeds 240
+    crtc[ECONOPET_CRTC_R9_MAX_SCAN_LINE] = 31;  // Would give 32 scanlines per row
+    crtc[ECONOPET_CRTC_R6_V_DISPLAYED] = 25;    // 25 * 32 = 800, exceeds 240
     
     dvi_display_geometry_t geo;
     crtc_calculate_geometry(crtc, pet_display_columns_40, FRAME_WIDTH, FRAME_HEIGHT,
@@ -228,9 +228,9 @@ END_TEST
 
 // Test: Fewer displayed rows
 START_TEST(test_fewer_rows) {
-    uint8_t crtc[CRTC_REG_COUNT];
+    uint8_t crtc[ECONOPET_CRTC_SYNC_REG_COUNT];
     init_crtc_40col(crtc);
-    crtc[CRTC_R6_V_DISPLAYED] = 20;  // Only 20 rows
+    crtc[ECONOPET_CRTC_R6_V_DISPLAYED] = 20;  // Only 20 rows
     
     dvi_display_geometry_t geo;
     crtc_calculate_geometry(crtc, pet_display_columns_40, FRAME_WIDTH, FRAME_HEIGHT,
@@ -244,9 +244,9 @@ END_TEST
 
 // Test: Fewer displayed columns
 START_TEST(test_fewer_columns) {
-    uint8_t crtc[CRTC_REG_COUNT];
+    uint8_t crtc[ECONOPET_CRTC_SYNC_REG_COUNT];
     init_crtc_40col(crtc);
-    crtc[CRTC_R1_H_DISPLAYED] = 32;  // Only 32 columns
+    crtc[ECONOPET_CRTC_R1_H_DISPLAYED] = 32;  // Only 32 columns
     
     dvi_display_geometry_t geo;
     crtc_calculate_geometry(crtc, pet_display_columns_40, FRAME_WIDTH, FRAME_HEIGHT,
@@ -262,9 +262,9 @@ END_TEST
 
 // Test: Zero rows handled gracefully
 START_TEST(test_zero_rows) {
-    uint8_t crtc[CRTC_REG_COUNT];
+    uint8_t crtc[ECONOPET_CRTC_SYNC_REG_COUNT];
     init_crtc_40col(crtc);
-    crtc[CRTC_R6_V_DISPLAYED] = 0;  // Edge case: no rows
+    crtc[ECONOPET_CRTC_R6_V_DISPLAYED] = 0;  // Edge case: no rows
     
     dvi_display_geometry_t geo;
     crtc_calculate_geometry(crtc, pet_display_columns_40, FRAME_WIDTH, FRAME_HEIGHT,
@@ -278,9 +278,9 @@ END_TEST
 
 // Test: h_displayed larger than frame width causes clamping (not underflow)
 START_TEST(test_h_displayed_overflow) {
-    uint8_t crtc[CRTC_REG_COUNT];
+    uint8_t crtc[ECONOPET_CRTC_SYNC_REG_COUNT];
     init_crtc_40col(crtc);
-    crtc[CRTC_R1_H_DISPLAYED] = 113;  // 0x71 - larger than 720/16 = 45
+    crtc[ECONOPET_CRTC_R1_H_DISPLAYED] = 113;  // 0x71 - larger than 720/16 = 45
     
     dvi_display_geometry_t geo;
     crtc_calculate_geometry(crtc, pet_display_columns_40, FRAME_WIDTH, FRAME_HEIGHT,
@@ -301,26 +301,26 @@ END_TEST
 // Test: Garbage CRTC register values that previously caused hard fault
 // These are actual values observed during initialization before CRTC is programmed
 START_TEST(test_garbage_crtc_values) {
-    uint8_t crtc[CRTC_REG_COUNT];
+    uint8_t crtc[ECONOPET_CRTC_SYNC_REG_COUNT];
     
     // The 8032 burnin test initializes the CRTC with these garbage values
     // when run on a 40-column PET.  My guess is that `8032 test.prg` hard
     // codes the address of the ROM's CRTC initialization tables, which is
     // different on 40 vs. 80 column edit ROMs.
-    crtc[CRTC_R0_H_TOTAL] = 0x4C;
-    crtc[CRTC_R1_H_DISPLAYED] = 0x71;       // 113 chars - way too large!
-    crtc[CRTC_R2_H_SYNC_POS] = 0xE0;
-    crtc[CRTC_R3_SYNC_WIDTH] = 0x3D;
-    crtc[CRTC_R4_V_TOTAL] = 0x2E;
-    crtc[CRTC_R5_V_ADJUST] = 0x10;
-    crtc[CRTC_R6_V_DISPLAYED] = 0x03;       // Only 3 rows
-    crtc[CRTC_R7_V_SYNC_POS] = 0x3C;
-    crtc[CRTC_R8_MODE_CONTROL] = 0x20;
-    crtc[CRTC_R9_MAX_SCAN_LINE] = 0x5B;     // Would be 28 scanlines per row after masking
-    crtc[CRTC_R10_CURSOR_START_LINE] = 0x12;
-    crtc[CRTC_R11_CURSOR_END_LINE] = 0x2D;
-    crtc[CRTC_R12_START_ADDR_HI] = 0x30;
-    crtc[CRTC_R13_START_ADDR_LO] = 0x00;
+    crtc[ECONOPET_CRTC_R0_H_TOTAL] = 0x4C;
+    crtc[ECONOPET_CRTC_R1_H_DISPLAYED] = 0x71;       // 113 chars - way too large!
+    crtc[ECONOPET_CRTC_R2_H_SYNC_POS] = 0xE0;
+    crtc[ECONOPET_CRTC_R3_SYNC_WIDTH] = 0x3D;
+    crtc[ECONOPET_CRTC_R4_V_TOTAL] = 0x2E;
+    crtc[ECONOPET_CRTC_R5_V_ADJUST] = 0x10;
+    crtc[ECONOPET_CRTC_R6_V_DISPLAYED] = 0x03;       // Only 3 rows
+    crtc[ECONOPET_CRTC_R7_V_SYNC_POS] = 0x3C;
+    crtc[ECONOPET_CRTC_R8_MODE_CONTROL] = 0x20;
+    crtc[ECONOPET_CRTC_R9_MAX_SCAN_LINE] = 0x5B;     // Would be 28 scanlines per row after masking
+    crtc[ECONOPET_CRTC_R10_CURSOR_START_LINE] = 0x12;
+    crtc[ECONOPET_CRTC_R11_CURSOR_END_LINE] = 0x2D;
+    crtc[ECONOPET_CRTC_R12_START_ADDR_HI] = 0x30;
+    crtc[ECONOPET_CRTC_R13_START_ADDR_LO] = 0x00;
     
     dvi_display_geometry_t geo;
     // This should NOT crash or cause undefined behavior

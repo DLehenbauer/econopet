@@ -7,6 +7,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "dos_golden.h"
 #include "ieee/dos.h"
 #include "rom_oracle.h"
 
@@ -14,30 +15,10 @@
 #define DOS_CLUSTER_UNITS 4u
 
 /** Number of drive slots (`0..1`) per virtual disk unit. */
-#define DOS_CLUSTER_DRIVES 2u
+#define DOS_CLUSTER_DRIVES DOS_CORPUS_DRIVES
 
 /** Maximum payload length carried inline inside a single declarative `dos_step_t`. */
 #define DOS_STEP_MAX_BYTES 640u
-
-/** Pre-built disk-image seed templates cached once per drive model for instant cloning. */
-typedef enum {
-    /** Freshly ROM-formatted dual disks (`N0:BASEZERO,ID`, `N1:BASEONE,XY`). */
-    DOS_CORPUS_CLEAN = 0,
-    /** Near-full BAM disks with ~18 free sectors across outer, directory-adjacent, and upper zones. */
-    DOS_CORPUS_NEAR_FULL,
-    /** Multi-sector directory with >18 files, deleted holes, locked `<`, splat `*`, `$00`-track, and `$A0` names. */
-    DOS_CORPUS_RICH_DIR,
-    /** Pre-built REL files (`RS = 1`, `RS = 17`, `RS = 254` multi-SS, and 8250 multi-group super-side). */
-    DOS_CORPUS_REL_COMPLEX,
-    /** Full 17-sector directory with distinct closed files and a free extension sector. */
-    DOS_CORPUS_LONG_DIR,
-    /** Sparse multi-sector directory with one closed file and a validated BAM. */
-    DOS_CORPUS_SPARSE_DIR,
-    /** Full 14-sector directory with closed files and a validated BAM. */
-    DOS_CORPUS_COPY_DIR,
-    /** Number of cached seed corpus templates per model. */
-    DOS_CORPUS_COUNT,
-} dos_corpus_kind_t;
 
 /** Simulated backing disk slot paired with `dos_media_bank_t` callbacks for one C drive slot. */
 typedef struct {
@@ -196,9 +177,6 @@ void dos_cluster_init(dos_cluster_t* cluster);
 
 /** Free all heap-allocated C and oracle disk buffers owned by `cluster`. */
 void dos_cluster_cleanup(dos_cluster_t* cluster);
-
-/** Build (if not yet cached) and return the read-only raw image template for `(model, corpus, drive)`. */
-const uint8_t* dos_corpus_image(dos_model_t model, dos_corpus_kind_t corpus, unsigned int drive, uint32_t* size_out);
 
 /** Assert full RAM, channel-table, buffer-page, status, stall, and 8-disk parity across all quiescent units. */
 void dos_cluster_assert_parity(const dos_cluster_t* cluster, const char* context_desc);

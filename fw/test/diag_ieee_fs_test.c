@@ -18,6 +18,7 @@
 #include "ieee/diskimage.h"
 #include "ieee/diskimage_file.h"
 #include "ieee/ieee_drive.h"
+#include "ieee/ieee_io.h"
 #include "menu/menu_browser.h"
 #include "pet.h"
 #include "sd/sd.h"
@@ -152,11 +153,11 @@ dos_media_result_t ieee_drive_mount_scratch(unsigned int slot, const char* path)
     return DOS_MEDIA_IO_ERROR;
 }
 void ieee_drive_task(void) { ck_abort_msg("unexpected ieee_drive_task during prepare/cleanup"); }
-void system_park_ieee_io(void) { ck_abort_msg("unexpected system_park_ieee_io during prepare/cleanup"); }
-void system_hot_park_ieee_io(void) { ck_abort_msg("unexpected system_hot_park_ieee_io during prepare/cleanup"); }
-void system_sync_parked_via_ddrb(void) { ck_abort_msg("unexpected system_sync_parked_via_ddrb during prepare/cleanup"); }
-void system_restore_unmounted_ieee_io(void) {
-    ck_abort_msg("unexpected system_restore_unmounted_ieee_io during prepare/cleanup");
+void ieee_io_park_after_reset(void) { ck_abort_msg("unexpected ieee_io_park_after_reset during prepare/cleanup"); }
+void ieee_io_park_for_mount(void) { ck_abort_msg("unexpected ieee_io_park_for_mount during prepare/cleanup"); }
+void ieee_io_sync_parked_via_ddrb(void) { ck_abort_msg("unexpected ieee_io_sync_parked_via_ddrb during prepare/cleanup"); }
+void ieee_io_restore_unmounted(void) {
+    ck_abort_msg("unexpected ieee_io_restore_unmounted during prepare/cleanup");
 }
 void diag_refresh(void) { ck_abort_msg("unexpected diag_refresh during prepare/cleanup"); }
 void diag_fail(const char* fmt, ...) {

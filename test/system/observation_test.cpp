@@ -129,6 +129,17 @@ TEST_F(SystemTest, ObservationWaitIncludesFinalCycleAndRestoresOnException) {
     EXPECT_EQ(system.time() - start, DeadlineCycles + IndependentCycles);
 }
 
+TEST_F(SystemTest, RunUntilStopsBeforeAdvancingWhenPredicateFaultsSpi) {
+    auto owner = std::unique_ptr<System::SpiTransaction>(new System::SpiTransaction(system.spi().raw_transaction()));
+    const auto start = system.time();
+    EXPECT_THROW(system.run_until([&](const System&) {
+        owner.reset();
+        return false;
+    }, DeadlineCycles, "predicate faults SPI"), std::logic_error);
+    EXPECT_TRUE(system.spi().peek_failed());
+    EXPECT_EQ(system.time(), start);
+}
+
 TEST_F(SystemTest, ClockObserversRejectReentrantAdvancement) {
     const auto start = system.time();
     auto subscription = system.observe([&](const System&) { system.tick(1); });

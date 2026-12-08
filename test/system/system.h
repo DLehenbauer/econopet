@@ -735,6 +735,25 @@ class System {
 
     // Inspect a detached copy without evaluating or clocking the FPGA.
     Snapshot snapshot() const { return Snapshot(*dut_, stimulus_); }
+    // Read-only IEEE bus pins without copying the full board snapshot.
+    struct IeeeBusPins {
+        bool enabled, dav_released, atn_released, eoi_released;
+        uint8_t dio;
+    };
+    IeeeBusPins ieee_bus_pins() const {
+        const Vsystem& dut = *dut_;
+        return {dut.ieee_enabled_o != 0, dut.ieee_bus_dav_no != 0, dut.ieee_bus_atn_no != 0,
+                dut.ieee_bus_eoi_no != 0, dut.ieee_bus_dio_o};
+    }
+    // Read-only digital A/V pins without copying the full board snapshot.
+    struct AvPins {
+        bool video, horizontal, vertical, jiffy, audio_left, audio_right;
+    };
+    AvPins av_pins() const {
+        const Vsystem& dut = *dut_;
+        return {dut.video_o != 0, dut.horiz_drive_o != 0, dut.vert_drive_o != 0,
+                dut.jiffy_clock_o != 0, dut.audio_l_o != 0, dut.audio_r_o != 0};
+    }
     // Install a complete set from local media, resolving the directory only on use.
     void load_rom_set(RomSet set, FixtureOverlap overlap = FixtureOverlap::Reject) {
         require_mutable_access();
@@ -871,8 +890,8 @@ class System {
         out << ", seed=" << seed()
             << ", initial_state=" << (initial_state() == InitialState::Random ? "random" : "zero")
             << ", reset=" << unsigned(dut_->cpu_reset_active_o) << ", clock_faulted=" << clock_faulted()
-            << ", cpu_address=0x" << std::hex << dut_->cpu_addr_o << ", 6502_address=0x" << dut_->soft6502_addr_o
-            << ", 6809_address=0x" << dut_->soft6809_addr_o << ", sram_address=0x" << ram_address().value()
+            << ", cpu_address=0x" << std::hex << bus_address_noexcept() << ", 6502_address=0x" << dut_->soft6502_addr_o
+            << ", 6809_address=0x" << dut_->soft6809_addr_o << ", sram_address=0x" << ram_address_noexcept().value()
             << ", spi_cs=" << unsigned(dut_->spi_cs_ni) << ", spi_stall=" << unsigned(dut_->spi_stall_o) << std::dec
             << ", spi_failed=" << spi_failed_ << ", last_spi_absolute_address=";
         if (last_spi_absolute_address_)
@@ -908,47 +927,13 @@ class System {
     }
     // Poll a const board at the initial boundary and every cycle through the deadline.
     template <class Predicate> void run_until(Predicate done, econopet::Cycles budget, const std::string& reason) {
-        service_until(std::move(done), [](System& board, econopet::Cycles) { board.tick(1); }, budget, reason);
+        TickOneStep step{};
+        wait_until(done, step, budget, reason);
     }
     // Alternate passive completion checks with active work under an inherited deadline.
     template <class Predicate, class Operation>
     void service_until(Predicate done, Operation service, econopet::Cycles budget, const std::string& reason) {
-        if (dispatching_stimulus_)
-            throw failure<std::logic_error>("service_until", "scheduled stimulus cannot run active waits");
-        static_assert(std::is_invocable_r_v<bool, Predicate&, const System&>,
-                      "completion predicates must observe const System&");
-        static_assert(std::is_invocable_v<Operation&, System&, econopet::Cycles>,
-                      "active operations must accept System& and remaining Cycles");
-        require_mutable_access();
-        if (spi_failed_)
-            throw failure<std::logic_error>("service_until", "deadline operation on an unusable SPI board");
-        const auto at = deadline_ && budget > deadline_->at - time() ? deadline_->at : time() + budget;
-        DeadlineScope deadline(*this, at, reason);
-        remember("deadline begin");
-        const auto observe_done = [&] {
-            if (spi_failed_)
-                throw failure<std::logic_error>("service_until", "deadline operation on an unusable SPI board");
-            if (clock_faulted_)
-                throw failure<std::logic_error>("service_until", "recover the suspended clock before polling");
-            ObservationScope observation(*this);
-            const bool complete = std::invoke(done, std::as_const(*this));
-            observation.check_time();
-            return complete;
-        };
-        for (;;) {
-            const auto before = time();
-            if (observe_done())
-                return;
-            const auto remaining = deadline_->at - time();
-            if (remaining == econopet::Cycles{0})
-                timeout(deadline_->reason);
-            std::invoke(service, *this, remaining);
-            if (time() == before) {
-                if (observe_done())
-                    return;
-                tick(1);
-            }
-        }
+        wait_until(done, service, budget, reason);
     }
     // Read physical SRAM without going through the CPU or SPI bus.
     uint8_t peek(econopet::SramAddress address) const { return ram_[address.value()]; }
@@ -1071,6 +1056,78 @@ class System {
             throw failure<std::overflow_error>("tick", "board clock would overflow simulation time");
         if (deadline_ && cycles > deadline_->at - time())
             timeout(deadline_->reason);
+        for (uint64_t index = 0; index < cycles.value(); ++index)
+            tick_one();
+    }
+
+  private:
+    struct TickOneStep {};
+
+    // Share deadline, observation, and fault guardrails between run_until() and service_until().
+    template <class Predicate, class Step>
+    void wait_until(Predicate& done, Step& step, econopet::Cycles budget, const std::string& reason) {
+        if (dispatching_stimulus_)
+            throw failure<std::logic_error>("service_until", "scheduled stimulus cannot run active waits");
+        static_assert(std::is_invocable_r_v<bool, Predicate&, const System&>,
+                      "completion predicates must observe const System&");
+        if constexpr (!std::is_same_v<Step, TickOneStep>) {
+            static_assert(std::is_invocable_v<Step&, System&, econopet::Cycles>,
+                          "active operations must accept System& and remaining Cycles");
+        }
+        require_mutable_access();
+        if (spi_failed_)
+            throw failure<std::logic_error>("service_until", "deadline operation on an unusable SPI board");
+        const auto at = deadline_ && budget > deadline_->at - time() ? deadline_->at : time() + budget;
+        DeadlineScope deadline(*this, at, reason);
+        remember("deadline begin");
+        for (;;) {
+            if (spi_failed_)
+                throw failure<std::logic_error>("service_until", "deadline operation on an unusable SPI board");
+            if (clock_faulted_)
+                throw failure<std::logic_error>("service_until", "recover the suspended clock before polling");
+            {
+                ObservationScope observation(*this);
+                const bool complete = std::invoke(done, std::as_const(*this));
+                observation.check_time();
+                if (complete)
+                    return;
+            }
+            if (spi_failed_)
+                throw failure<std::logic_error>(std::is_same_v<Step, TickOneStep> ? "tick" : "service_until",
+                                                "board is unusable after an unfinished SPI transaction");
+            if (!(time() < deadline_->at))
+                timeout(deadline_->reason);
+            if constexpr (std::is_same_v<Step, TickOneStep>) {
+                tick_one();
+            } else {
+                const auto before = time();
+                const auto remaining = deadline_->at - before;
+                std::invoke(step, *this, remaining);
+                if (time() == before) {
+                    if (spi_failed_)
+                        throw failure<std::logic_error>("service_until", "deadline operation on an unusable SPI board");
+                    if (clock_faulted_)
+                        throw failure<std::logic_error>("service_until", "recover the suspended clock before polling");
+                    {
+                        ObservationScope observation(*this);
+                        const bool complete = std::invoke(done, std::as_const(*this));
+                        observation.check_time();
+                        if (complete)
+                            return;
+                    }
+                    tick(1);
+                }
+            }
+        }
+    }
+
+    // Advance one complete system clock while enforcing TickScope fault suspension.
+    void tick_one() {
+        VerilatedContext& context = *context_;
+        Vsystem& dut = *dut_;
+        const uint64_t step_half_ticks = phase_ == ClockPhase::HighPending ? 1 : 2;
+        if (step_half_ticks > std::numeric_limits<uint64_t>::max() - context.time())
+            throw failure<std::overflow_error>("tick", "board clock would overflow simulation time");
         struct TickScope {
             bool& faulted;
             bool completed = false;
@@ -1082,50 +1139,46 @@ class System {
                     faulted = true;
             }
         };
-        for (uint64_t index = 0; index < cycles.value(); ++index) {
-            // Dispatch once before a new cycle, never replaying inputs during half-cycle recovery.
-            if (phase_ == ClockPhase::LowPending && scheduled_boundary_)
-                scheduled_boundary_();
-            TickScope scope(clock_faulted_);
-            const auto completed = time() + econopet::Cycles{1};
-            if (phase_ == ClockPhase::LowPending) {
-                // Present data before the rising edge, or resume here after a low-phase failure.
-                dut_->sys_clock_i = 0;
-                dut_->eval();
-                sample_io(completed);
-                dut_->cpu_data_i = bus_read_data();
-                dut_->eval();
-                context_->timeInc(1);
-                phase_ = ClockPhase::HighPending;
-            }
-            // Advance the production top and complete external PHI2 accesses.
-            // Recovery reevaluates asserted reset at the held high level, not a new clock edge.
-            dut_->sys_clock_i = 1;
-            dut_->eval();
+        // Dispatch once before a new cycle, never replaying inputs during half-cycle recovery.
+        if (phase_ == ClockPhase::LowPending && scheduled_boundary_)
+            scheduled_boundary_();
+        TickScope scope(clock_faulted_);
+        const auto completed = time() + econopet::Cycles{1};
+        if (phase_ == ClockPhase::LowPending) {
+            // Present data before the rising edge, or resume here after a low-phase failure.
+            dut.sys_clock_i = 0;
+            dut.eval();
             sample_io(completed);
-            // Latch the last driven SRAM data only when write enable releases.
-            if (!dut_->ram_we_n_o && ((dut_->cpu_data_oe & DataBusEnabled) || physical_cpu_driving())) {
-                ram_write_pending_ = true;
-                ram_write_address_ = ram_address();
-                ram_write_data_ = write_bus_data();
-            }
-            if (ram_we_was_low_ && dut_->ram_we_n_o && ram_write_pending_) {
-                ram_[ram_write_address_.value()] = ram_write_data_;
-                remember("SRAM write", ram_write_address_.value(), ram_write_data_);
-                ram_write_pending_ = false;
-            }
-            ram_we_was_low_ = !dut_->ram_we_n_o;
-            context_->timeInc(1);
-            phase_ = ClockPhase::LowPending;
-            clock_faulted_ = false;
-            reset_pin_unsettled_ = false;
-            scope.completed = true;
-            record_cpu_cycle();
-            notify_observers();
+            dut.cpu_data_i = bus_read_data();
+            dut.eval();
+            context.timeInc(1);
+            phase_ = ClockPhase::HighPending;
         }
+        // Advance the production top and complete external PHI2 accesses.
+        // Recovery reevaluates asserted reset at the held high level, not a new clock edge.
+        dut.sys_clock_i = 1;
+        dut.eval();
+        sample_io(completed);
+        // Latch the last driven SRAM data only when write enable releases.
+        if (!dut.ram_we_n_o && ((dut.cpu_data_oe & DataBusEnabled) || physical_cpu_driving())) {
+            ram_write_pending_ = true;
+            ram_write_address_ = ram_address();
+            ram_write_data_ = write_bus_data();
+        }
+        if (ram_we_was_low_ && dut.ram_we_n_o && ram_write_pending_) {
+            ram_[ram_write_address_.value()] = ram_write_data_;
+            remember("SRAM write", ram_write_address_.value(), ram_write_data_);
+            ram_write_pending_ = false;
+        }
+        ram_we_was_low_ = !dut.ram_we_n_o;
+        context.timeInc(1);
+        phase_ = ClockPhase::LowPending;
+        clock_faulted_ = false;
+        reset_pin_unsettled_ = false;
+        scope.completed = true;
+        record_cpu_cycle();
+        notify_observers();
     }
-
-  private:
     enum class ClockPhase { LowPending, HighPending };
     static constexpr econopet::Cycles InitialSettleCycles{8};
     static constexpr uint16_t SharedRamAddressMask = 0x73ff;
@@ -1303,22 +1356,23 @@ class System {
     }
     // Edge-detect native CPU observations without changing RTL or clearing history.
     void record_cpu_cycle() {
-        if (dut_->soft6502_fetch_o && !soft_6502_fetch_active_) {
-            soft_6502_fetches_[dut_->soft6502_fetch_addr_o] = ++fetch_sequence_;
-            remember("6502 fetch", dut_->soft6502_fetch_addr_o);
+        const Vsystem& dut = *dut_;
+        if (dut.soft6502_fetch_o && !soft_6502_fetch_active_) {
+            soft_6502_fetches_[dut.soft6502_fetch_addr_o] = ++fetch_sequence_;
+            remember("6502 fetch", dut.soft6502_fetch_addr_o);
         }
-        if (dut_->soft6809_fetch_o && !soft_6809_fetch_active_) {
-            soft_6809_fetches_[dut_->soft6809_addr_o] = ++fetch_sequence_;
-            remember("6809 SYNC", dut_->soft6809_addr_o);
+        if (dut.soft6809_fetch_o && !soft_6809_fetch_active_) {
+            soft_6809_fetches_[dut.soft6809_addr_o] = ++fetch_sequence_;
+            remember("6809 SYNC", dut.soft6809_addr_o);
         }
         // Consecutive first-byte fetches can keep the witness high while changing its address.
-        if (dut_->soft6809_opcode_fetch_o &&
-            (!soft_6809_opcode_active_ || dut_->soft6809_opcode_fetch_addr_o != soft_6809_opcode_address_))
-            soft_6809_opcodes_[dut_->soft6809_opcode_fetch_addr_o] = ++fetch_sequence_;
-        soft_6809_opcode_active_ = dut_->soft6809_opcode_fetch_o;
-        soft_6809_opcode_address_ = dut_->soft6809_opcode_fetch_addr_o;
-        soft_6502_fetch_active_ = dut_->soft6502_fetch_o;
-        soft_6809_fetch_active_ = dut_->soft6809_fetch_o;
+        if (dut.soft6809_opcode_fetch_o &&
+            (!soft_6809_opcode_active_ || dut.soft6809_opcode_fetch_addr_o != soft_6809_opcode_address_))
+            soft_6809_opcodes_[dut.soft6809_opcode_fetch_addr_o] = ++fetch_sequence_;
+        soft_6809_opcode_active_ = dut.soft6809_opcode_fetch_o;
+        soft_6809_opcode_address_ = dut.soft6809_opcode_fetch_addr_o;
+        soft_6502_fetch_active_ = dut.soft6502_fetch_o;
+        soft_6809_fetch_active_ = dut.soft6809_fetch_o;
     }
     static constexpr unsigned SpiByteBits = 8;
     static constexpr uint8_t SpiTopBit = 0x80;
@@ -1393,15 +1447,21 @@ class System {
     void notify_observers() {
         if (observers_->entries.empty())
             return;
-        prune_observers();
-        ObservationScope observation(*this);
-        for (const auto& registration : observers_->entries) {
-            const auto entry = registration.lock();
-            if (!entry)
-                continue;
-            entry->callback(std::as_const(*this));
-            observation.check_time();
+        bool has_expired = false;
+        {
+            ObservationScope observation(*this);
+            for (const auto& registration : observers_->entries) {
+                const auto entry = registration.lock();
+                if (!entry) {
+                    has_expired = true;
+                    continue;
+                }
+                entry->callback(std::as_const(*this));
+                observation.check_time();
+            }
         }
+        if (has_expired)
+            prune_observers();
     }
     // Report the inclusive deadline without advancing the board.
     [[noreturn]] void timeout(const std::string& reason) const {
@@ -1488,40 +1548,76 @@ class System {
         dut_->sp7_i = stimulus.spare[4];
         dut_->sp8_i = stimulus.spare[5];
     }
+    // Non-throwing shared address resolution for diagnostic formatting so an
+    // address-contention failure cannot recursively re-enter diagnostic().
+    uint16_t bus_address_noexcept() const noexcept {
+        const Vsystem& dut = *dut_;
+        if (dut.cpu_addr_oe) return dut.cpu_addr_o;
+        if (dut.cpu_be_o) return dut.cpu_addr_i;
+        return 0;
+    }
+    econopet::SramAddress ram_address_noexcept() const noexcept {
+        const Vsystem& dut = *dut_;
+        return econopet::SramAddress{
+            (static_cast<uint32_t>(dut.ram_addr_a16_o) << 16) | (static_cast<uint32_t>(dut.ram_addr_a15_o) << 15) |
+            (static_cast<uint32_t>(dut.ram_addr_a11_o) << 11) | (static_cast<uint32_t>(dut.ram_addr_a10_o) << 10) |
+            (bus_address_noexcept() & SharedRamAddressMask)};
+    }
+    // Resolve the shared CPU address bus between the FPGA and a physical CPU.
+    uint16_t bus_address() const {
+        const Vsystem& dut = *dut_;
+        if (dut.cpu_addr_oe && dut.cpu_be_o)
+            throw failure<std::runtime_error>("bus address", "physical CPU and FPGA both drive the address bus");
+        return bus_address_noexcept();
+    }
+    // Resolve the shared R/W net (active-low write). When undriven, the FPGA's
+    // internal weak pull-up biases the net high (read).
+    bool bus_we_n() const {
+        const Vsystem& dut = *dut_;
+        if (dut.cpu_we_n_oe && dut.cpu_be_o)
+            throw failure<std::runtime_error>("bus R/W", "physical CPU and FPGA both drive R/W");
+        if (dut.cpu_we_n_oe) return dut.cpu_we_n_o != 0;
+        if (dut.cpu_be_o) return dut.cpu_we_n_i != 0;
+        return true;
+    }
     // Reconstruct the physical SRAM address from split production address pins.
     econopet::SramAddress ram_address() const {
+        const Vsystem& dut = *dut_;
         return econopet::SramAddress{
-            (static_cast<uint32_t>(dut_->ram_addr_a16_o) << 16) | (static_cast<uint32_t>(dut_->ram_addr_a15_o) << 15) |
-            (static_cast<uint32_t>(dut_->ram_addr_a11_o) << 11) | (static_cast<uint32_t>(dut_->ram_addr_a10_o) << 10) |
-            (dut_->cpu_addr_o & SharedRamAddressMask)};
+            (static_cast<uint32_t>(dut.ram_addr_a16_o) << 16) | (static_cast<uint32_t>(dut.ram_addr_a15_o) << 15) |
+            (static_cast<uint32_t>(dut.ram_addr_a11_o) << 11) | (static_cast<uint32_t>(dut.ram_addr_a10_o) << 10) |
+            (bus_address() & SharedRamAddressMask)};
     }
     // A physical CPU releases its data whenever the FPGA deasserts BE.
     bool physical_cpu_driving() const {
-        return dut_->cpu_be_o && !dut_->cpu_we_n_i && stimulus_.cpu.write_data.has_value();
+        const Vsystem& dut = *dut_;
+        return dut.cpu_be_o && !dut.cpu_we_n_i && stimulus_.cpu.write_data.has_value();
     }
     // Sample the actual write source, not an undriven FPGA output.
     uint8_t write_bus_data() const { return physical_cpu_driving() ? *stimulus_.cpu.write_data : dut_->cpu_data_o; }
     // Resolve CPU, FPGA, fitted I/O, SRAM and undriven data ownership.
     uint8_t bus_read_data() const {
+        const Vsystem& dut = *dut_;
         if (physical_cpu_driving()) {
-            if (dut_->cpu_data_oe)
+            if (dut.cpu_data_oe)
                 throw failure<std::runtime_error>("bus read", "physical CPU and FPGA both drive the data bus");
             return *stimulus_.cpu.write_data;
         }
-        if (dut_->cpu_data_oe & DataBusEnabled)
-            return dut_->cpu_data_o;
-        if (!dut_->io_oe_n_o && dut_->cpu_we_n_o)
+        if (dut.cpu_data_oe & DataBusEnabled)
+            return dut.cpu_data_o;
+        if (!dut.io_oe_n_o && bus_we_n())
             return io_read_data();
-        return dut_->ram_oe_n_o ? econopet::io::PortAllHigh : ram_[ram_address().value()];
+        return dut.ram_oe_n_o ? econopet::io::PortAllHigh : ram_[ram_address().value()];
     }
     // Preview the physically selected peripheral without acknowledging its read.
     uint8_t io_read_data() const {
-        const uint8_t reg = dut_->cpu_addr_o & econopet::io::ViaRegisterMask;
-        if (!dut_->pia1_cs_n_o)
+        const Vsystem& dut = *dut_;
+        const uint8_t reg = bus_address() & econopet::io::ViaRegisterMask;
+        if (!dut.pia1_cs_n_o)
             return io_.pia1().peek(static_cast<econopet::io::PiaRegister>(reg & econopet::io::PiaRegisterMask));
-        if (!dut_->pia2_cs_n_o)
+        if (!dut.pia2_cs_n_o)
             return io_.pia2().peek(static_cast<econopet::io::PiaRegister>(reg & econopet::io::PiaRegisterMask));
-        if (!dut_->via_cs_n_o) {
+        if (!dut.via_cs_n_o) {
             try {
                 return io_.via().peek(static_cast<econopet::io::ViaRegister>(reg));
             } catch (const std::logic_error& error) {
@@ -1532,6 +1628,7 @@ class System {
     }
     // Connect PHI2, reset, selects, diagnostic sense, jiffy, IRQ and VIA outputs.
     void sample_io(econopet::CycleTime completed) {
+        Vsystem& dut = *dut_;
         struct PublicationScope {
             test_observation::TraceSource<test_observation::PeripheralWrite>& source;
             bool completed = false;
@@ -1542,44 +1639,53 @@ class System {
             }
         } publication{peripheral_writes_};
         // Feed shared physical levels while preserving unrelated fixture inputs.
-        io_.pia1().inputs([&](auto& inputs) {
-            inputs.cb1 = dut_->jiffy_clock_o;
-            inputs.port_a = static_cast<uint8_t>((inputs.port_a & ~DiagnosticPortMask) |
-                                                 (stimulus_.diag_i ? DiagnosticPortMask : 0));
-        });
-        io_.via().inputs([&](auto& inputs) {
-            inputs.port_b =
-                static_cast<uint8_t>((inputs.port_b & ~JiffyPortMask) | (dut_->jiffy_clock_o ? JiffyPortMask : 0));
-        });
+        const bool jiffy = dut.jiffy_clock_o != 0;
+        const auto pia1_in = io_.pia1().peek_inputs();
+        const uint8_t next_pia1_pa = static_cast<uint8_t>((pia1_in.port_a & ~DiagnosticPortMask) |
+                                                          (stimulus_.diag_i ? DiagnosticPortMask : 0));
+        if (pia1_in.cb1 != jiffy || pia1_in.port_a != next_pia1_pa) {
+            io_.pia1().inputs([&](auto& inputs) {
+                inputs.cb1 = jiffy;
+                inputs.port_a = next_pia1_pa;
+            });
+        }
+        const auto via_in = io_.via().peek_inputs();
+        const uint8_t next_via_pb =
+            static_cast<uint8_t>((via_in.port_b & ~JiffyPortMask) | (jiffy ? JiffyPortMask : 0));
+        if (via_in.port_b != next_via_pb) {
+            io_.via().inputs([&](auto& inputs) { inputs.port_b = next_via_pb; });
+        }
         // Complete the physical access and return resolved device feedback.
         using econopet::io::ChipSelect;
-        const econopet::io::ChipSelects selects = (!dut_->pia1_cs_n_o ? ChipSelect::Pia1 : ChipSelect::None) |
-                                                  (!dut_->pia2_cs_n_o ? ChipSelect::Pia2 : ChipSelect::None) |
-                                                  (!dut_->via_cs_n_o ? ChipSelect::Via : ChipSelect::None);
-        const std::array writes{io_.pia1().writes().count(), io_.pia2().writes().count(), io_.via().writes().count()};
+        const econopet::io::ChipSelects selects = (!dut.pia1_cs_n_o ? ChipSelect::Pia1 : ChipSelect::None) |
+                                                  (!dut.pia2_cs_n_o ? ChipSelect::Pia2 : ChipSelect::None) |
+                                                  (!dut.via_cs_n_o ? ChipSelect::Via : ChipSelect::None);
+        econopet::io::ChipSelects written = ChipSelect::None;
         try {
-            io_.sample({dut_->cpu_clock_o != 0, dut_->cpu_reset_active_o != 0, selects,
-                        static_cast<uint8_t>(dut_->cpu_addr_o & econopet::io::ViaRegisterMask), write_bus_data(),
-                        dut_->cpu_we_n_o == 0, dut_->pia1_clock_o != 0},
-                       completed);
+            written = io_.sample({dut.cpu_clock_o != 0, dut.cpu_reset_active_o != 0, selects,
+                                  static_cast<uint8_t>(bus_address() & econopet::io::ViaRegisterMask),
+                                  write_bus_data(), !bus_we_n(), dut.pia1_clock_o != 0},
+                                 completed);
         } catch (const std::logic_error& error) {
             throw failure<std::logic_error>("I/O sample", error.what());
         }
         // Publish only accesses completed by this physical sample, not prior host model writes.
-        const auto record_write = [&](const auto& history, uint64_t before, const char* chip,
-                                      econopet::CpuAddress base) {
-            if (history.count() != before) {
+        if (written != ChipSelect::None) {
+            const auto record_write = [&](const auto& history, const char* chip, econopet::CpuAddress base) {
                 const auto& last = *history.last();
                 remember(chip, base.value() + std::to_underlying(last.reg), last.data);
                 peripheral_writes_.emit(last.at, {last.at, base + std::to_underlying(last.reg), last.data});
-            }
-        };
-        record_write(io_.pia1().writes(), writes[0], "PIA1 write", pet::Pia1PortA);
-        record_write(io_.pia2().writes(), writes[1], "PIA2 write", pet::Pia2PortA);
-        record_write(io_.via().writes(), writes[2], "VIA write", pet::ViaPortB);
-        dut_->io_irq_ni = !io_.irq();
-        dut_->text_mode_i = io_.via().ca2();
-        dut_->via_cb2_i = io_.via().cb2();
+            };
+            if (written.contains(ChipSelect::Pia1))
+                record_write(io_.pia1().writes(), "PIA1 write", pet::Pia1PortA);
+            if (written.contains(ChipSelect::Pia2))
+                record_write(io_.pia2().writes(), "PIA2 write", pet::Pia2PortA);
+            if (written.contains(ChipSelect::Via))
+                record_write(io_.via().writes(), "VIA write", pet::ViaPortB);
+        }
+        dut.io_irq_ni = !io_.irq();
+        dut.text_mode_i = io_.via().ca2();
+        dut.via_cb2_i = io_.via().cb2();
         publication.completed = true;
     }
 

@@ -33,7 +33,7 @@ module superpet_top_tb;
     wire [DATA_WIDTH-1:0] delayed_crtc_data;
     assign #(CRTC_FEEDBACK_DELAY) delayed_crtc_data = bus_data;
     wire [DATA_WIDTH-1:0] cpu_input_data =
-        top.main.crtc_en && top.main.active_cpu_we ? delayed_crtc_data : bus_data;
+        top.main.dec_crtc_en && top.main.cpu_we ? delayed_crtc_data : bus_data;
 
     logic [DATA_WIDTH-1:0] bus_data_mux;
     logic                  bus_data_mux_oe;
@@ -50,7 +50,6 @@ module superpet_top_tb;
 
     logic cpu_be;
     logic cpu_clock;
-    logic cpu_ready;
 
     int e_high_cycles = 0;
     int q_high_cycles = 0;
@@ -58,21 +57,21 @@ module superpet_top_tb;
     // Pausing may skip whole 6809 bus cycles, but an active E/Q pulse must finish at full width.
     always @(negedge sys_clock) begin
         // Capture-time qualification must preserve the original consumer phase.
-        `assert_equal(top.main.active_data_strobe,
-                      (top.main.cpu_data_strobe_q && top.main.active_be))
-        if (top.main.cpu_is_6809 && top.main.io_ctl_bus_reserve) begin
-            `assert_equal(top.main.active_be, 1'b0)
-            `assert_equal(top.main.active_addr_strobe, 1'b0)
-            `assert_equal(top.main.active_wr_en, 1'b0)
+        `assert_equal(top.main.cpu_data_strobe,
+                      (top.main.timing_data_strobe_q && top.main.cpu_be))
+        if (top.main.cpu_is_6809 && top.main.wb_io_reserve) begin
+            `assert_equal(top.main.cpu_be, 1'b0)
+            `assert_equal(top.main.cpu_addr_strobe_pre, 1'b0)
+            `assert_equal(top.main.cpu_wr_en_pre, 1'b0)
         end
         if (top.main.cpu6809_e) e_high_cycles++;
         else if (e_high_cycles != 0) begin
-            `assert_equal(e_high_cycles, (top.main.timing.CPU_PHI_END - top.main.timing.CPU_PHI_START))
+            `assert_equal(e_high_cycles, (top.main.timing.CPU_HOLD_STROBE - top.main.timing.CPU_PHI_START))
             e_high_cycles = 0;
         end
         if (top.main.cpu6809_q) q_high_cycles++;
         else if (q_high_cycles != 0) begin
-            `assert_equal(q_high_cycles, (top.main.timing.CPU_WR_END - top.main.timing.CPU_ADDR_STROBE))
+            `assert_equal(q_high_cycles, (top.main.timing.CPU_WR_END + 1 - top.main.timing.CPU_ADDR_STROBE))
             q_high_cycles = 0;
         end
     end
@@ -95,7 +94,9 @@ module superpet_top_tb;
         .sys_clock_i(sys_clock),
 
         .cpu_be_o(cpu_be),
-        .cpu_ready_o(cpu_ready),
+        .cpu_ready_i(1'b1),
+        .cpu_ready_o(),
+        .cpu_ready_oe(),
         .cpu_reset_n_i(cpu_reset_n),
         .cpu_reset_n_o(top_reset_n),
         .cpu_reset_n_oe(top_reset_n_oe),
@@ -171,6 +172,8 @@ module superpet_top_tb;
 
     mock_bus mock_bus (
         .clock_i(sys_clock),
+        .cpu_clock_i(cpu_clock),
+        .guest_slot_i(top.main.timing_cpu_be),
 
         .top_addr_i(top_addr),
         .top_addr_oe_i(top_addr_oe[0]),
@@ -188,6 +191,9 @@ module superpet_top_tb;
 
         .ram_data_i(ram_data),
         .ram_data_oe_i(ram_data_oe),
+        .ram_addr_i(ram_addr),
+        .ram_oe_ni(ram_oe_n_o),
+        .ram_we_ni(ram_we_n_o),
 
         .io_data_i(8'h10),
         .io_oe_n_i(io_oe_n),
@@ -196,6 +202,17 @@ module superpet_top_tb;
         .bus_data_o(bus_data_mux),
         .bus_data_oe_o(bus_data_mux_oe),
         .bus_we_n_o(bus_we_n)
+    );
+
+    mock_io mock_io (
+        .phi2_i(cpu_clock),
+        .phys_cpu_be_i(cpu_be),
+        .io_oe_ni(io_oe_n),
+        .pia1_cs_ni(pia1_cs_n),
+        .pia2_cs_ni(pia2_cs_n),
+        .via_cs_ni(via_cs_n),
+        .rs_i(bus_addr[3:0]),
+        .we_ni(bus_we_n)
     );
 
     spi1_driver spi1_driver (
@@ -273,14 +290,14 @@ module superpet_top_tb;
             `assert_equal(cpu_reset_n, 1'b1)
             saved_registers = top.main.mc6809_regdata;
             saved_addr = top.main.mc6809_addr;
-            saved_data = top.main.read_data_q;
+            saved_data = top.main.cpu_rdata_q;
             saved_counter = mock_sram.mem[17'h00200];
             repeat (128) begin
                 @(negedge sys_clock);
                 `assert_equal(top.main.cpu6809_e, 1'b0)
                 `assert_equal(top.main.cpu6809_q, 1'b0)
-                `assert_equal(top.main.active_be, 1'b0)
-                `assert_equal(top.main.cpu6809_wr_en, 1'b0)
+                `assert_equal(top.main.cpu_be, 1'b0)
+                `assert_equal(top.main.cpu6809_wr_en_pre, 1'b0)
                 `assert_exact_equal(top.main.mc6809_regdata, saved_registers)
                 `assert_equal(mock_sram.mem[17'h00200], saved_counter)
             end
@@ -292,7 +309,7 @@ module superpet_top_tb;
             `assert_equal(result, 8'h10)
             `assert_exact_equal(top.main.mc6809_regdata, saved_registers)
             `assert_equal(top.main.mc6809_addr, saved_addr)
-            `assert_exact_equal(top.main.read_data_q, saved_data)
+            `assert_exact_equal(top.main.cpu_rdata_q, saved_data)
             `assert_equal(mock_sram.mem[17'h00200], saved_counter)
 
             // READY resumes the loop rather than restarting it at the reset vector.
@@ -313,13 +330,13 @@ module superpet_top_tb;
         spi_write_at(common_pkg::wb_ram_addr(17'h00306), 8'hfb);
         spi_write_at(WB_CPU_ADDR, REG_CPU_READY_MASK);
         wait_cycles = 0;
-        while (!(top.main.active_wr_en && top.main.mc6809_addr == 16'he840)
+        while (!(top.main.cpu_wr_en_pre && top.main.mc6809_addr == 16'he840)
                && wait_cycles < 128 * 64) begin
             @(negedge sys_clock);
             wait_cycles++;
         end
         `assert_equal(top.main.mc6809_addr, 16'he840)
-        `assert_equal(top.main.active_wr_en, 1'b1)
+        `assert_equal(top.main.cpu_wr_en_pre, 1'b1)
         spi_write_at(WB_CPU_ADDR, 8'h00);
         repeat (128) @(negedge sys_clock);
         `assert_equal(top.main.cpu6809_halted, 1'b1)

@@ -94,17 +94,9 @@ struct rom_oracle_image_s {
 
 /** Map the active `dos_model_t` to its corresponding D64, D80, or D82 geometry type. */
 static inline diskimage_type_t rom_oracle_image_type(const rom_oracle_t* const oracle) {
-    switch (oracle->model) {
-    case DOS_MODEL_4040:
-        return diskimage_type_d64;
-    case DOS_MODEL_8050:
-        return diskimage_type_d80;
-    case DOS_MODEL_8250:
-        return diskimage_type_d82;
-    default:
-        vet(false, "unsupported oracle DOS model %u", oracle->model);
-    }
-    return diskimage_type_none;
+    const diskimage_type_t type = dos_model_image_type(oracle->model);
+    vet(type != diskimage_type_none, "unsupported oracle DOS model %u", oracle->model);
+    return type;
 }
 
 /** Return a mutable pointer to the physical 1 KiB SRAM byte backing `address` (`$1000..$4FFF`). */

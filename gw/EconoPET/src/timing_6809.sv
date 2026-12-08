@@ -18,18 +18,18 @@ module timing_6809 (
 
     // Reused, unmodified per-round CPU-slot events from 'timing' (the
     // existing 6502 timing generator running alongside this module).
-    input  logic cpu_be_i,           // timing.sv's cpu_be_o
-    input  logic cpu_clock_i,        // timing.sv's cpu_clock_o (PHI2-shaped pulse)
-    input  logic cpu_addr_strobe_i,
+    input  logic cpu_be_i,               // timing.sv's cpu_be_o
+    input  logic cpu_clock_i,            // timing.sv's cpu_clock_o (PHI2-shaped pulse)
+    input  logic cpu_addr_strobe_pre_i,
     input  logic cpu_hold_strobe_i,
-    input  logic cpu_wr_en_i,
+    input  logic cpu_wr_en_pre_i,
 
     output logic cpu6809_be_o,
     output logic cpu6809_e_o,
     output logic cpu6809_q_o,
-    output logic cpu6809_addr_strobe_o,
+    output logic cpu6809_addr_strobe_pre_o,
     output logic cpu6809_hold_strobe_o,
-    output logic cpu6809_wr_en_o,
+    output logic cpu6809_wr_en_pre_o,
     output logic cpu6809_halted_o
 );
     logic cycle_enabled = 1'b0;
@@ -40,40 +40,46 @@ module timing_6809 (
     // falling E.
     wire cycle_request = cpu_ready_i || cpu_reset_i;
 
-    // Firmware changes READY/reset during Wishbone SPI slots, outside the CPU
-    // slot, so the request can directly enable or pause whole 6809 cycles.
-    // Reset still needs clock edges because the core samples nRESET on falling E.
+    // Only update cycle_enabled while idle so an asynchronous reset or READY
+    // transition can never truncate an in-flight 6809 E/Q cycle.
     always_ff @(posedge sys_clock_i) begin
-        cycle_enabled <= cycle_request;
+        if (!cpu_be_i && !e_reg && !q_reg)
+            cycle_enabled <= cycle_request;
     end
     assign cpu6809_halted_o = !cycle_enabled && !e_reg && !q_reg;
 
     // The per-round CPU-slot events pass straight through: SRAM/IO see the
     // same BE/address/data timing as the 6502 case.
-    assign cpu6809_be_o          = cpu_be_i && cycle_enabled;
-    assign cpu6809_addr_strobe_o = cpu_addr_strobe_i && cycle_enabled;
-    assign cpu6809_hold_strobe_o = cpu_hold_strobe_i && cycle_enabled;
-    assign cpu6809_wr_en_o       = cpu_wr_en_i && cycle_enabled;
+    assign cpu6809_be_o              = cpu_be_i && cycle_enabled;
+    assign cpu6809_addr_strobe_pre_o = cpu_addr_strobe_pre_i && cycle_enabled;
+    assign cpu6809_hold_strobe_o     = cpu_hold_strobe_i && cycle_enabled;
+    assign cpu6809_wr_en_pre_o       = cpu_wr_en_pre_i && cycle_enabled;
 
-    // E: registered copy of cpu_clock_i (the PHI2-shaped pulse), so the E
-    // edges land one sys clock after the arbiter's. main.sv provides the
-    // shared captured-data strobe used by both soft cores.
+    // E: rises one sys clock after cpu_clock_i rises and falls one sys clock
+    // after cpu_hold_strobe_i (aligning with cpu_be_i falling) so the soft
+    // 6809 holds address and R/W stable for the entire BE window.
     always_ff @(posedge sys_clock_i) begin
-        e_reg <= cycle_enabled && cpu_clock_i;
+        if (!cycle_enabled)
+            e_reg <= 1'b0;
+        else if (cpu_clock_i)
+            e_reg <= 1'b1;
+        else if (cpu_hold_strobe_i)
+            e_reg <= 1'b0;
     end
     assign cpu6809_e_o = e_reg;
 
     // Q: mc6809i samples its interrupt pins (nIRQ/nFIRQ/nNMI, nHALT,
     // nDMABREQ) on the falling edge of Q, while the state machine runs on
     // E. Q must therefore fall once per bus cycle, before E falls: it rises
-    // with the address strobe and falls one sys clock after the
-    // write-enable window closes, still ahead of the registered E's fall.
-    logic cpu_wr_en_prev = 1'b0;
+    // with the address strobe and falls one sys clock after external PHI2
+    // falls, still ahead of E's fall on cpu_hold_strobe_i.
     always_ff @(posedge sys_clock_i) begin
-        cpu_wr_en_prev <= cpu_wr_en_i;
-        if (!cycle_enabled)                      q_reg <= 1'b0;
-        else if (cpu_addr_strobe_i)              q_reg <= 1'b1;
-        else if (cpu_wr_en_prev && !cpu_wr_en_i) q_reg <= 1'b0;
+        if (!cycle_enabled)
+            q_reg <= 1'b0;
+        else if (cpu_addr_strobe_pre_i)
+            q_reg <= 1'b1;
+        else if (e_reg && !cpu_clock_i)
+            q_reg <= 1'b0;
     end
     assign cpu6809_q_o = q_reg;
 
@@ -83,17 +89,21 @@ module timing_6809 (
         if (cycle_request != cycle_request_prev)
             assert (!cpu_be_i && !e_reg && !q_reg)
                 else $fatal(1, "6809 run request changed during an active CPU cycle");
+        if (cycle_enabled && e_reg && cpu_hold_strobe_i && !cpu_clock_i)
+            assert (!q_reg)
+                else $fatal(1, "6809 Q must fall before E falls");
         cycle_request_prev <= cycle_request;
     end
 
     initial begin
         // The reused per-round events carry their own timing assertions in
-        // timing.sv. The one datasheet minimum this module owns: the 1000ns
-        // round meets the MC6809E's tCYC >= 1000ns exactly. (No PWEH/PWEL
-        // dwell or tEQ1 checks: those are NMOS-physical requirements; the
-        // synchronous soft core only needs the edge ordering above.)
-        if (1000.0 < CPU6809_tCYC)
-            $fatal(1, "1000ns round violates tCYC >= %0dns", CPU6809_tCYC);
+        // timing.sv. The one datasheet minimum this module owns: the arbiter
+        // frame meets the MC6809E's tCYC >= 1000ns. (No PWEH/PWEL dwell or
+        // tEQ1 checks: those are NMOS-physical requirements; the synchronous
+        // soft core only needs the edge ordering above.)
+        if (ARBITER_FRAME_CYCLES * NS_PER_CYCLE < CPU6809_tCYC)
+            $fatal(1, "%.1fns round violates tCYC >= %0dns",
+                ARBITER_FRAME_CYCLES * NS_PER_CYCLE, CPU6809_tCYC);
     end
     // synthesis on
 endmodule

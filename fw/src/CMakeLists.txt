@@ -75,6 +75,7 @@ add_executable(${FW_EXECUTABLE_NAME}
     ${FW_SRC_DIR}/ieee/dos_media.c
     ${DOS_ENGINE_SOURCES}
     ${FW_SRC_DIR}/ieee/ieee_drive.c
+    ${FW_SRC_DIR}/ieee/ieee_io.c
     ${FW_SRC_DIR}/tape_dir.c
     ${FW_SRC_DIR}/input/term_inject.c
     ${FW_SRC_DIR}/pet.c
@@ -150,7 +151,7 @@ target_compile_definitions(${FW_EXECUTABLE_NAME} PRIVATE
 
 # Expose tusb_config.h to TinyUSB and shared target diagnostic headers
 target_include_directories(${FW_EXECUTABLE_NAME} PUBLIC ${FW_SRC_DIR})
-target_include_directories(${FW_EXECUTABLE_NAME} PRIVATE "${PRGS_DIR}" "${PRGS_DIR}/include")
+target_include_directories(${FW_EXECUTABLE_NAME} PRIVATE "${PRGS_DIR}/diag" "${PRGS_DIR}/diag/common")
 
 target_precompile_headers(${FW_EXECUTABLE_NAME} PRIVATE ${FW_SRC_DIR}/pch.h)
 
@@ -228,7 +229,7 @@ add_6502_blob_header(${FW_EXECUTABLE_NAME}
 )
 
 # Compile and embed the CC65 6502 PET target program for 'test drive'.
-add_subdirectory("${PRGS_DIR}/drive-test"
+add_subdirectory("${PRGS_DIR}/diag/drive-test"
     "${CMAKE_CURRENT_BINARY_DIR}/drive-test-prg" EXCLUDE_FROM_ALL)
 add_rom_header(${FW_EXECUTABLE_NAME}
     "${CMAKE_CURRENT_BINARY_DIR}/drive-test-prg/bin/drive-test.prg"

@@ -26,7 +26,9 @@ module top #(
 
     output logic cpu_be_o,
     output logic cpu_clock_o,
+    input  logic cpu_ready_i,
     output logic cpu_ready_o,
+    output logic cpu_ready_oe,
 
     input  logic [CPU_ADDR_WIDTH-1:0] cpu_addr_i,
     output logic [CPU_ADDR_WIDTH-1:0] cpu_addr_o,
@@ -225,26 +227,34 @@ module top #(
     logic via_cs_o;
     assign via_cs_n_o  = !via_cs_o;
 
+    // R/W has no external pull-up on the PCB, so EconoPET.peri.xml enables the
+    // FPGA's internal weak pull-up on cpu_we_n to bias the net high (read)
+    // whenever neither the FPGA nor the physical CPU is driving it.
     logic cpu_we_o, cpu_we_i;
     assign cpu_we_i    = !cpu_we_n_i;
     assign cpu_we_n_o  = !cpu_we_o;
 
-    // RES, IRQ, and NMI are active-low open-drain wire-or signals.  For consistency
+    // RES, IRQ, and NMI are active-low open-drain, wire-ORed nets. For consistency
     // and simplicity we convert these to active-high outputs and handle OE here.
     logic cpu_reset_i, cpu_reset_o;
     assign cpu_reset_i    = !cpu_reset_n_i;
-    assign cpu_reset_n_o  = 0;          // Wire-or only driven when asserted.
+    assign cpu_reset_n_o  = 0;          // Wire-OR only driven when asserted.
     assign cpu_reset_n_oe = cpu_reset_o;
 
     logic cpu_irq_i, cpu_irq_o;
     assign cpu_irq_i    = !cpu_irq_n_i;
-    assign cpu_irq_n_o  = 0;            // Wire-or only driven when asserted.
+    assign cpu_irq_n_o  = 0;            // Wire-OR only driven when asserted.
     assign cpu_irq_n_oe = cpu_irq_o;
 
     logic cpu_nmi_i, cpu_nmi_o;
     assign cpu_nmi_i    = !cpu_nmi_n_i;
-    assign cpu_nmi_n_o  = 0;            // Wire-or only driven when asserted.
+    assign cpu_nmi_n_o  = 0;            // Wire-OR only driven when asserted.
     assign cpu_nmi_n_oe = cpu_nmi_o;
+
+    // RDY is active high, wire-ORed and can be pulled low by the W65C02S during WAI.
+    logic cpu_ready;
+    assign cpu_ready_o  = 1'b0;
+    assign cpu_ready_oe = !cpu_ready;   // Wire-OR only driven when deasserted.
 
     // Configure unused spare pins as inputs.
     logic [8:1] spare_i_unused;
@@ -259,7 +269,7 @@ module top #(
         .cpu_reset_i(cpu_reset_i),
         .cpu_reset_o(cpu_reset_o),
         .cpu_be_o(cpu_be_o),
-        .cpu_ready_o(cpu_ready_o),
+        .cpu_ready_o(cpu_ready),
         .cpu_clock_o(cpu_clock_o),
         .cpu_irq_i(cpu_irq_i),
         .cpu_irq_o(cpu_irq_o),

@@ -123,7 +123,10 @@ void fatal_halt(fatal_error_t error, const char* message) {
 void fatal_display_message(const char* const message) {
     system_takeover();
     spi_write_at(ECONOPET_WB_AUDIO_ADDR, ECONOPET_REG_AUDIO_ENABLE_MASK);
-    start_menu_rom(MENU_ROM_BOOT_ERROR);
+
+    // Run the menu ROM to initialize I/O and the CRTC and play the error tune.
+    // Ignore timeouts so we do not recurse into fatal / lose the original message.
+    (void)menu_rom_try_run(MENU_ROM_BOOT_ERROR, NULL);
 
     // Reset local geometry, font, and colors.
     const window_t window = display_init_local(pet_display_columns_40, VIDEO_DEFAULT_ATTRIBUTE);

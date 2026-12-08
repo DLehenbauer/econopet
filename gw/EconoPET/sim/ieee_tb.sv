@@ -37,7 +37,7 @@ module ieee_tb;
     logic [DATA_WIDTH-1:0] cpu_data = '0;
     logic [DATA_WIDTH-1:0] dut_data;
     logic dut_doe;
-    logic dut_claim_pia1, dut_claim_pia2, dut_claim_via_oe, dut_claim_via_cs;
+    logic dut_io_oe_mute, dut_io_cs_mute;
     logic pia1_cs = 0, pia2_cs = 0, via_cs = 0;
     logic [VIA_RS_WIDTH-1:0] rs = '0;
     logic vert = 1'b1;
@@ -56,7 +56,7 @@ module ieee_tb;
         .wbp_sel_i(wb_cycle),          // selected for every cycle
 
         .cpu_be_i(cpu_be),
-        .cpu_addr_strobe_i(cpu_addr_strobe),
+        .cpu_addr_strobe_pre_i(cpu_addr_strobe),
         .cpu_data_strobe_i(cpu_data_strobe),
         .cpu_data_i(cpu_data),
         .cpu_data_o(dut_data),
@@ -67,54 +67,147 @@ module ieee_tb;
         .pia2_cs_i(pia2_cs),
         .via_cs_i(via_cs),
         .rs_i(rs),
-        .claim_pia1_o(dut_claim_pia1),
-        .claim_pia2_o(dut_claim_pia2),
-        .claim_via_oe_o(dut_claim_via_oe),
-        .claim_via_cs_o(dut_claim_via_cs),
+        .io_oe_mute_o(dut_io_oe_mute),
+        .io_cs_mute_o(dut_io_cs_mute),
 
         .diag_i(1'b1),
         .vert_i(vert)
     );
 
     // ------------------------------------------------------------------
-    // MCU-side helpers
+    // MCU-side helpers (dispatched through a single clocked worker to
+    // avoid Verilator inlining hundreds of coroutine copies at call sites)
     // ------------------------------------------------------------------
-    task automatic mcu_write(input logic [IEEE_REG_ADDR_WIDTH-1:0] r, input logic [7:0] v);
+    typedef enum logic [1:0] {
+        MCU_OP_WRITE    = 2'd0,
+        MCU_OP_READ     = 2'd1,
+        MCU_OP_DRAIN_RX = 2'd2
+    } mcu_op_t;
+
+    bit mcu_req_toggle = 1'b0;
+    bit mcu_ack_toggle = 1'b0;
+    mcu_op_t mcu_req_op;
+    logic [IEEE_REG_ADDR_WIDTH-1:0] mcu_req_r;
+    logic [7:0] mcu_req_v;
+    logic [7:0] mcu_rsp_v;
+
+    // Drain the RX FIFO, recording tagged bytes in the test buffers.
+    byte rx_bytes [$];
+    bit  rx_isatn [$];
+    bit  rx_iseoi [$];
+    byte rx_talk_events [$];
+    byte rx_listen_events [$];
+    byte rx_metadata_tags [$];
+    byte rx_boundary_payloads [$];
+    int rx_boundary_count = 0;
+
+    task automatic mcu_write_now(input logic [IEEE_REG_ADDR_WIDTH-1:0] r, input logic [7:0] v);
+        wb_addr   <= common_pkg::wb_ieee_addr(r);
+        wb_dout   <= v;
+        wb_we     <= 1;
+        wb_cycle  <= 1;
+        wb_strobe <= 1;
         @(posedge sys_clock);
-        wb_addr   = common_pkg::wb_ieee_addr(r);
-        wb_dout   = v;
-        wb_we     = 1;
-        wb_cycle  = 1;
-        wb_strobe = 1;
-        @(posedge sys_clock);
-        wb_strobe = 0;
-        wb_cycle  = 0;
-        wb_we     = 0;
+        wb_strobe <= 0;
+        wb_cycle  <= 0;
+        wb_we     <= 0;
         @(posedge sys_clock);
     endtask
 
-    task automatic mcu_read(input logic [IEEE_REG_ADDR_WIDTH-1:0] r, output logic [7:0] v);
+    task automatic mcu_read_now(input logic [IEEE_REG_ADDR_WIDTH-1:0] r, output logic [7:0] v);
+        wb_addr   <= common_pkg::wb_ieee_addr(r);
+        wb_we     <= 0;
+        wb_cycle  <= 1;
+        wb_strobe <= 1;
         @(posedge sys_clock);
-        wb_addr   = common_pkg::wb_ieee_addr(r);
-        wb_we     = 0;
-        wb_cycle  = 1;
-        wb_strobe = 1;
-        @(posedge sys_clock);
-        wb_strobe = 0;
-        wb_cycle  = 0;
+        wb_strobe <= 0;
+        wb_cycle  <= 0;
         @(posedge sys_clock);
         v = wb_din;
+    endtask
+
+    task automatic mcu_write_exec(input logic [IEEE_REG_ADDR_WIDTH-1:0] r, input logic [7:0] v);
+        @(posedge sys_clock);
+        mcu_write_now(r, v);
+    endtask
+
+    task automatic mcu_read_exec(input logic [IEEE_REG_ADDR_WIDTH-1:0] r, output logic [7:0] v);
+        @(posedge sys_clock);
+        mcu_read_now(r, v);
+    endtask
+
+    task automatic mcu_drain_rx_now;
+        logic [7:0] st, d, ctrl, repeated_ctrl;
+        mcu_read_now(IEEE_REG_STATUS, st);
+        while (st[0]) begin
+            mcu_read_exec(IEEE_REG_CTRL, ctrl);
+            mcu_read_exec(IEEE_REG_CTRL, repeated_ctrl);
+            `assert_equal((ctrl & (IEEE_CTRL_RD_RX_EOI_MASK | IEEE_CTRL_RD_RX_ATN_END_MASK
+                    | IEEE_CTRL_RD_RX_TALK_EVENT_MASK)),
+                (repeated_ctrl & (IEEE_CTRL_RD_RX_EOI_MASK | IEEE_CTRL_RD_RX_ATN_END_MASK
+                    | IEEE_CTRL_RD_RX_TALK_EVENT_MASK)));
+            mcu_read_exec(IEEE_REG_RX, d);
+            mcu_write_exec(IEEE_REG_RX, 8'h00);   // explicit pop
+            if (ctrl & IEEE_CTRL_RD_RX_ATN_END_MASK) begin
+                rx_boundary_payloads.push_back(d);
+                if (d == 0) rx_boundary_count++;
+                else rx_listen_events.push_back(d);
+                rx_metadata_tags.push_back(IEEE_CTRL_RD_RX_ATN_END_MASK);
+            end else if (ctrl & IEEE_CTRL_RD_RX_TALK_EVENT_MASK) begin
+                rx_talk_events.push_back(d);
+                rx_metadata_tags.push_back(IEEE_CTRL_RD_RX_TALK_EVENT_MASK);
+            end else begin
+                rx_isatn.push_back(st[1]);
+                rx_iseoi.push_back((ctrl & IEEE_CTRL_RD_RX_EOI_MASK) != 0);
+                rx_bytes.push_back(d);
+            end
+            mcu_read_exec(IEEE_REG_STATUS, st);
+        end
+    endtask
+
+    // Execute queued MCU Wishbone operations on sys_clock.
+    initial forever begin
+        @(posedge sys_clock);
+        if (mcu_req_toggle != mcu_ack_toggle) begin
+            case (mcu_req_op)
+                MCU_OP_WRITE:    mcu_write_now(mcu_req_r, mcu_req_v);
+                MCU_OP_READ:     mcu_read_now(mcu_req_r, mcu_rsp_v);
+                MCU_OP_DRAIN_RX: mcu_drain_rx_now;
+                default: ;
+            endcase
+            mcu_ack_toggle = mcu_req_toggle;
+        end
+    end
+
+    task automatic mcu_write(input logic [IEEE_REG_ADDR_WIDTH-1:0] r, input logic [7:0] v);
+        mcu_req_op = MCU_OP_WRITE;
+        mcu_req_r  = r;
+        mcu_req_v  = v;
+        mcu_req_toggle = ~mcu_req_toggle;
+        while (mcu_ack_toggle != mcu_req_toggle) @(negedge sys_clock);
+    endtask
+
+    task automatic mcu_read(input logic [IEEE_REG_ADDR_WIDTH-1:0] r, output logic [7:0] v);
+        mcu_req_op = MCU_OP_READ;
+        mcu_req_r  = r;
+        mcu_req_toggle = ~mcu_req_toggle;
+        while (mcu_ack_toggle != mcu_req_toggle) @(negedge sys_clock);
+        v = mcu_rsp_v;
+    endtask
+
+    task automatic mcu_drain_rx;
+        mcu_req_op = MCU_OP_DRAIN_RX;
+        mcu_req_toggle = ~mcu_req_toggle;
+        while (mcu_ack_toggle != mcu_req_toggle) @(negedge sys_clock);
     endtask
 
     // ------------------------------------------------------------------
     // CPU-side helpers (register-level bus cycles)
     // ------------------------------------------------------------------
-    // Start a CPU-owned peripheral bus cycle up to registered chip-select
-    // assertion so callers can inspect mid-cycle claim/DOE outputs at exact
-    // sys_clock offsets before completing the strobe via cpu_cycle_end.
-    task automatic cpu_cycle_begin(input logic p1, input logic p2, input logic v,
-                                   input logic we, input logic [3:0] r,
-                                   input logic [7:0] val);
+    // Start a CPU-owned peripheral bus cycle on the current posedge of sys_clock.
+    task automatic cpu_cycle_begin_now(input logic p1, input logic p2, input logic v,
+                                       input logic we, input logic [3:0] r,
+                                       input logic [7:0] val);
         // All bus signals driven with NBA (<=): the DUT's FFs sample on the
         // same posedges this task wakes on, so blocking drives race the
         // sampling (a 1-clock strobe can be cleared before some FFs see it).
@@ -122,7 +215,6 @@ module ieee_tb;
         // physical W65C02S tBVD + pad/fabric delay arrives one clock past the
         // strobe), then settle rs/cpu_we and registered chip-selects on the
         // following two clocks.
-        @(posedge sys_clock);
         rs <= ~r;
         if (we) cpu_data <= val;
         cpu_we <= ~we;
@@ -136,6 +228,16 @@ module ieee_tb;
         pia1_cs <= p1; pia2_cs <= p2; via_cs <= v;
     endtask
 
+    // Start a CPU-owned peripheral bus cycle up to registered chip-select
+    // assertion so callers can inspect mid-cycle claim/DOE outputs at exact
+    // sys_clock offsets before completing the strobe via cpu_cycle_end.
+    task automatic cpu_cycle_begin(input logic p1, input logic p2, input logic v,
+                                   input logic we, input logic [3:0] r,
+                                   input logic [7:0] val);
+        @(posedge sys_clock);
+        cpu_cycle_begin_now(p1, p2, v, we, r, val);
+    endtask
+
     // Pulse cpu_data_strobe, release CPU bus ownership and chip-selects, and
     // wait the configured inter-cycle tail.
     task automatic cpu_cycle_end;
@@ -147,24 +249,159 @@ module ieee_tb;
         repeat (g_tail) @(posedge sys_clock);
     endtask
 
-    task automatic cpu_write(input logic p1, input logic p2, input logic v,
-                             input logic [3:0] r, input logic [7:0] val);
-        cpu_cycle_begin(p1, p2, v, 1'b1, r, val);
+    typedef enum logic [2:0] {
+        CPU_OP_WRITE    = 3'd0,
+        CPU_OP_READ     = 3'd1,
+        CPU_OP_CTL_WAIT = 3'd2,
+        CPU_OP_CTL_SEND = 3'd3,
+        CPU_OP_CTL_RECV = 3'd4
+    } cpu_op_t;
+
+    bit cpu_req_toggle = 1'b0;
+    bit cpu_ack_toggle = 1'b0;
+    cpu_op_t cpu_req_op;
+    logic cpu_req_p1, cpu_req_p2, cpu_req_v;
+    logic [3:0] cpu_req_r;
+    logic [7:0] cpu_req_a, cpu_req_b;
+    logic [7:0] cpu_rsp_val;
+    logic cpu_rsp_eoi;
+
+    // Controller-side IEEE line manipulation (mirrors kernel usage)
+    logic [7:0] orb_shadow = 8'hFF;
+
+    task automatic cpu_write_now(input logic p1, input logic p2, input logic v,
+                                 input logic [3:0] r, input logic [7:0] val);
+        cpu_cycle_begin_now(p1, p2, v, 1'b1, r, val);
         repeat (3) @(posedge sys_clock);
         cpu_cycle_end;
     endtask
 
     // Read returns injected value when the DUT drives, else 8'hFF (open bus).
-    task automatic cpu_read(input logic p1, input logic p2, input logic v,
-                            input logic [3:0] r, output logic [7:0] val);
-        cpu_cycle_begin(p1, p2, v, 1'b0, r, 8'h00);
+    task automatic cpu_read_now(input logic p1, input logic p2, input logic v,
+                                input logic [3:0] r, output logic [7:0] val);
+        cpu_cycle_begin_now(p1, p2, v, 1'b0, r, 8'h00);
         repeat (4) @(posedge sys_clock);
         val = dut_doe ? dut_data : 8'hFF;
         cpu_cycle_end;
     endtask
 
-    // Controller-side IEEE line manipulation (mirrors kernel usage)
-    logic [7:0] orb_shadow = 8'hFF;
+    task automatic cpu_write_exec(input logic p1, input logic p2, input logic v,
+                                  input logic [3:0] r, input logic [7:0] val);
+        @(posedge sys_clock);
+        cpu_write_now(p1, p2, v, r, val);
+    endtask
+
+    task automatic cpu_read_exec(input logic p1, input logic p2, input logic v,
+                                 input logic [3:0] r, output logic [7:0] val);
+        @(posedge sys_clock);
+        cpu_read_now(p1, p2, v, r, val);
+    endtask
+
+    task automatic ctl_nrfd_exec(input logic asserted);
+        orb_shadow[1] = !asserted;
+        cpu_write_exec(0, 0, 1, 4'd0, orb_shadow);
+    endtask
+
+    task automatic ctl_dav_exec(input logic asserted);
+        cpu_write_exec(0, 1, 0, 4'd3, asserted ? 8'h34 : 8'h3C);
+    endtask
+
+    task automatic ctl_ndac_exec(input logic asserted);
+        cpu_write_exec(0, 1, 0, 4'd1, asserted ? 8'h34 : 8'h3C);
+    endtask
+
+    task automatic ctl_dio_exec(input logic [7:0] val);
+        cpu_write_exec(0, 1, 0, 4'd2, ~val);
+    endtask
+
+    task automatic ctl_wait_now(input logic [7:0] mask, input logic [7:0] want);
+        logic [7:0] pb;
+        int guard;
+        guard = 0;
+        pb = 8'h00;
+        cpu_read_now(0, 0, 1, 4'd0, pb);
+        while ((pb & mask) != want) begin
+            guard++;
+            if (guard > 200)
+                $fatal(1, "ctl_wait timeout (mask=%02x want=%02x last=%02x talk=%0d sa=%02x rx=%0d atn_end=%b event=%b)",
+                    mask, want, pb, dut.talk_st, dut.talk_sa, dut.rx_count,
+                    dut.atn_end_pending, dut.talk_event_pending);
+            cpu_read_exec(0, 0, 1, 4'd0, pb);
+        end
+    endtask
+
+    task automatic ctl_wait_exec(input logic [7:0] mask, input logic [7:0] want);
+        @(posedge sys_clock);
+        ctl_wait_now(mask, want);
+    endtask
+
+    // Execute queued CPU bus and controller-handshake operations on sys_clock.
+    initial forever begin
+        @(posedge sys_clock);
+        if (cpu_req_toggle != cpu_ack_toggle) begin
+            case (cpu_req_op)
+                CPU_OP_WRITE:
+                    cpu_write_now(cpu_req_p1, cpu_req_p2, cpu_req_v, cpu_req_r, cpu_req_a);
+                CPU_OP_READ:
+                    cpu_read_now(cpu_req_p1, cpu_req_p2, cpu_req_v, cpu_req_r, cpu_rsp_val);
+                CPU_OP_CTL_WAIT:
+                    ctl_wait_now(cpu_req_a, cpu_req_b);
+                CPU_OP_CTL_SEND: begin
+                    cpu_write_now(0, 1, 0, 4'd1, 8'h3C);    // ctl_ndac(0) on dispatch edge
+                    ctl_nrfd_exec(0);
+                    ctl_dio_exec(cpu_req_a);
+                    ctl_wait_exec(8'h01, 8'h00);    // a device holds NDAC asserted
+                    ctl_dav_exec(1);
+                    ctl_wait_exec(8'h01, 8'h01);    // NDAC released = accepted
+                    ctl_dav_exec(0);
+                    ctl_wait_exec(8'h01, 8'h00);    // device re-arms NDAC
+                    cpu_write_exec(0, 1, 0, 4'd2, 8'hFF);   // release DIO (raw port value)
+                end
+                CPU_OP_CTL_RECV: begin
+                    logic [7:0] pa;
+                    cpu_write_now(0, 1, 0, 4'd1, 8'h34);    // ctl_ndac(1) on dispatch edge
+                    ctl_nrfd_exec(0);
+                    ctl_wait_exec(8'h80, 8'h00);    // DAV asserted: data valid
+                    ctl_nrfd_exec(1);               // native input asserts busy before sampling
+                    cpu_read_exec(0, 1, 0, 4'd0, cpu_rsp_val);  // $E820 DIO in (active low)
+                    cpu_rsp_val = ~cpu_rsp_val;
+                    cpu_read_exec(1, 0, 0, 4'd0, pa);           // $E810: EOI on bit 6
+                    cpu_rsp_eoi = !pa[6];
+                    ctl_ndac_exec(0);
+                    ctl_wait_exec(8'h80, 8'h80);    // DAV released
+                    ctl_ndac_exec(1);
+                    ctl_nrfd_exec(0);
+                end
+                default: ;
+            endcase
+            cpu_ack_toggle = cpu_req_toggle;
+        end
+    end
+
+    task automatic cpu_write(input logic p1, input logic p2, input logic v,
+                             input logic [3:0] r, input logic [7:0] val);
+        cpu_req_op = CPU_OP_WRITE;
+        cpu_req_p1 = p1;
+        cpu_req_p2 = p2;
+        cpu_req_v  = v;
+        cpu_req_r  = r;
+        cpu_req_a  = val;
+        cpu_req_toggle = ~cpu_req_toggle;
+        while (cpu_ack_toggle != cpu_req_toggle) @(negedge sys_clock);
+    endtask
+
+    // Read returns injected value when the DUT drives, else 8'hFF (open bus).
+    task automatic cpu_read(input logic p1, input logic p2, input logic v,
+                            input logic [3:0] r, output logic [7:0] val);
+        cpu_req_op = CPU_OP_READ;
+        cpu_req_p1 = p1;
+        cpu_req_p2 = p2;
+        cpu_req_v  = v;
+        cpu_req_r  = r;
+        cpu_req_toggle = ~cpu_req_toggle;
+        while (cpu_ack_toggle != cpu_req_toggle) @(negedge sys_clock);
+        val = cpu_rsp_val;
+    endtask
 
     // Mirror PET CINT post-reset initialization of PIA1, PIA2, and VIA.
     task automatic ctl_init_ports;
@@ -211,93 +448,33 @@ module ieee_tb;
 
     // Poll $E840 until (value & mask) == want, with a cycle budget.
     task automatic ctl_wait(input logic [7:0] mask, input logic [7:0] want);
-        logic [7:0] pb;
-        int guard;
-        guard = 0;
-        pb = 8'h00;
-        ctl_read_status(pb);
-        while ((pb & mask) != want) begin
-            guard++;
-            if (guard > 200)
-                $fatal(1, "ctl_wait timeout (mask=%02x want=%02x last=%02x talk=%0d sa=%02x rx=%0d atn_end=%b event=%b)",
-                    mask, want, pb, dut.talk_st, dut.talk_sa, dut.rx_count,
-                    dut.atn_end_pending, dut.talk_event_pending);
-            ctl_read_status(pb);
-        end
+        cpu_req_op = CPU_OP_CTL_WAIT;
+        cpu_req_a  = mask;
+        cpu_req_b  = want;
+        cpu_req_toggle = ~cpu_req_toggle;
+        while (cpu_ack_toggle != cpu_req_toggle) @(negedge sys_clock);
     endtask
 
     // Send one byte as controller/talker (used for ATN commands and listener data).
     task automatic ctl_send(input logic [7:0] b);
-        ctl_ndac(0);                   // release own acceptor lines first
-        ctl_nrfd(0);
-        ctl_dio(b);
-        ctl_wait(8'h01, 8'h00);        // a device holds NDAC asserted
-        ctl_dav(1);
-        ctl_wait(8'h01, 8'h01);        // NDAC released = accepted
-        ctl_dav(0);
-        ctl_wait(8'h01, 8'h00);        // device re-arms NDAC
-        cpu_write(0, 1, 0, 4'd2, 8'hFF);   // release DIO (raw port value)
+        cpu_req_op = CPU_OP_CTL_SEND;
+        cpu_req_a  = b;
+        cpu_req_toggle = ~cpu_req_toggle;
+        while (cpu_ack_toggle != cpu_req_toggle) @(negedge sys_clock);
     endtask
 
     // Receive one byte as controller/acceptor (device is talker).
     task automatic ctl_recv(output logic [7:0] b, output logic eoi);
-        logic [7:0] pa;
-        ctl_ndac(1);
-        ctl_nrfd(0);
-        ctl_wait(8'h80, 8'h00);        // DAV asserted: data valid
-        ctl_nrfd(1);                   // native input asserts busy before sampling
-        cpu_read(0, 1, 0, 4'd0, b);    // $E820 DIO in (active low)
-        b = ~b;
-        cpu_read(1, 0, 0, 4'd0, pa);   // $E810: EOI on bit 6
-        eoi = !pa[6];
-        ctl_ndac(0);
-        ctl_wait(8'h80, 8'h80);        // DAV released
-        ctl_ndac(1);
-        ctl_nrfd(0);
+        cpu_req_op = CPU_OP_CTL_RECV;
+        cpu_req_toggle = ~cpu_req_toggle;
+        while (cpu_ack_toggle != cpu_req_toggle) @(negedge sys_clock);
+        b   = cpu_rsp_val;
+        eoi = cpu_rsp_eoi;
     endtask
 
     task automatic mcu_push(input string s, input bit final_cr);
         for (int i = 0; i < s.len(); i++) mcu_write(3'd6, s[i]);          // TXS
         if (final_cr) mcu_write(3'd7, 8'h0D);                             // TXS_LAST
-    endtask
-
-    // Drain the RX FIFO, printing tagged bytes; returns them in a buffer.
-    byte rx_bytes [$];
-    bit  rx_isatn [$];
-    bit  rx_iseoi [$];
-    byte rx_talk_events [$];
-    byte rx_listen_events [$];
-    byte rx_metadata_tags [$];
-    byte rx_boundary_payloads [$];
-    int rx_boundary_count = 0;
-
-    task automatic mcu_drain_rx;
-        logic [7:0] st, d, ctrl, repeated_ctrl;
-        mcu_read(IEEE_REG_STATUS, st);
-        while (st[0]) begin
-            mcu_read(IEEE_REG_CTRL, ctrl);
-            mcu_read(IEEE_REG_CTRL, repeated_ctrl);
-            `assert_equal((ctrl & (IEEE_CTRL_RD_RX_EOI_MASK | IEEE_CTRL_RD_RX_ATN_END_MASK
-                    | IEEE_CTRL_RD_RX_TALK_EVENT_MASK)),
-                (repeated_ctrl & (IEEE_CTRL_RD_RX_EOI_MASK | IEEE_CTRL_RD_RX_ATN_END_MASK
-                    | IEEE_CTRL_RD_RX_TALK_EVENT_MASK)));
-            mcu_read(IEEE_REG_RX, d);
-            mcu_write(IEEE_REG_RX, 8'h00);   // explicit pop
-            if (ctrl & IEEE_CTRL_RD_RX_ATN_END_MASK) begin
-                rx_boundary_payloads.push_back(d);
-                if (d == 0) rx_boundary_count++;
-                else rx_listen_events.push_back(d);
-                rx_metadata_tags.push_back(IEEE_CTRL_RD_RX_ATN_END_MASK);
-            end else if (ctrl & IEEE_CTRL_RD_RX_TALK_EVENT_MASK) begin
-                rx_talk_events.push_back(d);
-                rx_metadata_tags.push_back(IEEE_CTRL_RD_RX_TALK_EVENT_MASK);
-            end else begin
-                rx_isatn.push_back(st[1]);
-                rx_iseoi.push_back((ctrl & IEEE_CTRL_RD_RX_EOI_MASK) != 0);
-                rx_bytes.push_back(d);
-            end
-            mcu_read(IEEE_REG_STATUS, st);
-        end
     endtask
 
     // The first data DAV release carries every listener, without clearing its role.
@@ -923,15 +1100,15 @@ module ieee_tb;
         // DDRB writes suppress both VIA CS and /IO_OE without driving cpu_data_oe, while DDRB reads mute /IO_OE only.
         cpu_cycle_begin(0, 0, 1, 1'b1, 4'd2, 8'h1E);
         @(posedge sys_clock);
-        `assert_equal(dut_claim_via_cs, 1'b1);
-        `assert_equal(dut_claim_via_oe, 1'b1);
+        `assert_equal(dut_io_cs_mute, 1'b1);
+        `assert_equal(dut_io_oe_mute, 1'b1);
         `assert_equal(dut_doe, 1'b0);
         repeat (2) @(posedge sys_clock);
         cpu_cycle_end;
         cpu_cycle_begin(0, 0, 1, 1'b0, 4'd2, 8'h00);
         repeat (4) @(posedge sys_clock);
-        `assert_equal(dut_claim_via_cs, 1'b0);
-        `assert_equal(dut_claim_via_oe, 1'b1);
+        `assert_equal(dut_io_cs_mute, 1'b0);
+        `assert_equal(dut_io_oe_mute, 1'b1);
         `assert_equal(dut_doe, 1'b1);
         `assert_equal(dut_data, 8'h1E);
         cpu_cycle_end;
@@ -941,8 +1118,8 @@ module ieee_tb;
         vert = 1'b1;
         cpu_cycle_begin(0, 0, 1, 1'b0, 4'd0, 8'h00);
         repeat (4) @(posedge sys_clock);
-        `assert_equal(dut_claim_via_cs, 1'b0);
-        `assert_equal(dut_claim_via_oe, 1'b1);
+        `assert_equal(dut_io_cs_mute, 1'b0);
+        `assert_equal(dut_io_oe_mute, 1'b1);
         `assert_equal(dut_doe, 1'b1);
         `assert_equal(dut_data[5], 1'b1);
         cpu_cycle_end;
@@ -955,8 +1132,8 @@ module ieee_tb;
         // Verify VIA $E840 (ORB) writes pass through unclaimed so physical cassette outputs still toggle.
         cpu_cycle_begin(0, 0, 1, 1'b1, 4'd0, 8'h16);
         @(posedge sys_clock);
-        `assert_equal(dut_claim_via_cs, 1'b0);
-        `assert_equal(dut_claim_via_oe, 1'b0);
+        `assert_equal(dut_io_cs_mute, 1'b0);
+        `assert_equal(dut_io_oe_mute, 1'b0);
         repeat (2) @(posedge sys_clock);
         cpu_cycle_end;
         orb_shadow = 8'h16;
@@ -964,21 +1141,23 @@ module ieee_tb;
         // Verify unclaimed VIA $E841 (ORA) reads neither claim VIA nor assert dut_doe.
         cpu_cycle_begin(0, 0, 1, 1'b0, 4'd1, 8'h00);
         repeat (2) @(posedge sys_clock);
-        `assert_equal(dut_claim_via_cs, 1'b0);
-        `assert_equal(dut_claim_via_oe, 1'b0);
+        `assert_equal(dut_io_cs_mute, 1'b0);
+        `assert_equal(dut_io_oe_mute, 1'b0);
         `assert_equal(dut_doe, 1'b0);
         cpu_cycle_end;
 
-        // Verify all PIA2 cycles ($E820..$E823) claim external CS while updating internal and Wishbone shadows.
+        // Verify all PIA2 cycles ($E820..$E823) claim external CS and /IO_OE while updating internal and Wishbone shadows.
         cpu_cycle_begin(0, 1, 0, 1'b1, 4'd1, 8'h3C);
         @(posedge sys_clock);
-        `assert_equal(dut_claim_pia2, 1'b1);
+        `assert_equal(dut_io_cs_mute, 1'b1);
+        `assert_equal(dut_io_oe_mute, 1'b1);
         repeat (2) @(posedge sys_clock);
         cpu_cycle_end;
 
         cpu_cycle_begin(0, 1, 0, 1'b1, 4'd2, 8'hA5);
         @(posedge sys_clock);
-        `assert_equal(dut_claim_pia2, 1'b1);
+        `assert_equal(dut_io_cs_mute, 1'b1);
+        `assert_equal(dut_io_oe_mute, 1'b1);
         repeat (2) @(posedge sys_clock);
         cpu_cycle_end;
         cpu_read(0, 1, 0, 4'd2, d);
@@ -990,13 +1169,15 @@ module ieee_tb;
         // Verify PIA1 $E811 control reads and idle $E810 reads pass through unclaimed to physical PIA1.
         cpu_cycle_begin(1, 0, 0, 1'b0, 4'd1, 8'h00);
         repeat (2) @(posedge sys_clock);
-        `assert_equal(dut_claim_pia1, 1'b0);
+        `assert_equal(dut_io_cs_mute, 1'b0);
+        `assert_equal(dut_io_oe_mute, 1'b0);
         `assert_equal(dut_doe, 1'b0);
         cpu_cycle_end;
 
         cpu_cycle_begin(1, 0, 0, 1'b0, 4'd0, 8'h00);
         repeat (4) @(posedge sys_clock);
-        `assert_equal(dut_claim_pia1, 1'b0);
+        `assert_equal(dut_io_cs_mute, 1'b0);
+        `assert_equal(dut_io_oe_mute, 1'b0);
         `assert_equal(dut_doe, 1'b0);
         cpu_data <= 8'hEF; // Physical PA5:4 = 10 (cassette #1 switch closed).
         cpu_cycle_end;
@@ -1010,7 +1191,8 @@ module ieee_tb;
         ctl_nrfd(1);
         cpu_cycle_begin(1, 0, 0, 1'b0, 4'd0, 8'h00);
         repeat (4) @(posedge sys_clock);
-        `assert_equal(dut_claim_pia1, 1'b1);
+        `assert_equal(dut_io_cs_mute, 1'b0);
+        `assert_equal(dut_io_oe_mute, 1'b1);
         `assert_equal(dut_doe, 1'b1);
         pa = dut_data;
         `assert_equal(pa[6], 1'b1);
@@ -1026,7 +1208,8 @@ module ieee_tb;
         // Verify the inter-byte gap while talking == 1 (DAV_n == 1 and EOI_n == 1) passes $E810 through again.
         cpu_cycle_begin(1, 0, 0, 1'b0, 4'd0, 8'h00);
         repeat (4) @(posedge sys_clock);
-        `assert_equal(dut_claim_pia1, 1'b0);
+        `assert_equal(dut_io_cs_mute, 1'b0);
+        `assert_equal(dut_io_oe_mute, 1'b0);
         `assert_equal(dut_doe, 1'b0);
         cpu_data <= 8'hDF; // Physical PA5:4 = 01 (switch states have changed).
         cpu_cycle_end;

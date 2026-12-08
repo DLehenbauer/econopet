@@ -1,6 +1,6 @@
 ---
 description: 'ROM-evidenced compatibility requirements for Commodore IEEE-488 disk-drive emulation'
-applyTo: 'fw/src/ieee/**/*, fw/test/**/*ieee*, fw/test/**/*disk*, fw/test/dos*_test.c, fw/test/rom_oracle*, fw/test/dos_oracle_main.c, gw/**/*ieee*, test/system/ieee/**/*, prgs/drive-test/**/*, docs/**/*ieee*'
+applyTo: 'fw/src/ieee/**/*, fw/test/**/*ieee*, fw/test/**/*disk*, fw/test/dos*_test.c, fw/test/rom_oracle*, fw/test/dos_oracle_main.c, gw/**/*ieee*, test/system/ieee/**/*, prgs/diag/drive-test/**/*, prgs/diag/drive-golden/**/*, docs/**/*ieee*'
 ---
 
 # IEEE Drive Compatibility Instructions

@@ -41,7 +41,7 @@ module ieee (
 
     // CPU bus snoop/inject
     input  logic                     cpu_be_i,
-    input  logic                     cpu_addr_strobe_i,
+    input  logic                     cpu_addr_strobe_pre_i,
     input  logic                     cpu_data_strobe_i,
     input  logic [   DATA_WIDTH-1:0] cpu_data_i,
     output logic [   DATA_WIDTH-1:0] cpu_data_o,
@@ -52,10 +52,8 @@ module ieee (
     input  logic                     pia2_cs_i,
     input  logic                     via_cs_i,
     input  logic [ VIA_RS_WIDTH-1:0] rs_i,          // cpu_addr[3:0]
-    output logic                     claim_pia1_o,    // mute external /IO_OE on claimed PIA1 read cycle
-    output logic                     claim_pia2_o,    // suppress external PIA2 CS and /IO_OE on claimed cycle
-    output logic                     claim_via_oe_o,  // mute external /IO_OE on claimed VIA cycle
-    output logic                     claim_via_cs_o,  // suppress external VIA CS on $E842 DDRB writes
+    output logic                     io_oe_mute_o,  // mute external /IO_OE on claimed PIA1/PIA2/VIA cycle
+    output logic                     io_cs_mute_o,  // suppress external CS on claimed PIA2 or VIA DDRB cycle
 
     input  logic                     diag_i,        // PIA1 PA7 (physical pin)
     input  logic                     vert_i         // vertical drive, for VIA PB5
@@ -121,9 +119,9 @@ module ieee (
         end else begin
             // Gate snap_dly and snap_valid with cpu_be_i so MCU io_ctl bridge cycles
             // (when cpu_be_i == 0) never overwrite the snooped guest I/O shadows.
-            snap_dly <= {snap_dly[1:0], cpu_addr_strobe_i && cpu_be_i};
+            snap_dly <= {snap_dly[1:0], cpu_addr_strobe_pre_i && cpu_be_i};
             // BE fall ends the cycle (a stale snapshot must not inject into the next).
-            if (cpu_addr_strobe_i || !cpu_be_i) snap_valid <= 1'b0;
+            if (cpu_addr_strobe_pre_i || !cpu_be_i) snap_valid <= 1'b0;
             if (snap_dly[2] && cpu_be_i) begin
                 snap_valid <= 1'b1;
                 snap_pia1  <= pia1_cs_i;
@@ -138,12 +136,23 @@ module ieee (
     wire [PIA_RS_WIDTH-1:0] pia_rs = snap_rs[PIA_RS_WIDTH-1:0];
     wire cpu_wr = cpu_data_strobe_i && snap_valid && snap_we;
 
+    logic claim_pia1   = 1'b0;
+    logic claim_pia2   = 1'b0;
+    logic claim_via_oe = 1'b0;
+    logic claim_via_cs = 1'b0;
+
+    assign io_oe_mute_o = (pia1_cs_i && claim_pia1)
+                       || (pia2_cs_i && claim_pia2)
+                       || (via_cs_i  && claim_via_oe);
+    assign io_cs_mute_o = (pia2_cs_i && claim_pia2)
+                       || (via_cs_i  && claim_via_cs);
+
     // Retain physical cassette switches during injected reads. Only an unclaimed
     // guest ORA read observes the pins (not DDR/control reads or our own injection).
     always_ff @(posedge wb_clock_i) begin
         if (ifc_i) cassette_sense <= 2'b11;
         else if (cpu_data_strobe_i && cpu_be_i && snap_valid && !snap_we &&
-                 snap_pia1 && pia_rs == 2'd0 && pia1_cra[2] && !claim_pia1_o)
+                 snap_pia1 && pia_rs == 2'd0 && pia1_cra[2] && !claim_pia1)
             cassette_sense <= cpu_data_i[5:4];
     end
 
@@ -799,7 +808,7 @@ module ieee (
     // Compose PIA2 Port A readback from output-configured ORA bits and input-configured virtual DIO bits.
     wire [7:0] pia2_pa_composed = (pia2_ora & pia2_ddra) | (bus_dio & ~pia2_ddra);
 
-    // Register per-chip external transceiver/chip-select claims on both cpu_addr_strobe_i
+    // Register per-chip external transceiver/chip-select claims on both cpu_addr_strobe_pre_i
     // (one clock before rising PHI2, matching typical tBVD setup) and snap_dly[0]
     // (at rising PHI2, covering worst-case 30 ns W65C02S tBVD plus pad/fabric
     // routing alongside address_decoding.sv), then hold steady across PHI2 and
@@ -817,15 +826,15 @@ module ieee (
 
     always_ff @(posedge wb_clock_i) begin
         if (ifc_i || !cpu_be_i || !enable) begin
-            claim_pia1_o   <= 1'b0;
-            claim_pia2_o   <= 1'b0;
-            claim_via_oe_o <= 1'b0;
-            claim_via_cs_o <= 1'b0;
-        end else if (cpu_addr_strobe_i || snap_dly[0]) begin
-            claim_pia1_o   <= !cpu_we_i && pia1_read_claim;
-            claim_pia2_o   <= 1'b1;
-            claim_via_oe_o <= via_oe_claim;
-            claim_via_cs_o <= via_cs_claim;
+            claim_pia1   <= 1'b0;
+            claim_pia2   <= 1'b0;
+            claim_via_oe <= 1'b0;
+            claim_via_cs <= 1'b0;
+        end else if (cpu_addr_strobe_pre_i || snap_dly[0]) begin
+            claim_pia1   <= !cpu_we_i && pia1_read_claim;
+            claim_pia2   <= 1'b1;
+            claim_via_oe <= via_oe_claim;
+            claim_via_cs <= via_cs_claim;
         end
     end
 
@@ -836,9 +845,9 @@ module ieee (
         end else begin
             cpu_data_oe <= 1'b0;
 
-            if (cpu_addr_strobe_i) cpu_data_oe <= 1'b0;
+            if (cpu_addr_strobe_pre_i) cpu_data_oe <= 1'b0;
             if (enable && cpu_be_i && snap_valid && !snap_we) begin
-                if (snap_pia2 && claim_pia2_o) begin
+                if (snap_pia2 && claim_pia2) begin
                     // Serve all four PIA2 addresses from the internal virtual-bus and shadow model.
                     unique case (pia_rs)
                         2'd0: cpu_data_o <= pia2_cra[2] ? pia2_pa_composed : pia2_ddra;
@@ -848,11 +857,11 @@ module ieee (
                         default: ;
                     endcase
                     cpu_data_oe <= 1'b1;
-                end else if (snap_via && claim_via_oe_o) begin
+                end else if (snap_via && claim_via_oe) begin
                     // Serve composed VIA Port B ($E840) or snooped VIA DDRB ($E842).
                     cpu_data_o  <= (snap_rs == 4'd0) ? via_pb_composed : via_ddrb;
                     cpu_data_oe <= 1'b1;
-                end else if (snap_pia1 && claim_pia1_o) begin
+                end else if (snap_pia1 && claim_pia1) begin
                     // Serve composed PIA1 Port A ($E810) while DAV or EOI is asserted.
                     cpu_data_o  <= pia1_pa_composed;
                     cpu_data_oe <= 1'b1;

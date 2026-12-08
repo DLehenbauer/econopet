@@ -96,15 +96,15 @@ START_TEST(test_display_init_local) {
         ck_assert_uint_eq(system_state.video_char_buffer[i], VROM_SPACE);
     for (size_t i = 0; i < VIDEO_COLOR_CAPACITY; ++i)
         ck_assert_uint_eq(system_state.video_char_buffer[VIDEO_COLOR_OFFSET + i], attr);
-    ck_assert_uint_eq(system_state.pet_crtc_registers[CRTC_R4_V_TOTAL],
+    ck_assert_uint_eq(system_state.pet_crtc_registers[ECONOPET_CRTC_R4_V_TOTAL],
                       refresh == pet_video_refresh_60hz ? 0x28u : 0x31u);
-    ck_assert_uint_eq(system_state.pet_crtc_registers[CRTC_R5_V_ADJUST],
+    ck_assert_uint_eq(system_state.pet_crtc_registers[ECONOPET_CRTC_R5_V_ADJUST],
                       refresh == pet_video_refresh_60hz ? 0x05u : 0x00u);
-    ck_assert_uint_eq(system_state.pet_crtc_registers[CRTC_R7_V_SYNC_POS],
+    ck_assert_uint_eq(system_state.pet_crtc_registers[ECONOPET_CRTC_R7_V_SYNC_POS],
                       refresh == pet_video_refresh_60hz ? 0x21u : 0x25u);
-    ck_assert_uint_eq(system_state.pet_crtc_registers[CRTC_R9_MAX_SCAN_LINE], 0x07u);
-    ck_assert_uint_eq(system_state.pet_crtc_registers[CRTC_R12_START_ADDR_HI], 0x10u);
-    ck_assert_uint_eq(system_state.pet_crtc_registers[CRTC_R13_START_ADDR_LO], 0x00u);
+    ck_assert_uint_eq(system_state.pet_crtc_registers[ECONOPET_CRTC_R9_MAX_SCAN_LINE], 0x07u);
+    ck_assert_uint_eq(system_state.pet_crtc_registers[ECONOPET_CRTC_R12_START_ADDR_HI], 0x10u);
+    ck_assert_uint_eq(system_state.pet_crtc_registers[ECONOPET_CRTC_R13_START_ADDR_LO], 0x00u);
     dvi_display_geometry_t geometry;
     crtc_calculate_geometry(system_state.pet_crtc_registers, columns, 720, 240, 8, 2, &geometry);
     ck_assert_uint_eq(geometry.chars_per_row, columns);
@@ -122,7 +122,7 @@ START_TEST(test_display_reset_crtc_honors_refresh_switch) {
     mock_reset();
     const pet_video_refresh_t refresh =
         _i == 0 ? pet_video_refresh_50hz : pet_video_refresh_60hz;
-    uint8_t poisoned[CRTC_REG_COUNT];
+    uint8_t poisoned[ECONOPET_CRTC_SYNC_REG_COUNT];
     memset(poisoned, 0xa5, sizeof(poisoned));
     mock_input_crtc_snapshot(poisoned);
     memset(system_state.pet_crtc_registers, 0x5a, sizeof(system_state.pet_crtc_registers));
@@ -131,22 +131,22 @@ START_TEST(test_display_reset_crtc_honors_refresh_switch) {
     read_pet_model(&system_state);
     display_reset_crtc();
 
-    const uint8_t expected[CRTC_REG_COUNT] = {
-        [CRTC_R0_H_TOTAL] = 0x31u,
-        [CRTC_R1_H_DISPLAYED] = DISPLAY_COLS_40,
-        [CRTC_R2_H_SYNC_POS] = 0x29u,
-        [CRTC_R3_SYNC_WIDTH] = 0x0fu,
-        [CRTC_R4_V_TOTAL] = refresh == pet_video_refresh_60hz ? 0x28u : 0x31u,
-        [CRTC_R5_V_ADJUST] = refresh == pet_video_refresh_60hz ? 0x05u : 0x00u,
-        [CRTC_R6_V_DISPLAYED] = DISPLAY_ROWS,
-        [CRTC_R7_V_SYNC_POS] = refresh == pet_video_refresh_60hz ? 0x21u : 0x25u,
-        [CRTC_R9_MAX_SCAN_LINE] = 0x07u,
-        [CRTC_R12_START_ADDR_HI] = 0x10u,
-        [CRTC_R13_START_ADDR_LO] = 0x00u,
+    const uint8_t expected[ECONOPET_CRTC_SYNC_REG_COUNT] = {
+        [ECONOPET_CRTC_R0_H_TOTAL] = 0x31u,
+        [ECONOPET_CRTC_R1_H_DISPLAYED] = DISPLAY_COLS_40,
+        [ECONOPET_CRTC_R2_H_SYNC_POS] = 0x29u,
+        [ECONOPET_CRTC_R3_SYNC_WIDTH] = 0x0fu,
+        [ECONOPET_CRTC_R4_V_TOTAL] = refresh == pet_video_refresh_60hz ? 0x28u : 0x31u,
+        [ECONOPET_CRTC_R5_V_ADJUST] = refresh == pet_video_refresh_60hz ? 0x05u : 0x00u,
+        [ECONOPET_CRTC_R6_V_DISPLAYED] = DISPLAY_ROWS,
+        [ECONOPET_CRTC_R7_V_SYNC_POS] = refresh == pet_video_refresh_60hz ? 0x21u : 0x25u,
+        [ECONOPET_CRTC_R9_MAX_SCAN_LINE] = 0x07u,
+        [ECONOPET_CRTC_R12_START_ADDR_HI] = 0x10u,
+        [ECONOPET_CRTC_R13_START_ADDR_LO] = 0x00u,
     };
     ck_assert_int_eq(system_state.pet_video_refresh, refresh);
     ck_assert_mem_eq(system_state.pet_crtc_registers, expected, sizeof(expected));
-    for (size_t reg = 0; reg < CRTC_REG_COUNT; ++reg) {
+    for (size_t reg = 0; reg < ECONOPET_CRTC_SYNC_REG_COUNT; ++reg) {
         ck_assert_uint_eq(spi_read_at(ECONOPET_WB_CRTC_BASE_ADDR + reg), expected[reg]);
     }
     system_state = saved_state;
@@ -316,6 +316,52 @@ START_TEST(test_display_clear_preserves_display_state) {
 }
 END_TEST
 
+/** Terminal mirroring selects the character ROM quadrant from video type, CRTC R12[5], and text mode. */
+START_TEST(test_terminal_quadrant_selection) {
+    static const struct {
+        pet_video_type_t video_type;
+        uint8_t r12;
+        video_text_mode_t mode;
+        unsigned int expected_quadrant;
+        uint8_t vrom;
+        const char* expected;
+    } cases[] = {
+        {pet_video_type_crtc,  0x10u, video_text_mode_graphics, 0u, 0x01u, "A"},
+        {pet_video_type_crtc,  0x10u, video_text_mode_lower,    1u, 0x01u, "a"},
+        {pet_video_type_crtc,  0x30u, video_text_mode_graphics, 2u, 0x61u, "a"},
+        {pet_video_type_crtc,  0x30u, video_text_mode_lower,    3u, 0x61u, "A"},
+        // Fixed-video mode forces MA13=0 in video_crtc_reg.sv even when stored R12[5] is set.
+        {pet_video_type_fixed, 0x30u, video_text_mode_graphics, 0u, 0x01u, "A"},
+        {pet_video_type_fixed, 0x30u, video_text_mode_lower,    1u, 0x01u, "a"},
+    };
+
+    const system_state_t saved_state = system_state;
+    system_state.pet_display_columns = pet_display_columns_40;
+    system_state.pet_video_type = cases[_i].video_type;
+    system_state.pet_crtc_registers[ECONOPET_CRTC_R12_START_ADDR_HI] = cases[_i].r12;
+    system_state.video_text_mode = cases[_i].mode;
+    ck_assert_uint_eq(roms_get_char_rom_quadrant(cases[_i].mode), cases[_i].expected_quadrant);
+    memset(system_state.video_char_buffer, VROM_SPACE, VIDEO_PLANE_CAPACITY);
+    system_state.video_char_buffer[0] = cases[_i].vrom;
+
+    char* output = NULL;
+    size_t size = 0;
+    FILE* const saved_stdout = stdout;
+    stdout = open_memstream(&output, &size);
+    ck_assert_ptr_nonnull(stdout);
+    __real_display_term_refresh();
+    ck_assert_int_eq(fclose(stdout), 0);
+    stdout = saved_stdout;
+
+    const size_t home_len = strlen("\e[H");
+    ck_assert_uint_ge(size, home_len + strlen(cases[_i].expected));
+    ck_assert_mem_eq(output + home_len, cases[_i].expected, strlen(cases[_i].expected));
+
+    free(output);
+    system_state = saved_state;
+}
+END_TEST
+
 Suite* display_suite(void) {
     Suite* const suite = suite_create("display");
     TCase* const synchronization = tcase_create("video RAM synchronization");
@@ -324,6 +370,7 @@ Suite* display_suite(void) {
     tcase_add_loop_test(synchronization, test_display_init_local, 0, 4);
     tcase_add_loop_test(synchronization, test_display_reset_crtc_honors_refresh_switch, 0, 2);
     tcase_add_loop_test(synchronization, test_terminal_width, 0, 2);
+    tcase_add_loop_test(synchronization, test_terminal_quadrant_selection, 0, 6);
     tcase_add_loop_test(synchronization, test_terminal_cli_recovery, 0, 2);
     tcase_add_loop_test(synchronization, test_terminal_prompt_normalization, 0, 2);
     tcase_add_test(synchronization, test_terminal_remote_begin);

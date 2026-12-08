@@ -38,7 +38,7 @@ end_section() {
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 cd "$SCRIPT_DIR"
 
-# Optionally clean contents without removing the build volume's mount point.
+# Optionally clean existing build output.
 if "$CLEAN_BUILD"; then
     begin_section "Clean"
     mkdir -p ./build

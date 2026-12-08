@@ -10,7 +10,8 @@ Review the indicated code for simpler, cleaner alternatives that preserve its
 goals and behavior. Ask for clarification if the target is unclear.
 
 Run two independent subagents in parallel with the same target and user intent.
-Both must follow applicable repository guidance.
+Launch both subagents with `model: "gemini-4-neon"` and
+`context_tier: "long_context"`. Both must follow applicable repository guidance.
 
 - **Code reviewer:** Load and execute the
   [code-review skill](../code-review/SKILL.md). If activation is unavailable,

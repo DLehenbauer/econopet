@@ -14,7 +14,12 @@ module timing_tb;
 
     logic clk16_en;
     logic clk8_en;
+    logic cpu_soft = 1'b0;
+    logic cpu_io_reserve = 1'b0;
     logic cpu_be;
+    logic cpu_phys_be;
+    bus_owner_t bus_owner_pre;
+    logic cpu_io_en;
     logic cpu_addr_strobe;
     logic cpu_clock;
     logic soft_cpu_clock;
@@ -29,16 +34,21 @@ module timing_tb;
 
     timing timing (
         .sys_clock_i(clock),
+        .cpu_soft_i(cpu_soft),
+        .cpu_io_reserve_i(cpu_io_reserve),
         .clk16_en_o(clk16_en),
         .clk8_en_o(clk8_en),
         .cpu_be_o(cpu_be),
+        .cpu_phys_be_o(cpu_phys_be),
+        .bus_owner_pre_o(bus_owner_pre),
+        .cpu_io_en_pre_o(cpu_io_en),
         .cpu_clock_o(cpu_clock),
         .soft_cpu_clock_o(soft_cpu_clock),
-        .cpu_addr_strobe_o(cpu_addr_strobe),
+        .cpu_addr_strobe_pre_o(cpu_addr_strobe),
         .cpu_data_strobe_o(cpu_data_strobe),
-        .cpu_data_en_o(cpu_data_en),
+        .cpu_data_en_pre_o(cpu_data_en),
         .cpu_hold_strobe_o(cpu_hold_strobe),
-        .cpu_wr_en_o(cpu_wr_en),
+        .cpu_wr_en_pre_o(cpu_wr_en),
         .load_sr1_o(load_sr1),
         .load_sr2_o(load_sr2),
         .grant_o(grant),
@@ -75,11 +85,11 @@ module timing_tb;
         `assert_equal(soft_cpu_clock, 1'b1)
 
         // 'cpu_data_en' brackets the window where the FPGA may drive write data on
-        // behalf of a soft CPU core, mirroring a physical 6502's data pin timing.
+        // behalf of a soft CPU core.
         // The checks below sample on 'negedge clock' (mid-cycle, after the registered
         // output has settled) to pin down both edges of that window.
 
-        // Still high-Z at rising PHI2: a real CPU needs tMDS before its data is valid.
+        // Still high-Z at rising PHI2.
         @(negedge clock);
         `assert_equal(cpu_data_en, 1'b0)
 
@@ -93,7 +103,7 @@ module timing_tb;
         @(posedge cpu_data_strobe);
         $display("[%t] cpu_data_strobe at %0.2f mHz", $time, stopwatch.freq_mhz());
 
-        // Opens at the data-valid point (cpu_data_strobe), not earlier at cpu_be.
+        // Already open by the data strobe and held through the SRAM write.
         @(negedge clock);
         `assert_equal(cpu_data_en, 1'b1)
 
@@ -139,6 +149,39 @@ module timing_tb;
         @(posedge load_sr2);
         $display("[%t] load_sr2 at %0.2f mHz", $time, stopwatch.freq_mhz());
 
+        // A bridge reservation preempts CPU ownership and assigns OWNER_WB_IO.
+        wait (bus_owner_pre == OWNER_WB_RAM);
+        cpu_io_reserve = 1'b1;
+        @(posedge cpu_be);
+        #1;
+        `assert_equal(cpu_phys_be, 1'b0)
+        `assert_equal(bus_owner_pre, OWNER_WB_IO)
+        @(negedge cpu_be);
+        cpu_io_reserve = 1'b0;
+        #1;
+        `assert_equal(cpu_phys_be, 1'b0)
+        `assert_equal(bus_owner_pre, OWNER_WB_RAM)
+
+        // A reservation arriving after turnaround starts must wait for the next slot.
+        wait (bus_owner_pre == OWNER_TURNAROUND);
+        #1;
+        cpu_io_reserve = 1'b1;
+        @(posedge cpu_be);
+        #1;
+        `assert_equal(cpu_phys_be, 1'b1)
+        `assert_equal(bus_owner_pre, OWNER_CPU)
+        @(negedge cpu_be);
+        cpu_io_reserve = 1'b0;
+
+        // Soft-CPU mode suppresses physical BE while keeping the same OWNER_CPU schedule.
+        wait (bus_owner_pre == OWNER_WB_RAM);
+        cpu_soft = 1'b1;
+        @(posedge cpu_be);
+        #1;
+        `assert_equal(cpu_phys_be, 1'b0)
+        `assert_equal(bus_owner_pre, OWNER_CPU)
+        @(negedge cpu_be);
+        cpu_soft = 1'b0;
     endtask
 
     `TB_INIT

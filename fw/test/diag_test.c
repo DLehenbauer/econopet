@@ -1998,6 +1998,80 @@ START_TEST(test_invalid_plan_structure) {
 }
 END_TEST
 
+/** Helper callback for `diag_target_prepare_pet_prg()` in `diag_test.c` to reach BASIC READY immediately. */
+static void reach_ready_for_args_test(void) {
+    mock_ram[0x0034u] = 0x00u;
+    mock_ram[0x0035u] = 0x80u;
+    mock_ram[TARGET_DIAG_PET_LINE_LENGTH] = TARGET_DIAG_COLUMNS_80 - 1u;
+    mock_breakpoint_set_hit_addr(0xb3ffu);
+    system_state.bp_halted = true;
+}
+
+/** Host may write ARG0..ARG3 before cycle 1 (fresh prepare) and after consuming a terminal snapshot. */
+START_TEST(test_target_set_args_between_cycles) {
+    // Prepare a fresh target through diag_target_prepare_pet_prg() so active_cycle == 0 is exercised
+    // even when prior CK_NOFORK mailbox tests left active_cycle != 0.
+    static const uint8_t ready_sig[] = {0xa9u, 0x12u, 0xa0u, 0xb3u, 0x20u, 0x1du, 0xbbu, 0x20u};
+    memcpy(mock_ram + 0xb3ffu, ready_sig, sizeof(ready_sig));
+    system_state.pet_display_columns = pet_display_columns_80;
+    static const uint8_t stub_prg[] = {
+        0x01u, 0x04u,
+        0x0bu, 0x04u, 0x0au, 0x00u, 0x9eu, '1', '0', '3', '8', 0x00u, 0x00u, 0x00u,
+        TARGET_DIAG_HOST_STANDALONE, 0x60u,
+    };
+    mock_cpu_set_run_callback(reach_ready_for_args_test);
+    char error[DIAG_MESSAGE_MAX] = {0};
+    ck_assert_msg(diag_target_prepare_pet_prg(stub_prg, sizeof(stub_prg), error, sizeof(error)), "%s", error);
+    mock_cpu_set_run_callback(NULL);
+
+    // Initial write before cycle 1 (active_cycle == 0).
+    diag_target_set_args(0x11u, 0x22u, 0x33u, 0x44u);
+    ck_assert_uint_eq(mock_ram[address(TARGET_DIAG_OFF_ARG0)], 0x11u);
+    ck_assert_uint_eq(mock_ram[address(TARGET_DIAG_OFF_ARG1)], 0x22u);
+    ck_assert_uint_eq(mock_ram[address(TARGET_DIAG_OFF_ARG2)], 0x33u);
+    ck_assert_uint_eq(mock_ram[address(TARGET_DIAG_OFF_ARG3)], 0x44u);
+
+    // Run cycle 1 to terminal PASSED, consume it, then update ARG0..ARG3 for cycle 2.
+    diag_target_begin_cycle(1u);
+    publish_target(1u, 1u, TARGET_DIAG_STATE_PASSED, 0u, 2u);
+    diag_target_snapshot_t snap;
+    ck_assert(diag_target_read_mailbox(&snap));
+    ck_assert_uint_eq(snap.state, TARGET_DIAG_STATE_PASSED);
+    diag_target_set_args(0x55u, 0x66u, 0x77u, 0x88u);
+    ck_assert_uint_eq(mock_ram[address(TARGET_DIAG_OFF_ARG0)], 0x55u);
+    ck_assert_uint_eq(mock_ram[address(TARGET_DIAG_OFF_ARG3)], 0x88u);
+}
+END_TEST
+
+/** Reject mutating ARG0..ARG3 while a request is pending, post-ACK/pre-RUNNING, RUNNING, or unconsumed terminal. */
+START_TEST(test_target_set_args_rejects_active_cycle) {
+    memset(mock_ram + diag_target_mailbox_address(), 0, TARGET_DIAG_MAILBOX_SIZE);
+    diag_target_begin_cycle(1u);
+    if (_i == 0) {
+        // Pending request (REQUEST != ACK).
+        test_expect_fatal_message("target cycle command still pending");
+        diag_target_set_args(1u, 0u, 0u, 0u);
+    } else if (_i == 1) {
+        // Post-ACK, pre-RUNNING (target acknowledged REQUEST but has not yet published RUNNING).
+        mock_ram[address(TARGET_DIAG_OFF_ACK)] = 1u;
+        test_expect_fatal_message("cannot mutate cycle arguments while target cycle is active");
+        diag_target_set_args(1u, 0u, 0u, 0u);
+    } else if (_i == 2) {
+        // Active RUNNING cycle (consumed RUNNING snapshot).
+        publish_target(1u, 0u, TARGET_DIAG_STATE_RUNNING, 0u, TARGET_DIAG_SLOT_NONE);
+        diag_target_snapshot_t snap;
+        ck_assert(diag_target_read_mailbox(&snap));
+        test_expect_fatal_message("cannot mutate cycle arguments while target cycle is active");
+        diag_target_set_args(1u, 0u, 0u, 0u);
+    } else {
+        // Terminal PASSED published by target but not yet consumed by host.
+        publish_target(1u, 1u, TARGET_DIAG_STATE_PASSED, 0u, 2u);
+        test_expect_fatal_message("target snapshot still unconsumed");
+        diag_target_set_args(1u, 0u, 0u, 0u);
+    }
+}
+END_TEST
+
 /** Register bounded framework and actual March algorithm tests with the shared runner. */
 Suite* diag_suite(void) {
     Suite* const suite = suite_create("diag");
@@ -2044,6 +2118,7 @@ Suite* diag_suite(void) {
     tcase_add_test(mailbox, test_target_poll_rejects_regressing_progress);
     tcase_add_loop_test(mailbox, test_target_max_cycle_255_validation, 0, 2);
     tcase_add_test(mailbox, test_target_waits_for_current_command_ack);
+    tcase_add_test(mailbox, test_target_set_args_between_cycles);
     tcase_add_loop_test(mailbox, test_target_poll_retains_progress_between_cases, 0, 2);
     tcase_add_loop_test(mailbox, test_target_failure_attribution_and_catalog_validation, 0, 5);
     suite_add_tcase(suite, mailbox);
@@ -2071,6 +2146,7 @@ Suite* diag_fatal_suite(void) {
     TCase* const contracts = tcase_create("mailbox-contract");
     tcase_add_checked_fixture(contracts, setup, teardown);
     tcase_add_test_raise_signal(contracts, test_target_rejects_pending_cycle_command, SIGABRT);
+    tcase_add_loop_test_raise_signal(contracts, test_target_set_args_rejects_active_cycle, SIGABRT, 0, 4);
     suite_add_tcase(suite, contracts);
     return suite;
 }

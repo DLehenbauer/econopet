@@ -495,7 +495,8 @@ TEST_F(SystemTest, PhysicalCpuStimulusWritesSramAndIoAndReleasesReadData) {
     // Sample every cycle so a fixed slice cannot repeatedly miss the CPU bus window.
     ASSERT_NO_THROW(system.run_until([](const System& observed) {
         const auto pins = observed.snapshot();
-        return pins.cpu_be_o && pins.cpu_we_n_o && pins.cpu_data_i == Marker;
+        return pins.cpu_be_o && !pins.cpu_we_n_oe && !pins.stimulus.cpu.write_data.has_value()
+            && pins.cpu_data_i == Marker;
     }, Cycles{ExecutionSlice.value() * BusWaitSlices}, "physical CPU SRAM read"));
     EXPECT_TRUE(system.snapshot().stimulus.cpu.sync);
     EXPECT_FALSE(system.peek_stimulus().cpu.write_data.has_value());

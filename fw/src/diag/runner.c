@@ -4,7 +4,9 @@
 #include "pch.h"
 #include "diag.h"
 
+#include "driver.h"
 #include "fatal.h"
+#include "system/state.h"
 #include "system/system.h"
 
 /** Idle sleep interval while parking Core 0 after a completed diagnostic run. */
@@ -33,6 +35,12 @@ void diag_run_plan(const diag_plan_t* plan, uint8_t max_cycles) {
 
     // Claim irreversible diagnostic ownership and run optional hardware/media preparation.
     system_takeover();
+
+    // Normalize the JIFFY source to VERT DRIVE so diagnostic runs start from a
+    // consistent FPGA state.
+    system_state.pet_jiffy_source = pet_jiffy_source_vert_drive;
+    write_pet_model(&system_state);
+
     const bool prepared = plan->prepare == NULL || plan->prepare(prepare_error, sizeof(prepare_error));
     vet(system_mode() == system_operation_diagnostic,
         "diagnostic preparation left diagnostic mode");

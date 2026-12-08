@@ -13,6 +13,7 @@ extern "C" {
 #include "display/display.h"
 #include "driver.h"
 #include "ieee/ieee_drive.h"
+#include "ieee/ieee_io.h"
 #include "input/keyboard_core.h"
 #include "input/pet_keyboard.h"
 #include "roms/roms.h"
@@ -34,20 +35,36 @@ TEST_F(FirmwareTest, AssembledDiagnosticRomCompletesBeforeBootDeadline) {
         SCOPED_TRACE(reason);
         system.cpu(CPU_SOFT_6502).prepare();
         spi_write(MENU_ROM_START_ADDRESS, rom.data(), rom.size());
-        spi_write_at(MENU_ROM_COMPLETION_ADDRESS, 0);
+        spi_write_at(MENU_ROM_STAGE_ADDRESS, MENU_ROM_STAGE_RESET);
         system.cpu(CPU_SOFT_6502).start(econopet::CpuAddress{
             MENU_ROM_START_ADDRESS + JumpEntryBytes * static_cast<unsigned>(reason)});
-        uint8_t observed = 0;
+        uint8_t observed = MENU_ROM_STAGE_RESET;
+        bool saw_init = false;
         const auto start = system.time();
         system.execution().within(BootBudget)
             .service([&](System&, econopet::Cycles) {
-                observed = spi_read_once(MENU_ROM_COMPLETION_ADDRESS);
+                observed = spi_read_once(MENU_ROM_STAGE_ADDRESS);
+                if (observed == MENU_ROM_STAGE_INIT && !saw_init) {
+                    saw_init = true;
+                    // Verify menu.rom installed its 50 Hz CRTC table before publishing INIT,
+                    // then switch to 60 Hz over SPI to verify the remaining tune leaves CRTC untouched.
+                    EXPECT_EQ(spi_read_at(ECONOPET_WB_CRTC_BASE_ADDR + ECONOPET_CRTC_R4_V_TOTAL), 0x31u);
+                    EXPECT_EQ(spi_read_at(ECONOPET_WB_CRTC_BASE_ADDR + ECONOPET_CRTC_R5_V_ADJUST), 0x00u);
+                    EXPECT_EQ(spi_read_at(ECONOPET_WB_CRTC_BASE_ADDR + ECONOPET_CRTC_R7_V_SYNC_POS), 0x25u);
+                    spi_write_at(ECONOPET_WB_CRTC_BASE_ADDR + ECONOPET_CRTC_R4_V_TOTAL, 0x28u);
+                    spi_write_at(ECONOPET_WB_CRTC_BASE_ADDR + ECONOPET_CRTC_R5_V_ADJUST, 0x05u);
+                    spi_write_at(ECONOPET_WB_CRTC_BASE_ADDR + ECONOPET_CRTC_R7_V_SYNC_POS, 0x21u);
+                }
             })
-            .until([&](const System&) { return observed == MENU_ROM_COMPLETION_VALUE; })
+            .until([&](const System&) { return observed >= MENU_ROM_STAGE_DONE; })
             .run("assembled diagnostic completion");
         EXPECT_LT(system.time() - start, BootBudget);
-        EXPECT_EQ(system.peek(econopet::SramAddress{MENU_ROM_COMPLETION_ADDRESS}),
-            MENU_ROM_COMPLETION_VALUE);
+        EXPECT_TRUE(saw_init);
+        EXPECT_EQ(spi_read_at(ECONOPET_WB_CRTC_BASE_ADDR + ECONOPET_CRTC_R4_V_TOTAL), 0x28u);
+        EXPECT_EQ(spi_read_at(ECONOPET_WB_CRTC_BASE_ADDR + ECONOPET_CRTC_R5_V_ADJUST), 0x05u);
+        EXPECT_EQ(spi_read_at(ECONOPET_WB_CRTC_BASE_ADDR + ECONOPET_CRTC_R7_V_SYNC_POS), 0x21u);
+        EXPECT_EQ(system.peek(econopet::SramAddress{MENU_ROM_STAGE_ADDRESS}),
+            MENU_ROM_STAGE_DONE);
         EXPECT_NE(spi_read_at(ECONOPET_WB_STATUS_ADDR) & ECONOPET_REG_STATUS_TEXT_MODE_MASK, 0);
     }
 }
@@ -284,7 +301,7 @@ TEST_F(FirmwareTest, MenuMountAndUnmountSynchronizePhysicalIeeeDirections) {
     ASSERT_EQ(ieee_drive_try_mount(0, "menu.d64", nullptr), DOS_MEDIA_OK);
     system.cpu(CPU_PHYS_6502).prepare();
     set_cpu(CPU_HALT);
-    system_park_ieee_io();
+    ieee_io_park_after_reset();
     system.cpu(CPU_PHYS_6502).release_reset();
     system.drive_physical_cpu({pet::ViaPortB, 0x1eu, false});
     system.tick(128);
@@ -296,7 +313,7 @@ TEST_F(FirmwareTest, MenuMountAndUnmountSynchronizePhysicalIeeeDirections) {
     system.tick(128);
     system.drive_physical_cpu({});
     EXPECT_EQ(system.io().via().state().pb.ddr, 0x00u);
-    system_sync_ieee_io();
+    ieee_io_task();
     EXPECT_EQ(system.io().via().state().pb.ddr, 0x18u);
     EXPECT_EQ(system.io().via().state().pb.outr & 0x18u, 0x00u);
     EXPECT_EQ(system.io().pia2().state().pb.ddr, 0x00u);

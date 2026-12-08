@@ -40,7 +40,7 @@ configure_file(
 
 # The commit is part of the name so that packages built from different commits
 # on the same day remain distinguishable.
-set(sdcard_package_name "EconoPET-40-8096-A-firmware-${sdcard_version}-${GIT_HASH}")
+set(sdcard_package_name "econopet-firmware-v${sdcard_version}-${GIT_HASH}")
 set(sdcard_zip_path "${SDCARD_ZIP_DIR}/${sdcard_package_name}.zip")
 
 file(MAKE_DIRECTORY "${SDCARD_ZIP_DIR}")

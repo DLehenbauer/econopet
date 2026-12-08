@@ -16,7 +16,7 @@ void sync_state(void) {
     pet_keyboard_sync();
 
     // Refresh display timing and status from the same FPGA observation cycle.
-    spi_read(ECONOPET_WB_CRTC_BASE_ADDR, CRTC_REG_COUNT, system_state.pet_crtc_registers);
+    spi_read(ECONOPET_WB_CRTC_BASE_ADDR, ECONOPET_CRTC_SYNC_REG_COUNT, system_state.pet_crtc_registers);
     const uint8_t status = spi_read_at(ECONOPET_WB_STATUS_ADDR);
     system_state.video_text_mode = (status & ECONOPET_REG_STATUS_TEXT_MODE_MASK) != 0
         ? video_text_mode_lower : video_text_mode_graphics;

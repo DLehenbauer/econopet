@@ -95,42 +95,64 @@ module ram (
     //                      |    |
     //                      |25ns|
 
-    localparam READ_HOLD_COUNT  = common_pkg::ns_to_cycles(SRAM_tAA);
-    localparam WRITE_HOLD_COUNT = common_pkg::ns_to_cycles(SRAM_tWP);
+    localparam int READ_CYCLES      = common_pkg::ns_to_cycles(SRAM_tAA);
+    // launch_request asserts /RAM_OE into system_bus.sv's output register on
+    // cycle 0, and that register extends /RAM_OE by BUS_OUT_REG_CYCLES into
+    // HIGHZ (where ram_data_i is sampled). Subtract BUS_OUT_REG_CYCLES here so
+    // the pin-level /RAM_OE pulse remains READ_CYCLES + 1 cycles wide.
+    localparam int READ_HOLD_COUNT  = READ_CYCLES - BUS_OUT_REG_CYCLES;
+    localparam int WRITE_HOLD_COUNT = common_pkg::ns_to_cycles(SRAM_tWP);
+    localparam int RECOVER_CYCLES   = common_pkg::ns_to_cycles_with_trace_delay(SRAM_tOHZ);
 
-    localparam bit [3:0] READY   = 4'b0001,
-                         READING = 4'b0010,
-                         HIGHZ   = 4'b0100,
-                         WRITING = 4'b1000;
+    localparam bit [4:0] READY   = 5'b00001,
+                         READING = 5'b00010,
+                         HIGHZ   = 5'b00100,
+                         WRITING = 5'b01000,
+                         RECOVER = 5'b10000;
 
-    logic [3:0] state = READY;
+    logic [4:0] state = READY;
     logic [2:0] cycle_count = '0;
 
-    // FPGA drives system data bus when Wishbone peripheral is writing to RAM
-    assign ram_data_oe = ram_we_o;
+    logic [RAM_ADDR_WIDTH-1:0] ram_addr_q;
+    logic [DATA_WIDTH-1:0] ram_data_q;
+    logic ram_oe_q = 1'b0;
+    logic ram_we_q = 1'b0;
+    logic ram_data_oe_q = 1'b0;
+
+    // Launch an accepted request directly into system_bus.sv's output registers.
+    // The latched values take over after this edge and remain stable.
+    wire request = wbp_sel_i && wbp_cycle_i && wbp_strobe_i;
+    wire launch_request = state == READY && request;
+
+    assign ram_addr_o  = launch_request ? wbp_addr_i[RAM_ADDR_WIDTH-1:0] : ram_addr_q;
+    assign ram_data_o  = launch_request ? wbp_data_i : ram_data_q;
+    assign ram_oe_o    = launch_request ? !wbp_we_i : ram_oe_q;
+    // Let address and write data settle for a cycle before asserting WE.
+    assign ram_we_o    = ram_we_q;
+    assign ram_data_oe = (launch_request && wbp_we_i) || ram_data_oe_q;
 
     initial begin
         wbp_ack_o   = '0;
         wbp_stall_o = '0;
-        ram_oe_o    = '0;
-        ram_we_o    = '0;
     end
 
     always_ff @(posedge wb_clock_i) begin
         unique case (state)
             READY: begin
-                wbp_ack_o   <= '0;
-                wbp_stall_o <= '0;
-                ram_oe_o    <= '0;
-                ram_we_o    <= '0;
-                cycle_count <= '0;
+                wbp_ack_o     <= '0;
+                wbp_stall_o   <= '0;
+                ram_oe_q      <= '0;
+                ram_we_q      <= '0;
+                ram_data_oe_q <= '0;
+                cycle_count   <= '0;
 
-                if (wbp_sel_i && wbp_cycle_i && wbp_strobe_i) begin
-                    ram_addr_o  <= wbp_addr_i[RAM_ADDR_WIDTH-1:0];
-                    ram_data_o  <= wbp_data_i;
-                    wbp_stall_o <= 1'b1;
-                    ram_oe_o    <= !wbp_we_i;
-                    ram_we_o    <=  wbp_we_i;
+                if (request) begin
+                    ram_addr_q    <= wbp_addr_i[RAM_ADDR_WIDTH-1:0];
+                    ram_data_q    <= wbp_data_i;
+                    wbp_stall_o   <= 1'b1;
+                    ram_oe_q      <= !wbp_we_i;
+                    ram_we_q      <=  wbp_we_i;
+                    ram_data_oe_q <= wbp_we_i;
                     state <= wbp_we_i
                         ? WRITING
                         : READING;
@@ -139,22 +161,34 @@ module ram (
             READING: begin
                 if (cycle_count == $bits(cycle_count)'(READ_HOLD_COUNT)) begin
                     cycle_count <= '0;
-                    wbp_data_o <= ram_data_i;
-                    wbp_ack_o <= 1'b1;
-                    ram_oe_o <= '0;
+                    ram_oe_q <= '0;
                     state <= HIGHZ;
                 end else cycle_count <= cycle_count + 1'b1;
             end
             HIGHZ: begin
-                wbp_ack_o <= '0;
-                wbp_stall_o <= '0;
-                state <= READY;
+                if (ram_data_oe_q) begin
+                    // Hold write data through the registered WE release.
+                    ram_data_oe_q <= 1'b0;
+                    wbp_ack_o <= 1'b0;
+                end else begin
+                    // Sample before the registered /OE release reaches the SRAM.
+                    wbp_data_o <= ram_data_i;
+                    wbp_ack_o  <= 1'b1;
+                end
+                state <= RECOVER;
             end
             WRITING: begin
                 if (cycle_count == $bits(cycle_count)'(WRITE_HOLD_COUNT)) begin
+                    cycle_count <= '0;
                     wbp_ack_o   <= 1'b1;
-                    wbp_stall_o <= '0;
-                    ram_we_o    <= '0;
+                    ram_we_q    <= '0;
+                    state       <= HIGHZ;
+                end else cycle_count <= cycle_count + 1'b1;
+            end
+            RECOVER: begin
+                wbp_ack_o <= 1'b0;
+                if (cycle_count == $bits(cycle_count)'(RECOVER_CYCLES - 1)) begin
+                    wbp_stall_o <= 1'b0;
                     state <= READY;
                 end else cycle_count <= cycle_count + 1'b1;
             end
@@ -168,20 +202,20 @@ module ram (
 
     // synthesis off
 
-    // OE is asserted in READY and deasserted in READING when cycle_count
-    // matches, giving (READ_HOLD_COUNT + 1) cycles of OE.  The HIGHZ state
-    // adds one cycle before READY, so the total read cycle (address valid to
-    // next possible address change) is (READ_HOLD_COUNT + 3) cycles.
-    localparam int READ_OE_CYCLES    = READ_HOLD_COUNT + 1;
-    localparam int READ_TOTAL_CYCLES = READ_HOLD_COUNT + 3;
-
-    // WE is asserted in READY and deasserted in WRITING when cycle_count
-    // matches, giving (WRITE_HOLD_COUNT + 1) cycles of WE.  WRITING returns
-    // directly to READY, so the total write cycle is (WRITE_HOLD_COUNT + 2).
-    localparam int WRITE_WE_CYCLES    = WRITE_HOLD_COUNT + 1;
-    localparam int WRITE_TOTAL_CYCLES = WRITE_HOLD_COUNT + 2;
+    // The registered path launches on acceptance, then delays release through
+    // system_bus.sv's output registers and prevents a new request during recovery.
+    localparam int READ_OE_CYCLES      = READ_HOLD_COUNT + 1 + BUS_OUT_REG_CYCLES;
+    localparam int READ_ACTIVE_CYCLES  = READ_HOLD_COUNT + 2 + BUS_OUT_REG_CYCLES;
+    localparam int READ_TOTAL_CYCLES   = READ_ACTIVE_CYCLES + RECOVER_CYCLES;
+    localparam int WRITE_WE_CYCLES     = WRITE_HOLD_COUNT + 1;
+    localparam int WRITE_ACTIVE_CYCLES = WRITE_HOLD_COUNT + 2 + BUS_OUT_REG_CYCLES;
+    localparam int WRITE_TOTAL_CYCLES  = WRITE_ACTIVE_CYCLES + RECOVER_CYCLES;
 
     initial begin
+        if (BUS_OUT_REG_CYCLES != 1)
+            $fatal(1, "ram.sv state machine assumes BUS_OUT_REG_CYCLES == 1 (got %0d)",
+                BUS_OUT_REG_CYCLES);
+
         // Hold counts must fit in cycle_count width
         if (READ_HOLD_COUNT > 2**$bits(cycle_count) - 1)
             $fatal(1, "READ_HOLD_COUNT (%0d) exceeds cycle_count max (%0d)",
@@ -189,6 +223,28 @@ module ram (
         if (WRITE_HOLD_COUNT > 2**$bits(cycle_count) - 1)
             $fatal(1, "WRITE_HOLD_COUNT (%0d) exceeds cycle_count max (%0d)",
                 WRITE_HOLD_COUNT, 2**$bits(cycle_count) - 1);
+        if (RECOVER_CYCLES < 1 || RECOVER_CYCLES > 2**$bits(cycle_count))
+            $fatal(1, "RECOVER_CYCLES (%0d) is outside cycle_count capacity", RECOVER_CYCLES);
+
+        // This nominal WB-to-WB gap excludes fitted FPGA pad and routing skew.
+        if ((RECOVER_CYCLES + 1) * NS_PER_CYCLE < SRAM_tOHZ + 2 * MAX_TRACE_DELAY_NS)
+            $fatal(1, "SRAM read release interval is shorter than tOHZ + trace delay");
+
+        // Every Wishbone RAM transaction must finish within one arbiter slot,
+        // and its active pin-driving phase must finish before SPI_2 enters the
+        // pre-BE turnaround window.
+        if (READ_TOTAL_CYCLES > ARBITER_SLOT_CYCLES)
+            $fatal(1, "READ_TOTAL_CYCLES (%0d) exceeds ARBITER_SLOT_CYCLES (%0d)",
+                READ_TOTAL_CYCLES, ARBITER_SLOT_CYCLES);
+        if (WRITE_TOTAL_CYCLES > ARBITER_SLOT_CYCLES)
+            $fatal(1, "WRITE_TOTAL_CYCLES (%0d) exceeds ARBITER_SLOT_CYCLES (%0d)",
+                WRITE_TOTAL_CYCLES, ARBITER_SLOT_CYCLES);
+        if (READ_ACTIVE_CYCLES > WB_RAM_ACTIVE_MAX_CYCLES)
+            $fatal(1, "READ_ACTIVE_CYCLES (%0d) exceeds WB_RAM_ACTIVE_MAX_CYCLES (%0d)",
+                READ_ACTIVE_CYCLES, WB_RAM_ACTIVE_MAX_CYCLES);
+        if (WRITE_ACTIVE_CYCLES > WB_RAM_ACTIVE_MAX_CYCLES)
+            $fatal(1, "WRITE_ACTIVE_CYCLES (%0d) exceeds WB_RAM_ACTIVE_MAX_CYCLES (%0d)",
+                WRITE_ACTIVE_CYCLES, WB_RAM_ACTIVE_MAX_CYCLES);
 
         // Read: OE pulse must allow address access time plus round-trip
         // trace delay (address out to SRAM, data back to FPGA)

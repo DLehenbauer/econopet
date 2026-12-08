@@ -6,10 +6,11 @@ generating its C++ targets during root configuration.
 `./verilate.sh TEST_NAME [RAND_RESET]` runs a previously built testbench with
 the shared seed. Verilator 5.028+.
 
-Build generated models and the Verilator runtime with optimized
-`RelWithDebInfo` flags: Verilator `-O3`, C++ `-O3 -g -DNDEBUG`, and native CPU
-tuning. Disable link-time optimization to reduce CI build time.
-Keep SV assertions enabled with `--assert`.
+Build generated testbench models and the Verilator runtime with `RelWithDebInfo`
+and native CPU tuning (`-march=native`), matching Verilator's defaults: default
+Verilator optimization, `-Os` for fast and runtime C++ sources, `-O0` for slow
+sources, and link-time optimization disabled. Keep SV assertions enabled with
+`--assert`.
 These locally built executables target the build host, not portable distribution.
 Avoid unsafe math optimizations that change simulation semantics.
 
