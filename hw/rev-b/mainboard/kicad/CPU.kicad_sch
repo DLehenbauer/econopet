@@ -4373,9 +4373,9 @@
 		)
 		(uuid "732d04c3-e41e-44fb-bcaa-44b6309a39bc")
 	)
-	(text "~{RES}, ~{IRQ}, ~{NMI}, and RDY are\nopen-drain and wire ORed.\n\n~{SO} is driven high by the FPGA."
+	(text "~{RES}, ~{IRQ}, ~{NMI}, and RDY are\nopen-drain, wire-ORed nets.\n\nThe devices on these nets\n(CPU, FPGA, I/O chips, and bus\nexpansion) must only drive them\nlow and release to high-Z.\n\nNote: RDY is bidirectional on\nthe W65C02S, which pulls it low\nduring its WAI instruction.\n\n~{SO} is driven high by the FPGA.\n"
 		(exclude_from_sim no)
-		(at 15.24 82.55 0)
+		(at 14.605 105.41 0)
 		(effects
 			(font
 				(size 1.27 1.27)
