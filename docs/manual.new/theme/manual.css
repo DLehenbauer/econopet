@@ -1,0 +1,196 @@
+/* SPDX-License-Identifier: CC0-1.0 */
+/* https://github.com/dlehenbauer/econopet */
+
+:root {
+  color-scheme: light dark;
+  font-family:
+    "Noto Sans", "Segoe UI", system-ui, -apple-system, sans-serif;
+  color: #20262e;
+  background: #f7f8fa;
+  font-size: 18px;
+  line-height: 1.6;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+}
+
+.manual-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  padding: 0.9rem max(1.25rem, calc((100vw - 52rem) / 2));
+  color: #fff;
+  background: #173f57;
+  box-shadow: 0 1px 5px rgb(0 0 0 / 20%);
+}
+
+.manual-header a {
+  color: inherit;
+}
+
+.manual-title {
+  font-size: 1.1rem;
+  font-weight: 700;
+  text-decoration: none;
+}
+
+.download-link {
+  padding: 0.35rem 0.7rem;
+  border: 1px solid rgb(255 255 255 / 65%);
+  border-radius: 0.3rem;
+  text-decoration: none;
+}
+
+.manual-content {
+  width: min(100% - 2.5rem, 48rem);
+  min-height: calc(100vh - 8rem);
+  margin: 0 auto;
+  padding: 3rem 0 4rem;
+}
+
+h1,
+h2,
+h3 {
+  color: #173f57;
+  line-height: 1.2;
+}
+
+h1 {
+  margin-top: 0;
+  font-size: clamp(2.25rem, 8vw, 4rem);
+}
+
+.manual-content > h2:first-child {
+  margin-top: 0;
+  font-size: clamp(2.25rem, 8vw, 4rem);
+}
+
+h2 {
+  margin-top: 2.5rem;
+  font-size: clamp(1.5rem, 5vw, 2rem);
+}
+
+a {
+  color: #146c94;
+}
+
+table {
+  width: 100%;
+  border-collapse: collapse;
+}
+
+th,
+td {
+  padding: 0.55rem 0.7rem;
+  border: 1px solid #cbd2d9;
+  text-align: left;
+}
+
+th {
+  color: #173f57;
+  background: #e7eef3;
+}
+
+.callout {
+  margin: 1.5rem 0;
+  padding: 1rem 1.1rem;
+  border-left: 0.3rem solid #1f6a8a;
+  border-radius: 0.2rem;
+  background: #eaf3f7;
+}
+
+.callout strong {
+  display: block;
+  margin-bottom: 0.25rem;
+  color: #174f69;
+}
+
+.callout-warning {
+  border-left-color: #9a3412;
+  background: #fff1eb;
+}
+
+.callout-warning strong {
+  color: #7c2d12;
+}
+
+.callout-tip {
+  border-left-color: #2f6b3d;
+  background: #edf7ef;
+}
+
+.callout-tip strong {
+  color: #24542f;
+}
+
+.manual-footer {
+  padding: 1.25rem;
+  color: #56616d;
+  text-align: center;
+  border-top: 1px solid #d8dde2;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    color: #e5e9ed;
+    background: #151a1e;
+  }
+
+  h1,
+  h2,
+  h3 {
+    color: #9bd3ee;
+  }
+
+  a {
+    color: #72c7ed;
+  }
+
+  th {
+    color: #d8eff9;
+    background: #233844;
+  }
+
+  th,
+  td {
+    border-color: #46515a;
+  }
+
+  .callout {
+    background: #19313d;
+  }
+
+  .callout-warning {
+    background: #3b241b;
+  }
+
+  .callout-tip {
+    background: #1b3423;
+  }
+
+  .manual-footer {
+    color: #aab4bd;
+    border-color: #384149;
+  }
+}
+
+@media (max-width: 40rem) {
+  :root {
+    font-size: 17px;
+  }
+
+  .manual-header {
+    align-items: flex-start;
+  }
+
+  .manual-content {
+    width: min(100% - 2rem, 48rem);
+    padding-top: 2rem;
+  }
+}
