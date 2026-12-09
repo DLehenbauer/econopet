@@ -1,9 +1,7 @@
 # EconoPET Manual Agent Instructions
 
 The Typst files in this directory are the future source of truth for both the
-printable PDF and the responsive HTML manual. The original Word and Markdown
-documents are migration inputs, not build inputs and not ongoing sources of
-truth.
+printable PDF and the responsive HTML manual.
 
 Keep chapter prose independent of its output target. Put differences between
 PDF and HTML in `theme/`.
@@ -49,9 +47,6 @@ The build produces:
 - `dist/site/index.html`
 - `dist/site/assets/manual.css`
 - `dist/site/downloads/manual.pdf`
-
-The build must remain independent of `site/mkdocs.yml` and the existing root
-`site` target until the migration is ready for cutover.
 
 ## Typst
 

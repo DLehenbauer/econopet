@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- SPDX-License-Identifier: CC0-1.0 -->
+<!-- https://github.com/dlehenbauer/econopet -->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 360 54" width="360" height="54" role="img" aria-label="Commodore">
+  <!-- Classic Commodore C= emblem -->
+  <g transform="translate(2, 3)">
+    <!-- Outer blue C ring with right opening -->
+    <path d="M 39.5 14.5 A 22 22 0 1 0 39.5 33.5 L 30.8 33.5 A 12.2 12.2 0 1 1 30.8 14.5 Z" fill="#172d74"/>
+    <!-- Upper blue pennant -->
+    <polygon points="27.5,14.5 47.0,14.5 42.5,22.2 27.5,22.2" fill="#172d74"/>
+    <!-- Lower red pennant -->
+    <polygon points="27.5,25.8 42.5,25.8 47.0,33.5 27.5,33.5" fill="#be3938"/>
+  </g>
+  <!-- Lowercase bold geometric 'commodore' wordmark -->
+  <text x="58" y="38" fill="#172d74" font-family="'DejaVu Sans', Helvetica, Arial, sans-serif" font-size="35" font-weight="700" letter-spacing="-0.6">commodore</text>
+</svg>

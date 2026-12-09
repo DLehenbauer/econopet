@@ -14,6 +14,14 @@ Run from the repository root:
 
 Generated files are written to `docs/manual.new/dist/`.
 
+## Preview
+
+Serve the generated HTML manual locally with Caddy (default port `8080`):
+
+```sh
+./docs/manual.new/scripts/serve.sh
+```
+
 ## Development
 
 Edit target-neutral prose in `content/`, reusable helpers in `components/`, and

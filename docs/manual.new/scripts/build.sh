@@ -19,12 +19,14 @@ mkdir -p "$SITE_DIR/downloads"
 # Compile the stable paged target first so PDF regressions fail independently.
 typst compile \
     --root "$PROJECT_DIR" \
+    --font-path "$PROJECT_DIR/assets/fonts" \
     "$MAIN" \
     "$DIST_DIR/manual.pdf"
 
 # Compile the experimental multi-page target and its static CSS asset.
 typst compile \
     --root "$PROJECT_DIR" \
+    --font-path "$PROJECT_DIR/assets/fonts" \
     --features html,bundle \
     --format bundle \
     "$MAIN" \
