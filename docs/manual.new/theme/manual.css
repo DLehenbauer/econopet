@@ -33,6 +33,22 @@
   font-display: swap;
 }
 
+@font-face {
+  font-family: "TeX Gyre Cursor";
+  src: url("fonts/texgyrecursor-regular.otf") format("opentype");
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "TeX Gyre Cursor";
+  src: url("fonts/texgyrecursor-bold.otf") format("opentype");
+  font-weight: 700;
+  font-style: normal;
+  font-display: swap;
+}
+
 :root {
   color-scheme: light dark;
   --cbm-blue: #172d74;
@@ -124,13 +140,15 @@ body {
   font-size: clamp(1.75rem, 5vw, 2.4rem);
   font-weight: 400;
   line-height: 1.15;
+  letter-spacing: 0;
   color: var(--ink);
 }
 
 .cover-subtitle {
-  margin: 0.25rem 0;
+  margin: 0.35rem 0;
   font-size: clamp(1.5rem, 4.5vw, 2.1rem);
   font-weight: 400;
+  letter-spacing: 0;
   color: var(--cbm-blue);
 }
 
@@ -146,7 +164,7 @@ body {
   height: auto;
 }
 
-/* Publication info / title page */
+/* Publication info */
 .publication-info {
   margin: 2rem 0;
   padding: 1.25rem;
@@ -163,7 +181,7 @@ body {
   margin: 0.2rem 0;
 }
 
-/* Warranty disclaimer */
+/* Optional warranty disclaimer */
 .disclaimer {
   margin: 2rem 0;
   padding: 1.25rem 1.5rem;
@@ -173,13 +191,21 @@ body {
 
 .disclaimer-heading {
   text-align: center;
-  font-size: 1.05rem;
+  font-size: 1.15rem;
   font-weight: 700;
-  letter-spacing: 0.04em;
-  margin: 0 0 0.75rem;
+  letter-spacing: 0.045em;
+  margin: 0 0 1rem;
 }
 
-/* Table of contents */
+.disclaimer-body p:first-child {
+  margin-top: 0;
+}
+
+.disclaimer-body p:last-child {
+  margin-bottom: 0;
+}
+
+/* Auto-generated Table of Contents, Illustrations, and Tables */
 .toc-section {
   margin: 2rem 0;
   padding-bottom: 1.5rem;
@@ -190,34 +216,29 @@ body {
   text-align: center;
   font-size: 1.15rem;
   font-weight: 700;
-  letter-spacing: 0.04em;
+  letter-spacing: 0.045em;
   margin: 1.5rem 0 0.75rem;
 }
 
-.toc-list {
-  list-style: none;
-  padding: 0;
+.toc-section nav ol {
+  padding-left: 0;
   margin: 0;
 }
 
-.toc-item {
-  margin: 0.3rem 0;
+.toc-section nav ol ol {
+  padding-left: 1.35rem;
 }
 
-.toc-item-chapter {
-  margin-top: 0.85rem;
+.toc-section nav li {
+  margin: 0.28rem 0;
+}
+
+.toc-section nav > ol > li > div {
+  margin-top: 0.75rem;
   font-weight: 700;
 }
 
-.toc-item-sub {
-  padding-left: 1.25rem;
-}
-
-.toc-item-sub2 {
-  padding-left: 2.5rem;
-}
-
-/* Chapter & section headings */
+/* Heading hierarchy: h1 = cover, h2 = chapter, h3 = section, h4 = subsection */
 .chapter-header {
   text-align: center;
   margin: 3rem 0 1.75rem;
@@ -226,38 +247,38 @@ body {
 }
 
 .chapter-number {
-  margin: 0 0 0.9rem;
-  font-size: clamp(1.35rem, 4vw, 1.65rem);
+  margin: 0 0 0.8rem;
+  font-size: clamp(1.35rem, 4vw, 1.6rem);
   font-weight: 700;
-  letter-spacing: 0.05em;
+  letter-spacing: 0.045em;
   color: var(--ink);
 }
 
 .chapter-title {
   margin: 0;
-  font-size: clamp(1.45rem, 4.5vw, 1.8rem);
+  font-size: clamp(1.4rem, 4.5vw, 1.7rem);
   font-weight: 700;
   letter-spacing: 0.045em;
   text-transform: uppercase;
   color: var(--ink);
 }
 
-h2 {
+.section-heading {
   margin-top: 2rem;
   margin-bottom: 0.9rem;
-  font-size: 1.25rem;
+  font-size: 1.2rem;
   font-weight: 700;
-  letter-spacing: 0.055em;
+  letter-spacing: 0.045em;
   text-transform: uppercase;
   color: var(--ink);
 }
 
-h3 {
+.subsection-heading {
   margin-top: 1.6rem;
   margin-bottom: 0.85rem;
-  font-size: 1.15rem;
+  font-size: 1.1rem;
   font-weight: 700;
-  letter-spacing: 0.04em;
+  letter-spacing: 0.045em;
   color: var(--ink);
 }
 
@@ -270,47 +291,63 @@ a:hover {
   text-decoration: underline;
 }
 
-/* Semantic item lists (compact, indented) and procedure steps (flush-left, double-spaced) */
-.item-list {
+/* Native tight (compact indented) vs loose (flush-left double-spaced) numbered lists */
+.list-compact ol {
   margin: 0.75rem 0 1.1rem;
-  padding-left: 2rem;
+  padding-left: 2.2rem;
 }
 
-.item-list li {
+.list-compact li {
   margin: 0.25rem 0;
 }
 
-.steps-list {
+.list-loose ol {
   margin: 1rem 0 1.25rem;
   padding-left: 1.35rem;
 }
 
-.steps-list li {
-  margin: 0.9rem 0;
+.list-loose li {
+  margin: 0.95rem 0;
+}
+
+/* Native term lists (e.g. Chapter overview) */
+dl {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: 0.65rem 1.25rem;
+  margin: 1.1rem 0 1.25rem 1.25rem;
+}
+
+dt {
+  font-weight: 400;
+  white-space: nowrap;
+}
+
+dd {
+  margin: 0;
 }
 
 /* Classic Commodore boxed WARNING / NOTE callouts */
 .callout {
   margin: 1.35rem auto;
   max-width: 40rem;
-  padding: 0.7rem 1.1rem;
+  padding: 0.7rem 1.15rem;
   border: 1.5px solid var(--border);
   background: var(--surface);
 }
 
 .callout-title {
-  display: block;
   text-align: center;
   font-weight: 700;
-  letter-spacing: 0.04em;
-  margin-bottom: 0.15rem;
+  letter-spacing: 0.045em;
+  margin-bottom: 0.35rem;
 }
 
-.callout p:first-of-type {
+.callout-body p:first-child {
   margin-top: 0;
 }
 
-.callout p:last-child {
+.callout-body p:last-child {
   margin-bottom: 0;
 }
 
@@ -322,13 +359,13 @@ a:hover {
   color: var(--cbm-red);
 }
 
-/* Figures */
-.manual-figure {
+/* Native figures and code listings */
+figure {
   margin: 2rem auto;
   text-align: center;
 }
 
-.manual-figure img {
+figure img {
   max-width: 100%;
   height: auto;
   background: #ffffff;
@@ -336,48 +373,23 @@ a:hover {
   border-radius: 0.2rem;
 }
 
-.manual-figure figcaption {
-  margin-top: 0.75rem;
+figcaption {
+  margin: 0.75rem 0;
   font-weight: 700;
   font-size: 0.98rem;
 }
 
-/* Chapter overview table / key-value lists */
-.chapter-overview {
-  margin: 1rem 0 1rem 1.25rem;
-  border-collapse: collapse;
-}
-
-.chapter-overview td {
-  padding: 0.35rem 0.75rem 0.35rem 0;
-  vertical-align: top;
-}
-
-.chapter-overview td:first-child {
-  white-space: nowrap;
-}
-
-/* Assembly listing (Table 3-1) */
-.asm-table-block {
-  margin: 2rem 0;
-}
-
-.asm-table-title {
-  text-align: center;
-  font-weight: 700;
-  font-size: 1rem;
-  margin: 0 0 0.75rem;
-}
-
-.asm-listing {
+pre {
+  text-align: left;
   overflow-x: auto;
   padding: 1rem 1.25rem;
   background: var(--surface);
   border: 1px solid var(--border-subtle);
   border-radius: 0.25rem;
-  font-family: "DejaVu Sans Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-family: "TeX Gyre Cursor", "DejaVu Sans Mono", ui-monospace, monospace;
   font-size: 0.85rem;
   line-height: 1.45;
+  letter-spacing: 0;
   margin: 0;
 }
 
@@ -445,5 +457,10 @@ a:hover {
 
   .cover-title-block {
     align-self: stretch;
+  }
+
+  dl {
+    grid-template-columns: 1fr;
+    margin-left: 0;
   }
 }

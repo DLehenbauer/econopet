@@ -1,53 +1,10 @@
 // SPDX-License-Identifier: CC0-1.0
 // https://github.com/dlehenbauer/econopet
 
-// State tracking the active chapter-page prefix (e.g. "1", "2", "3", "roman", or none).
+#import "tokens.typ": cbm-tokens
+
+// Tracks the active page-number prefix: none (unnumbered), "roman", or chapter number.
 #let page-prefix = state("page-prefix", none)
-
-// Commodore brand palette sampled from the original 1981 manual cover.
-#let cbm-blue = rgb("#172d74")
-#let cbm-red = rgb("#be3938")
-#let cbm-ink = rgb("#111111")
-
-// Reusable typography and spacing tokens for the 1981 Commodore manual style.
-#let cbm-style = (
-  font: ("TeX Gyre Heros", "DejaVu Sans"),
-  mono-font: "DejaVu Sans Mono",
-  page-margin: (top: 0.9in, bottom: 0.9in, left: 1.2in, right: 1.2in),
-  body-size: 10.2pt,
-  body-stroke: 0.16pt,
-  body-tracking: 0.015em,
-  body-word-spacing: 106%,
-  body-leading: 0.54em,
-  par-spacing: 1.35em,
-  footer-size: 9.5pt,
-  cover-title-size: 36pt,
-  cover-subtitle-size: 34pt,
-  title-page-size: 35pt,
-  title-page-subtitle-size: 30pt,
-  title-meta-size: 11pt,
-  chapter-num-size: 18pt,
-  chapter-num-tracking: 0.05em,
-  chapter-title-size: 18.5pt,
-  chapter-title-tracking: 0.045em,
-  h2-size: 14.5pt,
-  h2-tracking: 0.055em,
-  h3-size: 13.5pt,
-  h3-tracking: 0.04em,
-  toc-title-size: 18pt,
-  toc-section-size: 15pt,
-  toc-header-size: 11pt,
-  toc-entry-size: 10.2pt,
-  toc-dot-gap: 2.2pt,
-  caption-size: 12pt,
-  heading-below: 1.35em,
-  disclaimer-below: 1.85em,
-  list-item-indent: 0.25in,
-  list-item-spacing: 0.48em,
-  steps-spacing: 1.25em,
-  rule-stroke: 0.85pt,
-  box-stroke: 0.75pt,
-)
 
 // Formats the centered footer page number for the active manual section.
 #let format-page-footer() = context {
@@ -56,13 +13,13 @@
   if prefix == none {
     none
   } else if prefix == "roman" {
-    align(center, text(size: cbm-style.footer-size, numbering("i", n)))
+    align(center, text(size: 9.5pt, numbering("i", n)))
   } else {
-    align(center, text(size: cbm-style.footer-size, prefix + "-" + str(n)))
+    align(center, text(size: 9.5pt, prefix + "-" + str(n)))
   }
 }
 
-// Formats a target location's chapter-page label for TOC and list entries.
+// Formats a referenced element's chapter-page label (e.g. "1-1", "3-6") for outlines.
 #let format-ref-page(loc) = {
   let prefix = page-prefix.at(loc)
   let n = counter(page).at(loc).first()
@@ -75,73 +32,442 @@
   }
 }
 
-// Applies the classic 1981 Commodore manual layout for paged PDF output.
-#let pdf-manual(body) = {
+// Computes chapter-scoped figure and table numbering ("1-1", "2-1", "3-2").
+#let chapter-item-number(n) = {
+  let ch = counter(heading).get().first()
+  str(ch) + "-" + str(n)
+}
+
+// Renders the shared top-right ruled title block for the cover and inner title page.
+#let ruled-title-block(
+  title-lines,
+  subtitle,
+  rule-color: cbm-tokens.ink,
+  subtitle-color: cbm-tokens.ink,
+  part-number: none,
+) = context {
+  let title-widths = title-lines.map(l => measure(
+    text(size: cbm-tokens.display-size, tracking: 0em, l),
+  ).width)
+  let rule-width = calc.max(..title-widths) + 8pt
+
+  align(right, block(width: rule-width, {
+    set par(leading: 0.25em, spacing: 0pt)
+    set text(tracking: 0em)
+    line(length: 100%, stroke: cbm-tokens.rule-stroke + rule-color)
+    v(9pt)
+    block(
+      above: 0pt,
+      below: 6pt,
+      text(
+        size: cbm-tokens.display-size,
+        weight: 400,
+        fill: cbm-tokens.ink,
+        top-edge: "cap-height",
+        bottom-edge: "descender",
+        title-lines.join(linebreak()),
+      ),
+    )
+    line(length: 100%, stroke: cbm-tokens.rule-stroke + rule-color)
+    v(15pt)
+    block(
+      above: 0pt,
+      below: 14pt,
+      text(
+        size: cbm-tokens.display-size - 4pt,
+        weight: 400,
+        fill: subtitle-color,
+        top-edge: "cap-height",
+        bottom-edge: "baseline",
+        subtitle,
+      ),
+    )
+    line(length: 100%, stroke: cbm-tokens.rule-stroke + rule-color)
+    if part-number != none {
+      v(7.5pt)
+      block(
+        above: 0pt,
+        below: 7.5pt,
+        text(
+          size: 11pt,
+          top-edge: "cap-height",
+          bottom-edge: "baseline",
+          part-number,
+        ),
+      )
+      line(length: 100%, stroke: cbm-tokens.rule-stroke + rule-color)
+    }
+  }))
+}
+
+// Renders the front cover page from document metadata.
+#let pdf-cover(meta) = {
+  page-prefix.update(none)
+  v(-0.55in)
+  ruled-title-block(
+    meta.title-lines,
+    meta.subtitle,
+    rule-color: cbm-tokens.red,
+    subtitle-color: cbm-tokens.blue,
+  )
+  if meta.cover-photo != none {
+    v(1fr)
+    align(center, image("/" + meta.cover-photo, width: 78%))
+  }
+  if meta.logo != none {
+    v(1fr)
+    align(center, image("/" + meta.logo, width: 44%))
+  }
+  v(0.2in)
+  pagebreak()
+}
+
+// Renders the monochrome inner title page from document metadata.
+#let pdf-title-page(meta) = {
+  page-prefix.update(none)
+  v(-0.4in)
+  ruled-title-block(
+    meta.title-lines,
+    meta.subtitle,
+    rule-color: cbm-tokens.ink,
+    subtitle-color: cbm-tokens.ink,
+    part-number: meta.part-number,
+  )
+  if meta.date != none {
+    v(1.15fr)
+    align(center, text(size: 11pt, meta.date))
+  }
+  if meta.publisher != none or meta.address.len() > 0 {
+    v(1.45fr)
+    align(center, {
+      set par(leading: 0.42em, spacing: 0pt)
+      if meta.publisher != none {
+        text(size: 11pt, weight: 700, upper(meta.publisher))
+        linebreak()
+      }
+      if meta.address.len() > 0 {
+        text(size: 10.5pt, meta.address.join(linebreak()))
+      }
+    })
+  }
+  v(0.25in)
+  pagebreak()
+}
+
+// Renders the optional disclaimer page with Roman numbering (page ii).
+#let pdf-disclaimer(meta) = {
+  if meta.disclaimer != none {
+    page-prefix.update("roman")
+    counter(page).update(2)
+    v(1.25in)
+    block(
+      width: 100%,
+      above: 0pt,
+      below: 1.85em,
+      align(center, text(
+        size: cbm-tokens.h2-size,
+        weight: 700,
+        tracking: cbm-tokens.heading-tracking,
+        upper(meta.disclaimer.title),
+      )),
+    )
+    block(width: 100%, above: 0pt, meta.disclaimer.body)
+    pagebreak()
+  }
+}
+
+// Renders auto-generated Table of Contents, Illustrations, and Tables (page iii).
+#let pdf-outlines(meta) = {
+  if meta.disclaimer == none {
+    page-prefix.update("roman")
+    counter(page).update(2)
+  }
+
+  // Table of Contents built from native headings (levels 1-3).
+  block(
+    width: 100%,
+    above: 0pt,
+    below: 0.9em,
+    align(center, text(
+      size: cbm-tokens.chapter-size,
+      weight: 700,
+      tracking: cbm-tokens.heading-tracking,
+      "TABLE OF CONTENTS",
+    )),
+  )
+  align(right, text(size: 10.5pt, weight: 700, "Page No."))
+  v(0.5em)
+
+  {
+    show outline.entry: it => context {
+      let loc = it.element.location()
+      let target-loc = if it.level == 1 {
+        let ch = counter(heading).at(loc).first()
+        let starts = query(metadata.where(value: (kind: "chapter-start", ch: ch)))
+        if starts.len() > 0 { starts.first().location() } else { loc }
+      } else {
+        loc
+      }
+      let pg = format-ref-page(target-loc)
+      let pad-left = if it.level == 1 { 0pt } else if it.level == 2 { 0.25in } else { 0.5in }
+      let top-gap = if it.level == 1 { 1.15em } else { 0.42em }
+      let label-text = if it.level == 1 {
+        let ch-roman = numbering("I", counter(heading).at(loc).first())
+        strong("Chapter " + ch-roman + ": " + it.element.body)
+      } else {
+        it.element.body
+      }
+      v(top-gap, weak: true)
+      block(width: 100%, spacing: 0pt, {
+        h(pad-left)
+        link(target-loc, label-text)
+        h(0.4em)
+        box(width: 1fr, repeat(gap: cbm-tokens.toc-dot-gap, [.]))
+        h(0.4em)
+        link(target-loc, pg)
+      })
+    }
+    outline(title: none, depth: 3)
+  }
+
+  // Illustrations list built from native image figures.
+  context if query(figure.where(kind: image)).len() > 0 {
+    v(1.9em)
+    block(
+      width: 100%,
+      above: 0pt,
+      below: 0.6em,
+      align(center, text(
+        size: cbm-tokens.h2-size,
+        weight: 700,
+        tracking: cbm-tokens.heading-tracking,
+        "ILLUSTRATIONS",
+      )),
+    )
+    box(width: 0.75in, align(center, text(size: 10.5pt, weight: 700, "Figure")))
+    v(0.35em)
+    show outline.entry: it => {
+      let loc = it.element.location()
+      let pg = format-ref-page(loc)
+      let ch = counter(heading).at(loc).first()
+      let num = counter(figure.where(kind: image)).at(loc).first()
+      block(width: 100%, spacing: 0.42em, {
+        box(width: 0.75in, align(center, link(loc, str(ch) + "-" + str(num))))
+        h(0.3in)
+        link(loc, it.element.caption.body)
+        h(0.4em)
+        box(width: 1fr, repeat(gap: cbm-tokens.toc-dot-gap, [.]))
+        h(0.4em)
+        link(loc, pg)
+      })
+    }
+    outline(title: none, target: figure.where(kind: image))
+  }
+
+  // Tables list built from native table figures.
+  context if query(figure.where(kind: table)).len() > 0 {
+    v(1.9em)
+    block(
+      width: 100%,
+      above: 0pt,
+      below: 0.6em,
+      align(center, text(
+        size: cbm-tokens.h2-size,
+        weight: 700,
+        tracking: cbm-tokens.heading-tracking,
+        "TABLES",
+      )),
+    )
+    box(width: 0.75in, align(center, text(size: 10.5pt, weight: 700, "Table")))
+    v(0.35em)
+    show outline.entry: it => {
+      let loc = it.element.location()
+      let pg = format-ref-page(loc)
+      let ch = counter(heading).at(loc).first()
+      let num = counter(figure.where(kind: table)).at(loc).first()
+      block(width: 100%, spacing: 0.42em, {
+        box(width: 0.75in, align(center, link(loc, str(ch) + "-" + str(num))))
+        h(0.3in)
+        link(loc, it.element.caption.body)
+        h(0.4em)
+        box(width: 1fr, repeat(gap: cbm-tokens.toc-dot-gap, [.]))
+        h(0.4em)
+        link(loc, pg)
+      })
+    }
+    outline(title: none, target: figure.where(kind: table))
+  }
+}
+
+// Renders the back cover with lower-right logo and publisher address.
+#let pdf-back-cover(meta) = {
+  if meta.logo != none or meta.publisher != none {
+    pagebreak()
+    page-prefix.update(none)
+    v(1fr)
+    align(right, block(width: 46%, {
+      if meta.logo != none {
+        align(left, image("/" + meta.logo, width: 80%))
+        v(0.45em)
+      }
+      pad(left: 0.42in, {
+        set par(leading: 0.35em)
+        text(size: 8.5pt, fill: cbm-tokens.muted, {
+          if meta.publisher != none {
+            meta.publisher
+            linebreak()
+          }
+          meta.back-address.join(linebreak())
+        })
+      })
+    }))
+    v(0.35in)
+  }
+}
+
+// Applies the 1981 Commodore manual layout for paged PDF output.
+#let render-pdf(meta, body) = {
   set document(
-    title: "CBM Expansion Memory Board User's Guide",
-    author: "Commodore Business Machines, Inc.",
+    title: meta.title + " " + meta.subtitle,
+    author: if meta.publisher != none { meta.publisher } else { "" },
   )
   set page(
     paper: "us-letter",
-    margin: cbm-style.page-margin,
+    margin: cbm-tokens.margin,
     footer: format-page-footer(),
     footer-descent: 0.35in,
   )
   set text(
-    font: cbm-style.font,
-    size: cbm-style.body-size,
-    fill: cbm-ink,
-    stroke: cbm-style.body-stroke + cbm-ink,
-    tracking: cbm-style.body-tracking,
-    spacing: cbm-style.body-word-spacing,
+    font: cbm-tokens.font,
+    size: cbm-tokens.body-size,
+    fill: cbm-tokens.ink,
+    tracking: 0.012em,
     lang: "en",
   )
-  // Bold text already matches original ink weight without synthetic stroke gain.
-  show strong: set text(stroke: none)
   set par(
-    leading: cbm-style.body-leading,
-    spacing: cbm-style.par-spacing,
+    leading: cbm-tokens.body-leading,
+    spacing: cbm-tokens.par-spacing,
     justify: false,
   )
-  set enum(
-    indent: cbm-style.list-item-indent,
+
+  // Two native numbered list styles driven by Typst tight vs loose list syntax:
+  // tight (+ without blank lines) = compact indented item list;
+  // loose (+ with blank lines) = flush-left double-spaced procedures/references.
+  show enum.where(tight: true): set enum(
+    indent: 0.25in,
     body-indent: 0.55em,
-    spacing: cbm-style.list-item-spacing,
+    spacing: 0.48em,
+  )
+  show enum.where(tight: false): set enum(
+    indent: 0pt,
+    body-indent: 0.55em,
+    spacing: 1.25em,
   )
 
-  // Level 2 headings are bold uppercase major section titles with a blank line below.
+  // Native term lists (/ Term: description) render as indented two-column summaries.
+  show terms: it => {
+    v(cbm-tokens.par-spacing, weak: true)
+    pad(left: 0.4in, grid(
+      columns: (0.9in, 1fr),
+      column-gutter: 0.25in,
+      row-gutter: 0.95em,
+      ..it.children.map(item => (item.term, item.description)).flatten(),
+    ))
+    v(0.6em, weak: true)
+  }
+
+  // Fenced code blocks use the bundled TeX Gyre Cursor monospace typeface.
+  show raw.where(block: true): it => block(
+    width: 100%,
+    text(font: cbm-tokens.mono-font, size: 8.5pt, tracking: 0em, {
+      set par(leading: 0.44em)
+      it
+    }),
+  )
+
+  // Number chapters with Roman numerals; subsections remain unnumbered like the 1981 manual.
+  set heading(numbering: (..nums) => {
+    let arr = nums.pos()
+    if arr.len() == 1 { numbering("I", arr.first()) }
+  })
+
+  // Level 1 headings start a new chapter page, reset per-chapter counters, and draw the banner.
+  show heading.where(level: 1): it => {
+    pagebreak(weak: true)
+    counter(figure.where(kind: image)).update(0)
+    counter(figure.where(kind: table)).update(0)
+    context {
+      let ch = counter(heading).get().first()
+      page-prefix.update(str(ch))
+    }
+    counter(page).update(1)
+    context metadata((kind: "chapter-start", ch: counter(heading).get().first()))
+    block(width: 100%, above: 0.05in, below: 28pt, {
+      set par(spacing: 0pt)
+      block(
+        width: 100%,
+        above: 0pt,
+        below: 22pt,
+        align(center, text(
+          size: cbm-tokens.chapter-size,
+          weight: 700,
+          tracking: cbm-tokens.heading-tracking,
+          context "Chapter " + counter(heading).display("I"),
+        )),
+      )
+      align(center, text(
+        size: cbm-tokens.chapter-size,
+        weight: 700,
+        tracking: cbm-tokens.heading-tracking,
+        upper(it.body),
+      ))
+    })
+  }
+
+  // Level 2 headings are bold uppercase major sections with a blank line below.
   show heading.where(level: 2): it => {
     v(2.0em, weak: true)
     block(
       sticky: true,
-      below: cbm-style.heading-below,
+      below: 1.35em,
       text(
-        size: cbm-style.h2-size,
+        size: cbm-tokens.h2-size,
         weight: 700,
-        stroke: none,
-        tracking: cbm-style.h2-tracking,
+        tracking: cbm-tokens.heading-tracking,
         upper(it.body),
       ),
     )
   }
 
-  // Level 3 headings are bold title-case subsection titles with a blank line below.
+  // Level 3 headings are bold title-case subsections with a blank line below.
   show heading.where(level: 3): it => {
     v(1.75em, weak: true)
     block(
       sticky: true,
-      below: cbm-style.heading-below,
+      below: 1.35em,
       text(
-        size: cbm-style.h3-size,
+        size: cbm-tokens.h3-size,
         weight: 700,
-        stroke: none,
-        tracking: cbm-style.h3-tracking,
+        tracking: cbm-tokens.heading-tracking,
         it.body,
       ),
     )
   }
 
-  show link: it => it
+  // Chapter-scoped figure and table numbering ("Figure 1-1.", "Table 3-1.").
+  set figure(numbering: chapter-item-number)
+  set figure.caption(separator: ". ")
+  show figure.caption: set text(size: 11.5pt, weight: 700)
+  show figure.where(kind: image): set figure(gap: 1.1em)
+  show figure.where(kind: table): set figure.caption(position: top)
+  show figure.where(kind: table): set block(breakable: true)
+  show figure.where(kind: table): set align(left)
 
+  pdf-cover(meta)
+  pdf-title-page(meta)
+  pdf-disclaimer(meta)
+  pdf-outlines(meta)
   body
+  pdf-back-cover(meta)
 }
+

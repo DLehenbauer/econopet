@@ -1,61 +1,39 @@
 // SPDX-License-Identifier: CC0-1.0
 // https://github.com/dlehenbauer/econopet
 
-#import "theme/html.typ": html-page
-#import "theme/pdf.typ": pdf-manual
+#import "theme/cbm.typ": cbm-manual
 
-// Shared target-neutral manual content rendered to both PDF and HTML.
-#let manual-content = {
-  include "content/front-matter.typ"
-  include "content/chapter-1.typ"
-  include "content/chapter-2.typ"
-  include "content/chapter-3.typ"
-  include "content/back-matter.typ"
-}
-
-// Static image assets copied into the HTML bundle alongside manual.css.
-#let bundle-images = (
-  "cbm-8032-cover.png",
-  "commodore-logo.svg",
-  "expansion-memory-board.png",
-  "expansion-board-installation.png",
-  "expansion-memory-mapping.svg",
-  "expansion-memory-control-register.svg",
+#show: cbm-manual.with(
+  title: "CBM Expansion Memory Board",
+  title-lines: ("CBM Expansion", "Memory Board"),
+  subtitle: "User's Guide",
+  description: "Commodore CBM 8032 64K Expansion Memory Board User's Guide (Part Number 324008)",
+  part-number: "Part Number 324008",
+  date: "June 1981",
+  publisher: "Commodore Business Machines, Inc.",
+  address: ("3330 Scott Blvd.", "Santa Clara, Ca. 95051"),
+  back-address: ("3330 Scott Boulevard", "Santa Clara, California 95051"),
+  cover-photo: "assets/images/cbm-8032-cover.png",
+  cover-photo-alt: "Commodore CBM 8032 computer",
+  logo: "assets/images/commodore-logo.svg",
+  logo-alt: "Commodore",
+  disclaimer: (
+    title: "Warranty Disclaimer",
+    body: [
+      The computer program supplied in this manual is provided to you, their
+      user, with no warranty of any kind. Although due care has been taken to
+      ensure the correct operation of this program, no representation is made
+      about its fitness for any particular use or about the accuracy of its
+      results. Commodore Business Machines, Inc., its distributors, retailers,
+      and agents thus assume no responsibility and accept no consequential,
+      incidental, or other liability arising from the use of this program. Some
+      states do not allow the exclusion or limitation or implied warranties or
+      liability for incidental or consequential damages, so the above
+      limitations may not apply to you.
+    ],
+  ),
 )
 
-// Static font assets copied into the HTML bundle for matching typography.
-#let bundle-fonts = (
-  "texgyreheros-regular.otf",
-  "texgyreheros-bold.otf",
-  "texgyreheros-italic.otf",
-  "texgyreheros-bolditalic.otf",
-)
-
-#context if target() == "paged" {
-  show: pdf-manual
-  manual-content
-} else if target() == "bundle" {
-  html-page(
-    title: "CBM Expansion Memory Board User's Guide",
-    description: "Commodore CBM 8032 64K Expansion Memory Board User's Guide (Part Number 324008)",
-    manual-content,
-  )
-  asset(
-    "assets/manual.css",
-    read("theme/manual.css", encoding: none),
-  )
-  for name in bundle-images {
-    asset(
-      "assets/images/" + name,
-      read("assets/images/" + name, encoding: none),
-    )
-  }
-  for name in bundle-fonts {
-    asset(
-      "assets/fonts/" + name,
-      read("assets/fonts/" + name, encoding: none),
-    )
-  }
-} else {
-  panic("main.typ only supports PDF and bundle output")
-}
+#include "content/chapter-1.typ"
+#include "content/chapter-2.typ"
+#include "content/chapter-3.typ"

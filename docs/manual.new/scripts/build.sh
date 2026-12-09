@@ -32,7 +32,9 @@ typst compile \
     "$MAIN" \
     "$SITE_DIR"
 
-# Make the PDF available from the generated HTML site's download link.
+# Make the PDF and static image assets available from the generated HTML site.
 cp "$DIST_DIR/manual.pdf" "$SITE_DIR/downloads/manual.pdf"
+mkdir -p "$SITE_DIR/assets/images"
+find "$PROJECT_DIR/assets/images" -maxdepth 1 -type f ! -name '.gitkeep' -exec cp {} "$SITE_DIR/assets/images/" \;
 
 printf 'Manual built in %s\n' "$DIST_DIR"

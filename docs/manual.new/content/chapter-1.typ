@@ -1,31 +1,7 @@
 // SPDX-License-Identifier: CC0-1.0
 // https://github.com/dlehenbauer/econopet
 
-#import "../components/manual.typ": (
-  chapter-header,
-  chapter-overview,
-  item-list,
-  manual-figure,
-  pdf-pagebreak,
-  set-section-page,
-  steps,
-)
-
-#set-section-page("1", number: 0)
-
-#manual-figure(
-  "1-1",
-  "64-k Expansion Memory Board",
-  "expansion-memory-board.png",
-  alt: "64-k Expansion Memory Board with ribbon cable, 40-pin DIP connector, and power leads",
-  id: "fig-1-1",
-  width: 68%,
-  full-page: true,
-)
-
-#pdf-pagebreak()
-
-#chapter-header("I", "General Description", id: "ch-1")
+= General Description <ch-1>
 
 == Introduction <ch-1-intro>
 
@@ -47,25 +23,30 @@ The Expansion Memory Board was designed to be used by programmers that are
 familiar with the internal software operations of the CBM 8032.
 
 This manual contains installation and operating instructions for the Expansion
-Memory Board (see #link(<fig-1-1>)[Figure 1-1]). The manual is organized as
-follows:
+Memory Board (see @fig-1-1). The manual is organized as follows:
 
-#chapter-overview((
-  ("Chapter 1.", [Contains a general description of the board, lists its contents and provides unpacking instructions.]),
-  ("Chapter 2.", [Contains detailed installation instructions for the Expansion Memory Board.]),
-  ("Chapter 3.", [Contains operating and programming information, and sample programs for the expansion memory.]),
-))
+/ Chapter 1.: Contains a general description of the board, lists its contents
+  and provides unpacking instructions.
+/ Chapter 2.: Contains detailed installation instructions for the Expansion
+  Memory Board.
+/ Chapter 3.: Contains operating and programming information, and sample
+  programs for the expansion memory.
 
-#pdf-pagebreak()
+#figure(
+  image(
+    "/assets/images/expansion-memory-board.png",
+    alt: "64-k Expansion Memory Board with ribbon cable, 40-pin DIP connector, and power leads",
+    width: 66%,
+  ),
+  caption: [64-k Expansion Memory Board],
+) <fig-1-1>
 
 == Package Contents <ch-1-package>
 
 The Expansion Memory Board consists of the following items:
 
-#item-list(
-  [An Expansion Memory Board, part number 8032099],
-  [User's Guide, part number 324008],
-)
++ An Expansion Memory Board, part number 8032099
++ User's Guide, part number 324008
 
 == Unpacking/Packing Instructions <ch-1-unpacking>
 
@@ -88,9 +69,9 @@ item. Pack the item in the original packing material if available.
 The following documents contain information relative to the Expansion Memory
 Board:
 
-#steps(
-  [Commodore Business Computer User's Guide, Series 8000, part number 320894.],
-  [User's Reference Manual, Commodore BASIC Version 4.0, part number 321604.],
-  [MCS6500 Microcomputer Family Hardware Manual, MOS Technology, Inc., part
-  number 6500-10A.],
-)
++ Commodore Business Computer User's Guide, Series 8000, part number 320894.
+
++ User's Reference Manual, Commodore BASIC Version 4.0, part number 321604.
+
++ MCS6500 Microcomputer Family Hardware Manual, MOS Technology, Inc., part
+  number 6500-10A.
