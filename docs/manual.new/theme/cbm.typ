@@ -1,15 +1,23 @@
 // SPDX-License-Identifier: CC0-1.0
 // https://github.com/dlehenbauer/econopet
 
+#import "common.typ": is-appendix
 #import "html.typ": render-html
 #import "pdf.typ": render-pdf
 #import "tokens.typ": cbm-tokens
 
+// Switches subsequent level-1 headings to lettered Appendices (Appendix A, A-1, Figure A-1).
+#let appendix(body) = {
+  is-appendix.update(true)
+  counter(heading).update(0)
+  set heading(supplement: [Appendix])
+  body
+}
+
 // Renders a manual in the 1981 Commodore style as either a paged PDF or an HTML bundle.
-// Pass document metadata once; all PDF and HTML chrome is generated from this dictionary.
+// Pass document metadata once; use "\n" in title to control cover line breaks.
 #let cbm-manual(
   title: "",
-  title-lines: none,
   subtitle: "",
   description: none,
   part-number: none,
@@ -27,11 +35,16 @@
   assert.eq(type(title), str, message: "title must be a string")
   assert.eq(type(subtitle), str, message: "subtitle must be a string")
 
+  let title-lines = title.split("\n")
+  let flat-title = title-lines.join(" ")
+  let full-title = if subtitle != "" { flat-title + " " + subtitle } else { flat-title }
+
   let meta = (
-    title: title,
-    title-lines: if title-lines != none { title-lines } else { (title,) },
+    title: flat-title,
+    title-lines: title-lines,
     subtitle: subtitle,
-    description: if description != none { description } else { title + " " + subtitle },
+    full-title: full-title,
+    description: if description != none { description } else { full-title },
     part-number: part-number,
     date: date,
     publisher: publisher,

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: CC0-1.0
 // https://github.com/dlehenbauer/econopet
 
-#import "../components/manual.typ": callout
+#import "../components/manual.typ": note, warning
 
 = Installation <ch-2>
 
@@ -23,7 +23,7 @@ The following tools are required to install the Expansion Memory Board:
 Referring to @fig-2-1, use the following procedure to install the Expansion
 Memory Board:
 
-#callout(kind: "warning")[
+#warning[
   Turn power OFF at the CBM 8032 and ALL peripherals by removing the power
   cords from the power outlets. Failure to heed this warning may result in
   death or injury to personnel.
@@ -42,7 +42,7 @@ Memory Board:
   the connector is inserted so that the cable runs toward the front of the
   computer.
 
-  #callout(kind: "note")[
+  #note[
     Pin 8 of the logic-cable DIP connector (which connects to the UB14
     6502-microprocessor socket) is intentionally cut off.
   ]
@@ -54,7 +54,7 @@ Memory Board:
 + Position the Expansion Memory Board in the CBM 8032 using the four mounting
   brackets on the Expansion Memory Board. See @fig-2-1 for placement.
 
-  #callout(kind: "note")[
+  #note[
     The left-hand mounting brackets fit over the inside edge of the heatsink.
     The right-hand mounting brackets fit over the right-hand edge of the CBM
     8032 case.

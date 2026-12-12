@@ -1,6 +1,13 @@
 // SPDX-License-Identifier: CC0-1.0
 // https://github.com/dlehenbauer/econopet
 
+#import "common.typ": (
+  chapter-heading-numbering,
+  chapter-item-number,
+  normalize-html-path,
+  section-banner-at,
+)
+
 // Theme font files copied into the HTML bundle alongside manual.css.
 #let theme-fonts = (
   "texgyreheros-regular.otf",
@@ -11,25 +18,9 @@
   "texgyrecursor-bold.otf",
 )
 
-// Computes chapter-scoped figure and table numbering ("1-1", "2-1", "3-2").
-#let chapter-item-number(n) = {
-  let ch = counter(heading).get().first()
-  str(ch) + "-" + str(n)
-}
-
-// Strips an optional leading "/" from root-relative Typst image paths for HTML src.
-#let html-asset-path(src) = {
-  if type(src) == str and src.starts-with("/") {
-    src.slice(1)
-  } else {
-    src
-  }
-}
-
 // Emits the responsive HTML bundle and its static theme assets (CSS and fonts).
 #let render-html(meta, body) = {
-  let full-title = meta.title + " " + meta.subtitle
-  let footer-parts = (full-title,)
+  let full-title = meta.full-title
   let meta-paren = ()
   if meta.part-number != none { meta-paren.push(meta.part-number) }
   if meta.date != none { meta-paren.push(meta.date) }
@@ -62,35 +53,47 @@
       })
       html.main(class: "manual-content", {
         // Style native Typst elements cleanly for HTML without leaking HTML into content/.
-        set heading(numbering: (..nums) => {
-          let arr = nums.pos()
-          if arr.len() == 1 { numbering("I", arr.first()) }
-        })
+        set heading(numbering: chapter-heading-numbering, supplement: [Chapter])
         set figure(numbering: chapter-item-number)
         set figure.caption(separator: ". ")
 
-        // Emit valid heading hierarchy: h1 = cover title, h2 = chapter, h3 = section, h4 = subsection.
+        // Valid heading hierarchy: h1 = cover, h2 = chapter/appendix, h3 = section, h4 = subsection, h5 = minor.
         show heading.where(level: 1): it => {
           counter(figure.where(kind: image)).update(0)
           counter(figure.where(kind: table)).update(0)
           html.header(class: "chapter-header", {
             html.p(
               class: "chapter-number",
-              context "Chapter " + counter(heading).display("I"),
+              context section-banner-at(here()),
             )
             html.h2(class: "chapter-title", upper(it.body))
           })
         }
         show heading.where(level: 2): it => html.h3(class: "section-heading", upper(it.body))
         show heading.where(level: 3): it => html.h4(class: "subsection-heading", it.body)
+        show heading.where(level: 4): it => html.h5(class: "minor-heading", it.body)
 
-        // Preserve both compact (tight) and double-spaced (loose) numbered list styles.
+        // Preserve compact (tight) and double-spaced (loose) list styles for both + and - lists.
         show enum.where(tight: true): it => html.div(class: "list-compact", it)
         show enum.where(tight: false): it => html.div(class: "list-loose", it)
+        show list.where(tight: true): it => html.div(class: "list-compact", it)
+        show list.where(tight: false): it => html.div(class: "list-loose", it)
+
+        // Wrap native tables for horizontal scrolling on narrow phone screens.
+        show table: it => html.div(class: "table-wrap", it)
+
+        // Render semantic callout figures as accessible aside callouts.
+        show figure.where(kind: "callout"): it => {
+          let kind = it.supplement.text
+          html.aside(class: "callout callout-" + kind, {
+            html.div(class: "callout-title", upper(kind))
+            html.div(class: "callout-body", it.body)
+          })
+        }
 
         // Emit external image tags rather than inlining large PNGs as base64 data URIs.
         show image: it => html.img(
-          src: html-asset-path(it.source),
+          src: normalize-html-path(it.source),
           alt: if it.alt != none { it.alt } else { "" },
         )
 
@@ -100,19 +103,21 @@
             html.div(class: "cover-rule", "")
             html.h1(class: "cover-main-title", meta.title-lines.join(" "))
             html.div(class: "cover-rule", "")
-            html.p(class: "cover-subtitle", meta.subtitle)
-            html.div(class: "cover-rule", "")
+            if meta.subtitle != "" {
+              html.p(class: "cover-subtitle", meta.subtitle)
+              html.div(class: "cover-rule", "")
+            }
           })
           if meta.cover-photo != none {
             html.img(
-              src: html-asset-path(meta.cover-photo),
+              src: normalize-html-path(meta.cover-photo),
               alt: meta.cover-photo-alt,
               class: "cover-photo",
             )
           }
           if meta.logo != none {
             html.img(
-              src: html-asset-path(meta.logo),
+              src: normalize-html-path(meta.logo),
               alt: meta.logo-alt,
               class: "cover-logo",
             )
@@ -123,7 +128,11 @@
         if meta.part-number != none or meta.date != none or meta.publisher != none {
           html.section(class: "publication-info", {
             html.div({
-              html.p(strong(meta.title + " - " + meta.subtitle))
+              html.p(strong(if meta.subtitle != "" {
+                meta.title + " - " + meta.subtitle
+              } else {
+                meta.title
+              }))
               if meta.part-number != none { html.p(meta.part-number) }
               if meta.date != none { html.p(meta.date) }
             })
@@ -147,7 +156,7 @@
         }
 
         // Auto-generated Table of Contents, Illustrations, and Tables.
-        html.nav(class: "toc-section", {
+        html.section(class: "toc-section", {
           html.h2(class: "toc-heading", "TABLE OF CONTENTS")
           outline(title: none, depth: 3)
           context if query(figure.where(kind: image)).len() > 0 {
@@ -168,7 +177,7 @@
           html.section(class: "back-cover", {
             if meta.logo != none {
               html.img(
-                src: html-asset-path(meta.logo),
+                src: normalize-html-path(meta.logo),
                 alt: meta.logo-alt,
                 class: "cover-logo",
               )

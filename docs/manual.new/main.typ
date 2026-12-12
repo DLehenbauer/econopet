@@ -4,8 +4,7 @@
 #import "theme/cbm.typ": cbm-manual
 
 #show: cbm-manual.with(
-  title: "CBM Expansion Memory Board",
-  title-lines: ("CBM Expansion", "Memory Board"),
+  title: "CBM Expansion\nMemory Board",
   subtitle: "User's Guide",
   description: "Commodore CBM 8032 64K Expansion Memory Board User's Guide (Part Number 324008)",
   part-number: "Part Number 324008",
@@ -13,9 +12,9 @@
   publisher: "Commodore Business Machines, Inc.",
   address: ("3330 Scott Blvd.", "Santa Clara, Ca. 95051"),
   back-address: ("3330 Scott Boulevard", "Santa Clara, California 95051"),
-  cover-photo: "assets/images/cbm-8032-cover.png",
+  cover-photo: "/assets/images/cbm-8032-cover.png",
   cover-photo-alt: "Commodore CBM 8032 computer",
-  logo: "assets/images/commodore-logo.svg",
+  logo: "/assets/images/commodore-logo.svg",
   logo-alt: "Commodore",
   disclaimer: (
     title: "Warranty Disclaimer",

@@ -1,9 +1,17 @@
 // SPDX-License-Identifier: CC0-1.0
 // https://github.com/dlehenbauer/econopet
 
+#import "common.typ": (
+  chapter-heading-numbering,
+  chapter-item-number,
+  is-appendix,
+  normalize-pdf-path,
+  section-banner-at,
+  section-prefix-at,
+)
 #import "tokens.typ": cbm-tokens
 
-// Tracks the active page-number prefix: none (unnumbered), "roman", or chapter number.
+// Tracks the active page-number prefix: none (unnumbered), "roman", or chapter/appendix prefix.
 #let page-prefix = state("page-prefix", none)
 
 // Formats the centered footer page number for the active manual section.
@@ -19,7 +27,7 @@
   }
 }
 
-// Formats a referenced element's chapter-page label (e.g. "1-1", "3-6") for outlines.
+// Formats a referenced element's chapter-page label (e.g. "1-1", "A-2") for outlines.
 #let format-ref-page(loc) = {
   let prefix = page-prefix.at(loc)
   let n = counter(page).at(loc).first()
@@ -32,12 +40,6 @@
   }
 }
 
-// Computes chapter-scoped figure and table numbering ("1-1", "2-1", "3-2").
-#let chapter-item-number(n) = {
-  let ch = counter(heading).get().first()
-  str(ch) + "-" + str(n)
-}
-
 // Renders the shared top-right ruled title block for the cover and inner title page.
 #let ruled-title-block(
   title-lines,
@@ -45,11 +47,19 @@
   rule-color: cbm-tokens.ink,
   subtitle-color: cbm-tokens.ink,
   part-number: none,
-) = context {
-  let title-widths = title-lines.map(l => measure(
+) = layout(avail => {
+  let widths = title-lines.map(l => measure(
     text(size: cbm-tokens.display-size, tracking: 0em, l),
   ).width)
-  let rule-width = calc.max(..title-widths) + 8pt
+  if subtitle != "" {
+    widths.push(measure(
+      text(size: cbm-tokens.display-size - 4pt, tracking: 0em, subtitle),
+    ).width)
+  }
+  if part-number != none {
+    widths.push(measure(text(size: 11pt, tracking: 0em, part-number)).width)
+  }
+  let rule-width = calc.min(avail.width, calc.max(..widths) + 8pt)
 
   align(right, block(width: rule-width, {
     set par(leading: 0.25em, spacing: 0pt)
@@ -69,20 +79,22 @@
       ),
     )
     line(length: 100%, stroke: cbm-tokens.rule-stroke + rule-color)
-    v(15pt)
-    block(
-      above: 0pt,
-      below: 14pt,
-      text(
-        size: cbm-tokens.display-size - 4pt,
-        weight: 400,
-        fill: subtitle-color,
-        top-edge: "cap-height",
-        bottom-edge: "baseline",
-        subtitle,
-      ),
-    )
-    line(length: 100%, stroke: cbm-tokens.rule-stroke + rule-color)
+    if subtitle != "" {
+      v(15pt)
+      block(
+        above: 0pt,
+        below: 14pt,
+        text(
+          size: cbm-tokens.display-size - 4pt,
+          weight: 400,
+          fill: subtitle-color,
+          top-edge: "cap-height",
+          bottom-edge: "baseline",
+          subtitle,
+        ),
+      )
+      line(length: 100%, stroke: cbm-tokens.rule-stroke + rule-color)
+    }
     if part-number != none {
       v(7.5pt)
       block(
@@ -98,7 +110,7 @@
       line(length: 100%, stroke: cbm-tokens.rule-stroke + rule-color)
     }
   }))
-}
+})
 
 // Renders the front cover page from document metadata.
 #let pdf-cover(meta) = {
@@ -112,11 +124,11 @@
   )
   if meta.cover-photo != none {
     v(1fr)
-    align(center, image("/" + meta.cover-photo, width: 78%))
+    align(center, image(normalize-pdf-path(meta.cover-photo), width: 78%))
   }
   if meta.logo != none {
     v(1fr)
-    align(center, image("/" + meta.logo, width: 44%))
+    align(center, image(normalize-pdf-path(meta.logo), width: 44%))
   }
   v(0.2in)
   pagebreak()
@@ -176,6 +188,42 @@
   }
 }
 
+// Renders a figure-kind list (Illustrations or Tables) when at least one entry exists.
+#let figure-outline(title, col-label, kind) = context {
+  if query(figure.where(kind: kind)).len() > 0 {
+    v(1.9em)
+    block(
+      width: 100%,
+      above: 0pt,
+      below: 0.6em,
+      align(center, text(
+        size: cbm-tokens.h2-size,
+        weight: 700,
+        tracking: cbm-tokens.heading-tracking,
+        title,
+      )),
+    )
+    box(width: 0.75in, align(center, text(size: 10.5pt, weight: 700, col-label)))
+    v(0.35em)
+    show outline.entry: it => {
+      let loc = it.element.location()
+      let pg = format-ref-page(loc)
+      let prefix = section-prefix-at(loc)
+      let num = counter(figure.where(kind: kind)).at(loc).first()
+      block(width: 100%, spacing: 0.42em, {
+        box(width: 0.75in, align(center, link(loc, prefix + "-" + str(num))))
+        h(0.3in)
+        link(loc, it.element.caption.body)
+        h(0.4em)
+        box(width: 1fr, repeat(gap: cbm-tokens.toc-dot-gap, [.]))
+        h(0.4em)
+        link(loc, pg)
+      })
+    }
+    outline(title: none, target: figure.where(kind: kind))
+  }
+}
+
 // Renders auto-generated Table of Contents, Illustrations, and Tables (page iii).
 #let pdf-outlines(meta) = {
   if meta.disclaimer == none {
@@ -202,8 +250,12 @@
     show outline.entry: it => context {
       let loc = it.element.location()
       let target-loc = if it.level == 1 {
-        let ch = counter(heading).at(loc).first()
-        let starts = query(metadata.where(value: (kind: "chapter-start", ch: ch)))
+        let key = (
+          kind: "section-start",
+          appendix: is-appendix.at(loc),
+          num: counter(heading).at(loc).first(),
+        )
+        let starts = query(metadata.where(value: key))
         if starts.len() > 0 { starts.first().location() } else { loc }
       } else {
         loc
@@ -212,8 +264,7 @@
       let pad-left = if it.level == 1 { 0pt } else if it.level == 2 { 0.25in } else { 0.5in }
       let top-gap = if it.level == 1 { 1.15em } else { 0.42em }
       let label-text = if it.level == 1 {
-        let ch-roman = numbering("I", counter(heading).at(loc).first())
-        strong("Chapter " + ch-roman + ": " + it.element.body)
+        strong(section-banner-at(loc) + ": " + it.element.body)
       } else {
         it.element.body
       }
@@ -230,73 +281,8 @@
     outline(title: none, depth: 3)
   }
 
-  // Illustrations list built from native image figures.
-  context if query(figure.where(kind: image)).len() > 0 {
-    v(1.9em)
-    block(
-      width: 100%,
-      above: 0pt,
-      below: 0.6em,
-      align(center, text(
-        size: cbm-tokens.h2-size,
-        weight: 700,
-        tracking: cbm-tokens.heading-tracking,
-        "ILLUSTRATIONS",
-      )),
-    )
-    box(width: 0.75in, align(center, text(size: 10.5pt, weight: 700, "Figure")))
-    v(0.35em)
-    show outline.entry: it => {
-      let loc = it.element.location()
-      let pg = format-ref-page(loc)
-      let ch = counter(heading).at(loc).first()
-      let num = counter(figure.where(kind: image)).at(loc).first()
-      block(width: 100%, spacing: 0.42em, {
-        box(width: 0.75in, align(center, link(loc, str(ch) + "-" + str(num))))
-        h(0.3in)
-        link(loc, it.element.caption.body)
-        h(0.4em)
-        box(width: 1fr, repeat(gap: cbm-tokens.toc-dot-gap, [.]))
-        h(0.4em)
-        link(loc, pg)
-      })
-    }
-    outline(title: none, target: figure.where(kind: image))
-  }
-
-  // Tables list built from native table figures.
-  context if query(figure.where(kind: table)).len() > 0 {
-    v(1.9em)
-    block(
-      width: 100%,
-      above: 0pt,
-      below: 0.6em,
-      align(center, text(
-        size: cbm-tokens.h2-size,
-        weight: 700,
-        tracking: cbm-tokens.heading-tracking,
-        "TABLES",
-      )),
-    )
-    box(width: 0.75in, align(center, text(size: 10.5pt, weight: 700, "Table")))
-    v(0.35em)
-    show outline.entry: it => {
-      let loc = it.element.location()
-      let pg = format-ref-page(loc)
-      let ch = counter(heading).at(loc).first()
-      let num = counter(figure.where(kind: table)).at(loc).first()
-      block(width: 100%, spacing: 0.42em, {
-        box(width: 0.75in, align(center, link(loc, str(ch) + "-" + str(num))))
-        h(0.3in)
-        link(loc, it.element.caption.body)
-        h(0.4em)
-        box(width: 1fr, repeat(gap: cbm-tokens.toc-dot-gap, [.]))
-        h(0.4em)
-        link(loc, pg)
-      })
-    }
-    outline(title: none, target: figure.where(kind: table))
-  }
+  figure-outline("ILLUSTRATIONS", "Figure", image)
+  figure-outline("TABLES", "Table", table)
 }
 
 // Renders the back cover with lower-right logo and publisher address.
@@ -307,7 +293,7 @@
     v(1fr)
     align(right, block(width: 46%, {
       if meta.logo != none {
-        align(left, image("/" + meta.logo, width: 80%))
+        align(left, image(normalize-pdf-path(meta.logo), width: 80%))
         v(0.45em)
       }
       pad(left: 0.42in, {
@@ -328,7 +314,7 @@
 // Applies the 1981 Commodore manual layout for paged PDF output.
 #let render-pdf(meta, body) = {
   set document(
-    title: meta.title + " " + meta.subtitle,
+    title: meta.full-title,
     author: if meta.publisher != none { meta.publisher } else { "" },
   )
   set page(
@@ -350,9 +336,7 @@
     justify: false,
   )
 
-  // Two native numbered list styles driven by Typst tight vs loose list syntax:
-  // tight (+ without blank lines) = compact indented item list;
-  // loose (+ with blank lines) = flush-left double-spaced procedures/references.
+  // Tight vs loose list styles apply uniformly to numbered (+) and bulleted (-) lists.
   show enum.where(tight: true): set enum(
     indent: 0.25in,
     body-indent: 0.55em,
@@ -363,12 +347,22 @@
     body-indent: 0.55em,
     spacing: 1.25em,
   )
+  show list.where(tight: true): set list(
+    indent: 0.25in,
+    body-indent: 0.55em,
+    spacing: 0.48em,
+  )
+  show list.where(tight: false): set list(
+    indent: 0pt,
+    body-indent: 0.55em,
+    spacing: 1.25em,
+  )
 
-  // Native term lists (/ Term: description) render as indented two-column summaries.
+  // Native term lists (/ Term: description) adapt column width to term length.
   show terms: it => {
     v(cbm-tokens.par-spacing, weak: true)
     pad(left: 0.4in, grid(
-      columns: (0.9in, 1fr),
+      columns: (auto, 1fr),
       column-gutter: 0.25in,
       row-gutter: 0.95em,
       ..it.children.map(item => (item.term, item.description)).flatten(),
@@ -376,32 +370,85 @@
     v(0.6em, weak: true)
   }
 
-  // Fenced code blocks use the bundled TeX Gyre Cursor monospace typeface.
-  show raw.where(block: true): it => block(
+  // Both inline and block code use the bundled TeX Gyre Cursor monospace typeface.
+  show raw: set text(font: cbm-tokens.mono-font, tracking: 0em)
+  show raw.where(block: true): it => align(left, block(
     width: 100%,
-    text(font: cbm-tokens.mono-font, size: 8.5pt, tracking: 0em, {
+    text(size: 8.5pt, {
       set par(leading: 0.44em)
       it
     }),
+  ))
+
+  // Clean horizontal-rule styling for native data tables; style headers only when table.header() is used.
+  set table(
+    inset: (x: 6pt, y: 4.5pt),
+    align: left,
+    stroke: (x, y) => (
+      top: if y == 0 { 0.4pt + luma(180) } else { none },
+      bottom: 0.4pt + luma(180),
+    ),
   )
+  show table.header: set text(weight: 700)
+  show table: it => {
+    if it.children.any(c => c.func() == table.header) {
+      set table(stroke: (x, y) => (
+        top: if y == 0 { cbm-tokens.rule-stroke + cbm-tokens.ink } else { none },
+        bottom: if y == 0 { cbm-tokens.rule-stroke + cbm-tokens.ink } else { 0.4pt + luma(180) },
+      ))
+      it
+    } else {
+      it
+    }
+  }
 
-  // Number chapters with Roman numerals; subsections remain unnumbered like the 1981 manual.
-  set heading(numbering: (..nums) => {
-    let arr = nums.pos()
-    if arr.len() == 1 { numbering("I", arr.first()) }
-  })
+  // Render semantic callout figures as classic Commodore rectangular framed boxes.
+  show figure.where(kind: "callout"): it => {
+    v(1.1em, weak: true)
+    align(center, block(
+      width: 86%,
+      inset: (x: 14pt, top: 7.5pt, bottom: 9pt),
+      stroke: cbm-tokens.box-stroke + cbm-tokens.ink,
+      breakable: false,
+      {
+        // Cap-height/baseline edges keep top and bottom padding visually symmetric.
+        set text(top-edge: "cap-height", bottom-edge: "baseline")
+        block(
+          width: 100%,
+          above: 0pt,
+          below: 4pt,
+          align(center, text(
+            size: cbm-tokens.body-size,
+            weight: 700,
+            tracking: cbm-tokens.heading-tracking,
+            upper(it.supplement),
+          )),
+        )
+        align(left, it.body)
+      },
+    ))
+    v(1.1em, weak: true)
+  }
 
-  // Level 1 headings start a new chapter page, reset per-chapter counters, and draw the banner.
+  // Number chapters with Roman numerals (or letters in appendices); subsections stay unnumbered.
+  set heading(numbering: chapter-heading-numbering, supplement: [Chapter])
+
+  // Level 1 headings start a new chapter/appendix page, reset counters, and draw the banner.
   show heading.where(level: 1): it => {
     pagebreak(weak: true)
     counter(figure.where(kind: image)).update(0)
     counter(figure.where(kind: table)).update(0)
     context {
-      let ch = counter(heading).get().first()
-      page-prefix.update(str(ch))
+      let loc = here()
+      let prefix = section-prefix-at(loc)
+      page-prefix.update(prefix)
     }
     counter(page).update(1)
-    context metadata((kind: "chapter-start", ch: counter(heading).get().first()))
+    context metadata((
+      kind: "section-start",
+      appendix: is-appendix.get(),
+      num: counter(heading).get().first(),
+    ))
     block(width: 100%, above: 0.05in, below: 28pt, {
       set par(spacing: 0pt)
       block(
@@ -412,7 +459,7 @@
           size: cbm-tokens.chapter-size,
           weight: 700,
           tracking: cbm-tokens.heading-tracking,
-          context "Chapter " + counter(heading).display("I"),
+          context section-banner-at(here()),
         )),
       )
       align(center, text(
@@ -454,6 +501,16 @@
     )
   }
 
+  // Level 4 headings are compact bold minor headings.
+  show heading.where(level: 4): it => {
+    v(1.3em, weak: true)
+    block(
+      sticky: true,
+      below: 0.7em,
+      text(size: cbm-tokens.body-size + 0.8pt, weight: 700, it.body),
+    )
+  }
+
   // Chapter-scoped figure and table numbering ("Figure 1-1.", "Table 3-1.").
   set figure(numbering: chapter-item-number)
   set figure.caption(separator: ". ")
@@ -461,7 +518,6 @@
   show figure.where(kind: image): set figure(gap: 1.1em)
   show figure.where(kind: table): set figure.caption(position: top)
   show figure.where(kind: table): set block(breakable: true)
-  show figure.where(kind: table): set align(left)
 
   pdf-cover(meta)
   pdf-title-page(meta)

@@ -282,6 +282,14 @@ body {
   color: var(--ink);
 }
 
+.minor-heading {
+  margin-top: 1.25rem;
+  margin-bottom: 0.5rem;
+  font-size: 1rem;
+  font-weight: 700;
+  color: var(--ink);
+}
+
 a {
   color: var(--cbm-blue);
   text-decoration: none;
@@ -291,8 +299,9 @@ a:hover {
   text-decoration: underline;
 }
 
-/* Native tight (compact indented) vs loose (flush-left double-spaced) numbered lists */
-.list-compact ol {
+/* Native tight (compact indented) vs loose (flush-left double-spaced) lists */
+.list-compact ol,
+.list-compact ul {
   margin: 0.75rem 0 1.1rem;
   padding-left: 2.2rem;
 }
@@ -301,13 +310,48 @@ a:hover {
   margin: 0.25rem 0;
 }
 
-.list-loose ol {
+.list-loose ol,
+.list-loose ul {
   margin: 1rem 0 1.25rem;
   padding-left: 1.35rem;
 }
 
 .list-loose li {
   margin: 0.95rem 0;
+}
+
+/* Responsive data tables */
+.table-wrap {
+  margin: 1.25rem 0;
+  overflow-x: auto;
+}
+
+.table-wrap table {
+  width: 100%;
+  border-collapse: collapse;
+  text-align: left;
+  font-size: 0.95rem;
+}
+
+.table-wrap th,
+.table-wrap td {
+  padding: 0.5rem 0.65rem;
+  border-bottom: 1px solid var(--border-subtle);
+  vertical-align: top;
+}
+
+.table-wrap thead th,
+.table-wrap tr:first-child th {
+  border-top: 1.5px solid var(--border);
+  border-bottom: 1.5px solid var(--border);
+  font-weight: 700;
+}
+
+/* Inline code */
+code {
+  font-family: "TeX Gyre Cursor", "DejaVu Sans Mono", ui-monospace, monospace;
+  font-size: 0.92em;
+  letter-spacing: 0;
 }
 
 /* Native term lists (e.g. Chapter overview) */

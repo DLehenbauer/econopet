@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: CC0-1.0
 // https://github.com/dlehenbauer/econopet
 
-#import "../components/manual.typ": callout
+#import "../components/manual.typ": note
 
 = Operation <ch-3>
 
@@ -105,7 +105,7 @@ The second way (necessary when a RAM-loaded application program accesses I/O)
 uses the I/O peek through feature. Bit 6 of the control register enables I/O
 peek through.
 
-#callout(kind: "note")[
+#note[
   When using the I/O peek through, ensure that the currently running subroutine
   does not reside over the top of the peek through.
 ]
