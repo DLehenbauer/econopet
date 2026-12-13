@@ -29,6 +29,8 @@
   cover-photo-alt: "",
   logo: none,
   logo-alt: "",
+  title-logo: none,
+  title-logo-alt: "",
   disclaimer: none,
   body,
 ) = {
@@ -54,6 +56,8 @@
     cover-photo-alt: cover-photo-alt,
     logo: logo,
     logo-alt: logo-alt,
+    title-logo: title-logo,
+    title-logo-alt: title-logo-alt,
     disclaimer: disclaimer,
   )
 

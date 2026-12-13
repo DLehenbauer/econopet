@@ -121,16 +121,34 @@
     meta.subtitle,
     rule-color: cbm-tokens.red,
     subtitle-color: cbm-tokens.blue,
+    part-number: meta.part-number,
   )
   if meta.cover-photo != none {
     v(1fr)
-    align(center, image(normalize-pdf-path(meta.cover-photo), width: 78%))
+    align(center, image(normalize-pdf-path(meta.cover-photo), width: 100%))
   }
   if meta.logo != none {
     v(1fr)
     align(center, image(normalize-pdf-path(meta.logo), width: 44%))
+    v(0.2in)
+  } else {
+    if meta.cover-photo != none {
+      // Keep the PCB photo near vertical center while anchoring the stripes at the bottom.
+      v(1.65fr)
+    } else {
+      v(1fr)
+    }
+    pad(
+      left: -cbm-tokens.margin.left,
+      right: -cbm-tokens.margin.right,
+      bottom: -0.35in,
+      stack(
+        spacing: 3.5pt,
+        rect(width: 100%, height: 6.5pt, fill: cbm-tokens.blue, stroke: none),
+        rect(width: 100%, height: 6.5pt, fill: cbm-tokens.red, stroke: none),
+      ),
+    )
   }
-  v(0.2in)
   pagebreak()
 }
 
@@ -149,9 +167,13 @@
     v(1.15fr)
     align(center, text(size: 11pt, meta.date))
   }
-  if meta.publisher != none or meta.address.len() > 0 {
+  if meta.title-logo != none or meta.publisher != none or meta.address.len() > 0 {
     v(1.45fr)
     align(center, {
+      if meta.title-logo != none {
+        image(normalize-pdf-path(meta.title-logo), height: 0.48in)
+        v(0.65em)
+      }
       set par(leading: 0.42em, spacing: 0pt)
       if meta.publisher != none {
         text(size: 11pt, weight: 700, upper(meta.publisher))
@@ -171,19 +193,27 @@
   if meta.disclaimer != none {
     page-prefix.update("roman")
     counter(page).update(2)
-    v(1.25in)
+    v(1fr)
     block(
       width: 100%,
       above: 0pt,
-      below: 1.85em,
-      align(center, text(
-        size: cbm-tokens.h2-size,
-        weight: 700,
-        tracking: cbm-tokens.heading-tracking,
-        upper(meta.disclaimer.title),
-      )),
+      below: 0pt,
+      {
+        block(
+          width: 100%,
+          above: 0pt,
+          below: 1.85em,
+          align(center, text(
+            size: cbm-tokens.h2-size,
+            weight: 700,
+            tracking: cbm-tokens.heading-tracking,
+            upper(meta.disclaimer.title),
+          )),
+        )
+        block(width: 100%, above: 0pt, meta.disclaimer.body)
+      },
     )
-    block(width: 100%, above: 0pt, meta.disclaimer.body)
+    v(1fr)
     pagebreak()
   }
 }

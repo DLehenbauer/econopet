@@ -1,0 +1,24 @@
+ECONOPET DISCLAIMER
+
+The EconoPET project and all resulting hardware are provided "AS IS" and "AS
+AVAILABLE," with all faults and without warranties of any kind, to the maximum
+extent permitted by applicable law.
+
+Sourcing, fabricating, assembling, modifying, installing, or operating
+EconoPET hardware involves electrical, thermal, mechanical, and chemical
+hazards, including lethal mains and CRT voltages. You assume sole
+responsibility for parts selection, assembly, testing, installation, safe
+operation, and compliance with applicable regulations.
+
+To the maximum extent permitted by applicable law, the authors and contributors
+are not liable for damages, injury, death, fire, damage to equipment, or loss
+of data arising from the project. Anyone who manufactures, modifies, sells,
+or distributes hardware based on this project does so on their own behalf and
+responsibility.
+
+EconoPET is an experimental, uncertified open-hardware subassembly. It is not
+intended for life-support, medical, industrial, safety-critical, or fail-safe
+applications.
+
+Read the complete disclaimer and safety guidance in the EconoPET User's Guide:
+https://dlehenbauer.github.io/econopet/

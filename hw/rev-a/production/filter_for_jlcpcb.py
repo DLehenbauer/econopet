@@ -20,11 +20,28 @@ Outputs:
 
 import csv
 from pathlib import Path
+from zipfile import ZIP_DEFLATED, ZipFile
 
 
 def parse_designators(designator_field: str) -> set[str]:
     """Parse a designator field like 'C1, C2, C3' into a set of designators."""
     return {d.strip() for d in designator_field.split(",") if d.strip()}
+
+
+def include_disclaimer(script_dir: Path) -> None:
+    """Add the project disclaimer to the committed Rev. A Gerber archive."""
+    disclaimer_path = script_dir.parents[2] / "DISCLAIMER.txt"
+    gerber_path = script_dir / "EconoPET_408096_A.zip"
+    if not disclaimer_path.is_file():
+        raise FileNotFoundError(f"Missing disclaimer: {disclaimer_path}")
+    if not gerber_path.is_file():
+        raise FileNotFoundError(f"Missing Gerber archive: {gerber_path}")
+    with ZipFile(gerber_path, "a", compression=ZIP_DEFLATED) as archive:
+        disclaimer = disclaimer_path.read_bytes()
+        if "DISCLAIMER.txt" not in archive.namelist():
+            archive.writestr("DISCLAIMER.txt", disclaimer)
+        elif archive.read("DISCLAIMER.txt") != disclaimer:
+            raise ValueError("Gerber archive contains a stale DISCLAIMER.txt")
 
 
 def main() -> None:
@@ -73,6 +90,8 @@ def main() -> None:
             writer.writerow(row)
 
     print(f"Positions: removed {removed_count} row(s)")
+
+    include_disclaimer(script_dir)
     print(f"\nOutput files:\n  {bom_out}\n  {pos_out}")
 
 

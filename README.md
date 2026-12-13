@@ -14,6 +14,28 @@ See the [project page](https://dlehenbauer.github.io/econopet) for user manual a
 
 Rev. A has been released. For manufacturing and assembly instructions, go [here](https://dlehenbauer.github.io/econopet/manual/build-an-econopet/).
 
+## Disclaimer
+
+The EconoPET project and any resulting hardware are provided "AS IS" and "AS
+AVAILABLE," with all faults and without warranties of any kind, to the maximum
+extent permitted by applicable law. Sourcing, fabricating, assembling,
+modifying, installing, or operating EconoPET hardware involves electrical,
+thermal, mechanical, and chemical hazards, including lethal mains and CRT
+voltages. You assume sole responsibility for safe parts selection, assembly,
+testing, installation, use, and regulatory compliance.
+
+To the maximum extent permitted by applicable law, the authors and contributors
+are not liable for damages, injury, death, fire, equipment damage, or loss of
+data arising from the project. Anyone who manufactures, modifies, sells, or
+distributes hardware based on this project does so on their own behalf and
+responsibility.
+
+EconoPET is an experimental, uncertified open-hardware subassembly. It is not
+intended for life-support, medical, industrial, safety-critical, or fail-safe
+applications. See [DISCLAIMER.txt](DISCLAIMER.txt) and the
+[EconoPET User's Guide](https://dlehenbauer.github.io/econopet/) for the complete
+disclaimer and safety guidance.
+
 ## Development
 
 This project uses a [Dev Container](https://containers.dev/) for a consistent development environment on Windows, macOS, and Linux.

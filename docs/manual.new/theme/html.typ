@@ -107,6 +107,10 @@
               html.p(class: "cover-subtitle", meta.subtitle)
               html.div(class: "cover-rule", "")
             }
+            if meta.part-number != none {
+              html.p(class: "cover-part-number", meta.part-number)
+              html.div(class: "cover-rule", "")
+            }
           })
           if meta.cover-photo != none {
             html.img(
@@ -121,6 +125,11 @@
               alt: meta.logo-alt,
               class: "cover-logo",
             )
+          } else {
+            html.div(class: "cover-stripes", {
+              html.div(class: "cover-stripe-blue", "")
+              html.div(class: "cover-stripe-red", "")
+            })
           }
         })
 
@@ -136,12 +145,21 @@
               if meta.part-number != none { html.p(meta.part-number) }
               if meta.date != none { html.p(meta.date) }
             })
-            if meta.publisher != none or meta.address.len() > 0 {
-              html.div({
-                if meta.publisher != none { html.p(strong(upper(meta.publisher))) }
-                for line in meta.address {
-                  html.p(line)
+            if meta.title-logo != none or meta.publisher != none or meta.address.len() > 0 {
+              html.div(class: "publication-publisher", {
+                if meta.title-logo != none {
+                  html.img(
+                    src: normalize-html-path(meta.title-logo),
+                    alt: meta.title-logo-alt,
+                    class: "publication-logo",
+                  )
                 }
+                html.div({
+                  if meta.publisher != none { html.p(strong(upper(meta.publisher))) }
+                  for line in meta.address {
+                    html.p(line)
+                  }
+                })
               })
             }
           })

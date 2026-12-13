@@ -152,8 +152,16 @@ body {
   color: var(--cbm-blue);
 }
 
+.cover-part-number {
+  margin: 0.25rem 0;
+  font-size: 0.95rem;
+  font-weight: 400;
+  letter-spacing: 0;
+  color: var(--ink);
+}
+
 .cover-photo {
-  max-width: min(100%, 28rem);
+  max-width: min(100%, 40rem);
   height: auto;
   background: #ffffff;
   border-radius: 0.25rem;
@@ -162,6 +170,24 @@ body {
 .cover-logo {
   max-width: 14rem;
   height: auto;
+}
+
+.cover-stripes {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  margin-top: 0.75rem;
+}
+
+.cover-stripe-blue {
+  height: 0.45rem;
+  background: var(--cbm-blue);
+}
+
+.cover-stripe-red {
+  height: 0.45rem;
+  background: var(--cbm-red);
 }
 
 /* Publication info */
@@ -179,6 +205,24 @@ body {
 
 .publication-info p {
   margin: 0.2rem 0;
+}
+
+.publication-publisher {
+  display: flex;
+  align-items: center;
+  gap: 0.85rem;
+}
+
+.publication-logo {
+  width: 2.5rem;
+  height: auto;
+  flex-shrink: 0;
+}
+
+@media (prefers-color-scheme: dark) {
+  .publication-logo {
+    filter: invert(1);
+  }
 }
 
 /* Optional warranty disclaimer */
