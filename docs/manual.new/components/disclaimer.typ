@@ -1,28 +1,15 @@
 // SPDX-License-Identifier: CC0-1.0
 // https://github.com/dlehenbauer/econopet
 
-#import "theme/cbm.typ": cbm-manual
+// Builds shared EconoPET disclaimer metadata with an optional external safety link.
+#let econopet-disclaimer(safety-url: none) = {
+  let safety-link = if safety-url == none {
+    link(<ch-1-safety>)[Safety and Handling Guidelines]
+  } else {
+    link(safety-url)[Safety and Handling Guidelines]
+  }
 
-#show: cbm-manual.with(
-  title: "EconoPET\n40/8096",
-  subtitle: "User's Guide",
-  description: "EconoPET 40/8096 Open Hardware Commodore PET/CBM Mainboard User's Guide",
-  part-number: "Hardware Rev. B",
-  date: datetime.today().display("[month repr:long] [year]"),
-  publisher: "Open Source Hardware Project",
-  address: (
-    "CC0 1.0 Universal (Public Domain)",
-    "https://github.com/DLehenbauer/econopet",
-  ),
-  back-address: (
-    "CC0 1.0 Universal (Public Domain)",
-    "https://dlehenbauer.github.io/econopet",
-  ),
-  cover-photo: "/assets/images/econopet-board.jpg",
-  cover-photo-alt: "EconoPET 40/8096 open hardware Commodore PET/CBM mainboard",
-  title-logo: "/assets/images/oshw-logo.svg",
-  title-logo-alt: "Open Source Hardware logo",
-  disclaimer: (
+  (
     title: "Disclaimer and Notices",
     body: [
       *No Warranty.* To the maximum extent permitted by applicable law, the
@@ -39,16 +26,15 @@
       hardware involves inherent electrical, thermal, mechanical, and chemical
       hazards (including lethal mains and CRT voltages inside vintage
       computers). You assume all risk and sole responsibility for safe parts
-      selection, assembly, testing, installation, and use (see
-      #link(<ch-1-safety>)[Safety and Handling Guidelines]). To the maximum
-      extent permitted by applicable law, in no event and under no legal theory
-      (whether in contract, warranty, strict liability, product liability, or
-      tort, including negligence) shall the authors, copyright affirmers, or
-      contributors be liable for any direct, indirect, incidental, special,
-      consequential, or exemplary damages, personal injury or death, fire,
-      damage to host computers, CRT monitors, or peripherals, or loss of data,
-      arising out of or relating to this project, even if advised of the
-      possibility of such damages.
+      selection, assembly, testing, installation, and use (see #safety-link).
+      To the maximum extent permitted by applicable law, in no event and under
+      no legal theory (whether in contract, warranty, strict liability,
+      product liability, or tort, including negligence) shall the authors,
+      copyright affirmers, or contributors be liable for any direct,
+      indirect, incidental, special, consequential, or exemplary damages,
+      personal injury or death, fire, damage to host computers, CRT monitors,
+      or peripherals, or loss of data, arising out of or relating to this
+      project, even if advised of the possibility of such damages.
 
       *Independent Builders and Distributors.* Anyone who manufactures,
       modifies, sells, or distributes hardware based on this project does so
@@ -80,10 +66,7 @@
       and the project source tree). All product names, logos, and brands
       mentioned in this document are the property of their respective owners
       and are used solely for identification and compatibility reference, with
-      no endorsement, affiliation, or certification implied.    ],
-  ),
-)
-
-#include "content/chapter-1.typ"
-#include "content/chapter-2.typ"
-#include "content/chapter-3.typ"
+      no endorsement, affiliation, or certification implied.
+    ],
+  )
+}

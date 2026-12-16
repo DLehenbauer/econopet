@@ -9,8 +9,8 @@ PDF and HTML in `theme/`.
 ## Layout
 
 ```text
-main.typ          Build entry point for PDF and HTML bundle output
-content/          Manual chapters and target-neutral prose
+user-guide/       User guide entry point and target-neutral chapter prose
+assembly-guide/   Assembly guide entry point and target-neutral chapter prose
 components/       Reusable semantic components
 theme/            PDF layout, HTML document shell, and responsive CSS
 assets/           Images, fonts, downloads, and other static files
@@ -43,10 +43,14 @@ Run:
 
 The build produces:
 
-- `dist/manual.pdf`
+- `dist/econopet-user-guide.pdf`
+- `dist/econopet-assembly-guide.pdf`
 - `dist/site/index.html`
-- `dist/site/assets/manual.css`
-- `dist/site/downloads/manual.pdf`
+- `dist/site/user-guide/index.html`
+- `dist/site/assembly-guide/index.html`
+- `dist/site/user-guide/assets/manual.css`
+- `dist/site/user-guide/downloads/econopet-user-guide.pdf`
+- `dist/site/assembly-guide/downloads/econopet-assembly-guide.pdf`
 
 ## Typst
 

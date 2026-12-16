@@ -5,7 +5,7 @@
   "main": "index.js",
   "scripts": {
     "setup": "python3 -m venv .venv && .venv/bin/python -m pip install -r requirements.txt",
-    "build": ".venv/bin/mkdocs build && cp -r static/* dist/ && mkdir -p dist/downloads && cp ../hw/rev-a/production/EconoPET_408096_A.zip ../hw/rev-a/production/jlcpcb-rev-a-bom.csv ../hw/rev-a/production/jlcpcb-rev-a-cpl.csv dist/downloads",
+    "build": ".venv/bin/mkdocs build && cp -r static/* dist/ && mkdir -p dist/downloads && cp ../hw/rev-b/mainboard/kicad/production/econopet-rev-b-jlcpcb-gerber.zip ../hw/rev-b/mainboard/kicad/production/econopet-rev-b-jlcpcb-bom.csv ../hw/rev-b/mainboard/kicad/production/econopet-rev-b-jlcpcb-cpl.csv ../hw/rev-b/mainboard/kicad/production/econopet-rev-b-mouser-bom.csv dist/downloads",
     "test": "caddy run --config Caddyfile"
   },
   "keywords": [],

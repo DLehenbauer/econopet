@@ -13,7 +13,8 @@ PROJECT_DIR="$(readlink -f "$SCRIPT_DIR/..")"
 SITE_DIR="$PROJECT_DIR/dist/site"
 PORT="${1:-8080}"
 
-if [[ ! -f "$SITE_DIR/index.html" ]]; then
+if [[ ! -f "$SITE_DIR/user-guide/index.html" ||
+      ! -f "$SITE_DIR/assembly-guide/index.html" ]]; then
     "$SCRIPT_DIR/build.sh"
 fi
 

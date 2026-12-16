@@ -2,17 +2,21 @@
 # SPDX-License-Identifier: CC0-1.0
 # https://github.com/dlehenbauer/econopet
 #
-# Build and validate the Typst PDF and responsive HTML manual atomically.
-# Usage: ./docs/manual.new/scripts/build.sh [entry.typ]
+# Build and validate the Typst PDF and responsive HTML manuals atomically.
+# Usage: ./docs/manual.new/scripts/build.sh
 
 set -euo pipefail
+
+if (( $# != 0 )); then
+    echo "Usage: $0" >&2
+    exit 2
+fi
 
 SCRIPT_DIR="$(readlink -f "$(dirname "$0")")"
 PROJECT_DIR="$(readlink -f "$SCRIPT_DIR/..")"
 DIST_DIR="$PROJECT_DIR/dist"
 STAGE_DIR="$(mktemp -d "$PROJECT_DIR/.dist.tmp.XXXXXX")"
 SITE_DIR="$STAGE_DIR/site"
-MAIN="${1:-$PROJECT_DIR/main.typ}"
 
 # Remove temporary staging output on exit and restore the previous dist/ backup
 # if the final swap fails after moving dist/ aside.
@@ -25,41 +29,65 @@ cleanup() {
 }
 trap cleanup EXIT
 
-mkdir -p "$SITE_DIR/downloads"
+# Build one manual's PDF and HTML bundle and stage its downloadable assets.
+build_manual() {
+    local entry="$1"
+    local pdf_dir="$2"
+    local pdf_filename="$3"
+    local site_dir="$4"
+    local pdf_path="$pdf_dir/$pdf_filename"
 
-# Compile the stable paged target first so PDF regressions fail independently.
-typst compile \
-    --root "$PROJECT_DIR" \
-    --font-path "$PROJECT_DIR/assets/fonts" \
-    "$MAIN" \
-    "$STAGE_DIR/manual.pdf"
+    mkdir -p "$site_dir/downloads"
 
-# Compile the experimental multi-page target and its static CSS/font assets.
-typst compile \
-    --root "$PROJECT_DIR" \
-    --font-path "$PROJECT_DIR/assets/fonts" \
-    --features html,bundle \
-    --format bundle \
-    "$MAIN" \
-    "$SITE_DIR"
+    # Compile the stable paged target first so PDF regressions fail independently.
+    typst compile \
+        --root "$PROJECT_DIR" \
+        --font-path "$PROJECT_DIR/assets/fonts" \
+        "$entry" \
+        "$pdf_path"
 
-# Make the PDF and static image assets (including subdirectories) available to HTML.
-cp "$STAGE_DIR/manual.pdf" "$SITE_DIR/downloads/manual.pdf"
-if [ -d "$PROJECT_DIR/assets/images" ]; then
-    (
-        cd "$PROJECT_DIR/assets/images"
-        find . -type f ! -name '.gitkeep' -print0 | while IFS= read -r -d '' rel; do
-            dest="$SITE_DIR/assets/images/${rel#./}"
-            mkdir -p "$(dirname "$dest")"
-            cp "$rel" "$dest"
-        done
-    )
-fi
+    # Compile the experimental HTML target and its static CSS/font assets.
+    typst compile \
+        --root "$PROJECT_DIR" \
+        --font-path "$PROJECT_DIR/assets/fonts" \
+        --features html,bundle \
+        --format bundle \
+        "$entry" \
+        "$site_dir"
 
-# Verify primary staged outputs exist and are non-empty before replacing dist/.
-test -s "$STAGE_DIR/manual.pdf"
+    cp "$pdf_path" "$site_dir/downloads/$pdf_filename"
+    if [ -d "$PROJECT_DIR/assets/images" ]; then
+        (
+            cd "$PROJECT_DIR/assets/images"
+            find . -type f ! -name '.gitkeep' -print0 | \
+            while IFS= read -r -d '' rel; do
+                dest="$site_dir/assets/images/${rel#./}"
+                mkdir -p "$(dirname "$dest")"
+                cp "$rel" "$dest"
+            done
+        )
+    fi
+
+    test -s "$pdf_path"
+    test -s "$site_dir/index.html"
+    test -s "$site_dir/assets/manual.css"
+}
+
+build_manual \
+    "$PROJECT_DIR/user-guide/main.typ" \
+    "$STAGE_DIR" \
+    "econopet-user-guide.pdf" \
+    "$SITE_DIR/user-guide"
+
+build_manual \
+    "$PROJECT_DIR/assembly-guide/main.typ" \
+    "$STAGE_DIR" \
+    "econopet-assembly-guide.pdf" \
+    "$SITE_DIR/assembly-guide"
+
+# Add the manual selector at the site root.
+cp "$PROJECT_DIR/index.html" "$SITE_DIR/index.html"
 test -s "$SITE_DIR/index.html"
-test -s "$SITE_DIR/assets/manual.css"
 
 # Check local HTML links, images, and internal anchors offline with lychee.
 lychee --offline --include-fragments --root-dir "$SITE_DIR" "$SITE_DIR"
@@ -75,4 +103,4 @@ if [ -n "$BACKUP_DIR" ]; then
     BACKUP_DIR=""
 fi
 
-printf 'Manual built in %s\n' "$DIST_DIR"
+printf 'Manuals built in %s\n' "$DIST_DIR"

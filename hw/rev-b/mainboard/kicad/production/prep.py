@@ -24,7 +24,7 @@ def write_csv(path, fieldnames, rows):
 def include_disclaimer(directory):
     """Add the project disclaimer to the generated Gerber archive."""
     disclaimer_path = directory.parents[4] / "DISCLAIMER.txt"
-    gerber_path = directory / "gerber.zip"
+    gerber_path = directory / "econopet-rev-b-jlcpcb-gerber.zip"
     if not disclaimer_path.is_file():
         raise FileNotFoundError(f"Missing disclaimer: {disclaimer_path}")
     if not gerber_path.is_file():
@@ -38,8 +38,8 @@ def include_disclaimer(directory):
 
 
 directory = Path(__file__).parent
-bom_path = directory / "bom.csv"
-positions_path = directory / "cpl.csv"
+bom_path = directory / "econopet-rev-b-jlcpcb-bom.csv"
+positions_path = directory / "econopet-rev-b-jlcpcb-cpl.csv"
 
 # Replace previous outputs with the newly generated fabrication files.
 (directory / "gerber_bom.csv").replace(bom_path)
@@ -48,9 +48,9 @@ positions_path = directory / "cpl.csv"
 bom_fields, bom_rows = read_csv(bom_path)
 position_fields, position_rows = read_csv(positions_path)
 if "LCSC Part #" not in bom_fields or "Designator" not in bom_fields:
-    raise ValueError("bom.csv is missing a required column")
+    raise ValueError(f"{bom_path.name} is missing a required column")
 if "Designator" not in position_fields:
-    raise ValueError("cpl.csv is missing a required column")
+    raise ValueError(f"{positions_path.name} is missing a required column")
 
 filtered_bom = [row for row in bom_rows if row["LCSC Part #"].strip()]
 bom_designators = {

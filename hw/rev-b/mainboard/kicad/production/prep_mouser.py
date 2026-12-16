@@ -45,8 +45,9 @@ class CutStrip:
 
 
 # Mouser export prices from 2026-12-07, without quantity discounts or tariffs.
-# All are gold EconoStik with 5.84 mm mating posts and 3.05 mm tails.
+# All have gold contacts, 5.84 mm mating posts, and 3.05 mm tails.
 HEADER_STOCK = (
+    HeaderStock("649-68001-203HLF", 1, 3, 24),
     HeaderStock("649-1012937892001BLF", 1, 20, 44),
     HeaderStock("649-1012938192401BLF", 2, 12, 40),
     HeaderStock("649-1012938195001BLF", 2, 25, 104),
@@ -57,7 +58,8 @@ HEADER_SOURCE_ROWS = {
     **{stock.part: stock.rows for stock in HEADER_STOCK},
 }
 HEADER_FOOTPRINT = re.compile(
-    r"Connector_PinHeader_2\.54mm:PinHeader_([12])x(\d+)_P2\.54mm_Vertical"
+    r"(?:Connector_PinHeader_2\.54mm|EconoPET):"
+    r"PinHeader_([12])x(\d+)_P2\.54mm_Vertical(?:_or_SolderJumper)?"
 )
 
 
@@ -337,7 +339,7 @@ if __name__ == "__main__":
     parser.parse_args()
     directory = Path(__file__).parent
     prepare_bom(
-        directory / "mouser.csv",
+        directory / "econopet-rev-b-mouser-bom.csv",
         directory / "mouser_bom.csv",
         directory / "mouser_cutting_guide.md",
     )

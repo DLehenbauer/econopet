@@ -46,7 +46,7 @@
       html.header(class: "manual-header", {
         html.a(href: "index.html", class: "manual-title", full-title)
         html.a(
-          href: "downloads/manual.pdf",
+          href: "downloads/" + meta.pdf-filename,
           class: "download-link",
           "Download PDF",
         )

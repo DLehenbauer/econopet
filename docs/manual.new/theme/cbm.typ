@@ -31,6 +31,7 @@
   logo-alt: "",
   title-logo: none,
   title-logo-alt: "",
+  pdf-filename: "manual.pdf",
   disclaimer: none,
   body,
 ) = {
@@ -58,6 +59,7 @@
     logo-alt: logo-alt,
     title-logo: title-logo,
     title-logo-alt: title-logo-alt,
+    pdf-filename: pdf-filename,
     disclaimer: disclaimer,
   )
 

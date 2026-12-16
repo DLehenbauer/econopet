@@ -1,0 +1,80 @@
+<!doctype html>
+<!-- SPDX-License-Identifier: CC0-1.0 -->
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="description" content="EconoPET manuals">
+    <title>EconoPET Manuals</title>
+    <style>
+      :root {
+        color-scheme: light dark;
+        font-family: "TeX Gyre Heros", Helvetica, Arial, sans-serif;
+        line-height: 1.5;
+        color: #111;
+        background: #fff;
+      }
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        min-height: 100vh;
+        margin: 0;
+        display: grid;
+        place-items: center;
+        padding: 2rem;
+      }
+      main {
+        width: min(100%, 32rem);
+        border-top: 0.2rem solid #be3938;
+        border-bottom: 0.35rem solid #172d74;
+        padding: 2rem 0 2.5rem;
+      }
+      h1 {
+        margin: 0 0 1.5rem;
+        font-size: clamp(2rem, 8vw, 3rem);
+        font-weight: 400;
+      }
+      nav {
+        display: grid;
+        gap: 1rem;
+      }
+      a {
+        display: block;
+        padding: 1rem 1.25rem;
+        color: inherit;
+        border: 1px solid #4b5563;
+        border-radius: 0.25rem;
+        font-size: 1.1rem;
+        font-weight: 700;
+        text-decoration: none;
+      }
+      a:hover,
+      a:focus-visible {
+        color: #172d74;
+        border-color: #be3938;
+        outline: 0.15rem solid #be3938;
+        outline-offset: 0.15rem;
+      }
+      @media (prefers-color-scheme: dark) {
+        :root {
+          color: #f9fafb;
+          background: #111;
+        }
+        a:hover,
+        a:focus-visible {
+          color: #fff;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <main>
+      <h1>EconoPET Manuals</h1>
+      <nav aria-label="EconoPET manuals">
+        <a href="user-guide/">User's Guide</a>
+        <a href="assembly-guide/">Assembly Guide</a>
+      </nav>
+    </main>
+  </body>
+</html>

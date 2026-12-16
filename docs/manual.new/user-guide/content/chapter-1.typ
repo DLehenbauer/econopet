@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: CC0-1.0
 // https://github.com/dlehenbauer/econopet
 
-#import "../components/manual.typ": note, warning
+#import "../../components/manual.typ": note, warning
 
 = General Description <ch-1>
 
@@ -30,15 +30,14 @@ display and USB keyboard (see @fig-1-1 and @fig-1-2).
   caption: [EconoPET as Stand-Alone Computer],
 ) <fig-1-2>
 
-This manual covers building, configuring, and installing the EconoPET 40/8096
-mainboard. If you already have an assembled and flashed board, you may skip
-@ch-2 and begin directly with @ch-3. The manual is organized as follows:
+This manual covers configuring and installing the EconoPET 40/8096 mainboard.
+For ordering, assembly, and initial firmware installation, see the separate
+#link("https://dlehenbauer.github.io/econopet/assembly-guide/")[Building an EconoPET]
+manual. This manual is organized as follows:
 
 / @ch-1.: Introduces the EconoPET 40/8096, lists its features and limitations,
   and summarizes safety and handling guidelines.
-/ @ch-2.: Explains how to order PCBs and parts, assemble the through-hole
-  components, and flash the initial bootloader.
-/ @ch-3.: Covers initializing the microSD card, configuring jumpers and DIP
+/ @ch-2.: Covers initializing the microSD card, configuring jumpers and DIP
   switches, installing the board in a CBM/PET case, and stand-alone operation.
 
 == Features <ch-1-features>

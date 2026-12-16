@@ -1,9 +1,9 @@
 # EconoPET Manual (Typst)
 
 This directory contains the reusable 1981 Commodore-style Typst manual theme
-and side-by-side replacement for the current MkDocs manual. One set of
-target-neutral Typst prose compiles to both a printable PDF and a responsive
-HTML site.
+and side-by-side replacement for the current MkDocs manual. The user and build
+guides have separate entry points and chapter content while compiling to
+printable PDFs and responsive HTML sites with the same shared theme.
 
 ## Build
 
@@ -13,13 +13,17 @@ Run from the repository root:
 ./docs/manual.new/scripts/build.sh
 ```
 
-To build a different entry-point file using the same theme, pass its path:
+The build produces:
 
-```sh
-./docs/manual.new/scripts/build.sh docs/manual.new/my-manual.typ
-```
+- `dist/econopet-user-guide.pdf`
+- `dist/econopet-assembly-guide.pdf`
+- `dist/site/index.html`
+- `dist/site/user-guide/index.html`
+- `dist/site/assembly-guide/index.html`
 
-Generated files are written to `docs/manual.new/dist/`.
+Generated files are written to `docs/manual.new/dist/`. Entry-point metadata
+under `user-guide/` and `assembly-guide/` selects each manual's chapter
+content.
 
 ## Preview
 
@@ -29,13 +33,15 @@ Serve the generated HTML manual locally with Caddy (default port `8080`):
 ./docs/manual.new/scripts/serve.sh
 ```
 
+Open `http://localhost:8080/` for links to both manuals.
+
 ## Authoring a Manual
 
 Create an entry file that imports `cbm-manual` from `theme/cbm.typ` and passes
 metadata once (use `\n` in `title` to control cover line breaks):
 
 ```typst
-#import "theme/cbm.typ": appendix, cbm-manual
+#import "../theme/cbm.typ": appendix, cbm-manual
 
 #show: cbm-manual.with(
   title: "EconoPET\nMainboard",
@@ -75,9 +81,10 @@ metadata once (use `\n` in `title` to control cover line breaks):
 
 ## Development
 
-Edit target-neutral prose in `content/`, reusable helpers in `components/`, and
-PDF or HTML presentation in `theme/`. Typst HTML and bundle export are
-experimental, so the build script enables `--features html,bundle` explicitly.
+Edit target-neutral prose in each manual's `content/`, reusable helpers in
+`components/`, and PDF or HTML presentation in `theme/`. Typst HTML and bundle
+export are experimental, so the build script enables `--features html,bundle`
+explicitly.
 
 The existing MkDocs project in `docs/manual` remains the published manual until
 this replacement is ready for cutover.

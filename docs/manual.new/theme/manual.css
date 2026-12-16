@@ -198,13 +198,19 @@ body {
   border: 1px solid var(--border-subtle);
   border-radius: 0.25rem;
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(14rem, 1fr));
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 1rem;
   font-size: 0.92rem;
 }
 
+.publication-info > div,
+.publication-publisher > div {
+  min-width: 0;
+}
+
 .publication-info p {
   margin: 0.2rem 0;
+  overflow-wrap: anywhere;
 }
 
 .publication-publisher {
@@ -217,6 +223,12 @@ body {
   width: 2.5rem;
   height: auto;
   flex-shrink: 0;
+}
+
+@media (max-width: 44rem) {
+  .publication-info {
+    grid-template-columns: 1fr;
+  }
 }
 
 @media (prefers-color-scheme: dark) {
