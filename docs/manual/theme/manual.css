@@ -1,0 +1,572 @@
+/* SPDX-License-Identifier: CC0-1.0 */
+/* https://github.com/dlehenbauer/econopet */
+
+@font-face {
+  font-family: "TeX Gyre Heros";
+  src: url("fonts/texgyreheros-regular.otf") format("opentype");
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "TeX Gyre Heros";
+  src: url("fonts/texgyreheros-bold.otf") format("opentype");
+  font-weight: 700;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "TeX Gyre Heros";
+  src: url("fonts/texgyreheros-italic.otf") format("opentype");
+  font-weight: 400;
+  font-style: italic;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "TeX Gyre Heros";
+  src: url("fonts/texgyreheros-bolditalic.otf") format("opentype");
+  font-weight: 700;
+  font-style: italic;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "TeX Gyre Cursor";
+  src: url("fonts/texgyrecursor-regular.otf") format("opentype");
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "TeX Gyre Cursor";
+  src: url("fonts/texgyrecursor-bold.otf") format("opentype");
+  font-weight: 700;
+  font-style: normal;
+  font-display: swap;
+}
+
+:root {
+  color-scheme: light dark;
+  --cbm-blue: #172d74;
+  --cbm-red: #be3938;
+  --ink: #111111;
+  --muted: #4b5563;
+  --bg: #ffffff;
+  --surface: #f7f8fa;
+  --border: #222222;
+  --border-subtle: #d1d5db;
+  font-family:
+    "TeX Gyre Heros", Helvetica, Arial, "DejaVu Sans", sans-serif;
+  color: var(--ink);
+  background: var(--bg);
+  font-size: 16px;
+  line-height: 1.54;
+  letter-spacing: 0.012em;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+}
+
+.manual-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  padding: 0.85rem max(1.25rem, calc((100vw - 52rem) / 2));
+  color: #fff;
+  background: var(--cbm-blue);
+  border-bottom: 3px solid var(--cbm-red);
+}
+
+.manual-header a {
+  color: inherit;
+}
+
+.manual-title {
+  font-size: 1rem;
+  font-weight: 700;
+  text-decoration: none;
+}
+
+.download-link {
+  flex-shrink: 0;
+  padding: 0.35rem 0.7rem;
+  border: 1px solid rgb(255 255 255 / 65%);
+  border-radius: 0.25rem;
+  font-size: 0.9rem;
+  text-decoration: none;
+}
+
+.manual-content {
+  width: min(100% - 2.5rem, 48rem);
+  min-height: calc(100vh - 8rem);
+  margin: 0 auto;
+  padding: 2rem 0 4rem;
+}
+
+/* Cover hero */
+.cover-hero {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 1.75rem;
+  padding: 1.5rem 0 2.5rem;
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.cover-title-block {
+  align-self: flex-end;
+  width: min(100%, 24rem);
+  text-align: right;
+}
+
+.cover-rule {
+  height: 1.5px;
+  background: var(--cbm-red);
+  margin: 0.5rem 0;
+}
+
+.cover-main-title {
+  margin: 0;
+  font-size: clamp(1.75rem, 5vw, 2.4rem);
+  font-weight: 400;
+  line-height: 1.15;
+  letter-spacing: 0;
+  color: var(--ink);
+}
+
+.cover-subtitle {
+  margin: 0.35rem 0;
+  font-size: clamp(1.5rem, 4.5vw, 2.1rem);
+  font-weight: 400;
+  letter-spacing: 0;
+  color: var(--cbm-blue);
+}
+
+.cover-part-number {
+  margin: 0.25rem 0;
+  font-size: 0.95rem;
+  font-weight: 400;
+  letter-spacing: 0;
+  color: var(--ink);
+}
+
+.cover-photo {
+  max-width: min(100%, 40rem);
+  height: auto;
+  background: #ffffff;
+  border-radius: 0.25rem;
+}
+
+.cover-logo {
+  max-width: 14rem;
+  height: auto;
+}
+
+.cover-stripes {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  margin-top: 0.75rem;
+}
+
+.cover-stripe-blue {
+  height: 0.45rem;
+  background: var(--cbm-blue);
+}
+
+.cover-stripe-red {
+  height: 0.45rem;
+  background: var(--cbm-red);
+}
+
+/* Publication info */
+.publication-info {
+  margin: 2rem 0;
+  padding: 1.25rem;
+  background: var(--surface);
+  border: 1px solid var(--border-subtle);
+  border-radius: 0.25rem;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 1rem;
+  font-size: 0.92rem;
+}
+
+.publication-info > div,
+.publication-publisher > div {
+  min-width: 0;
+}
+
+.publication-info p {
+  margin: 0.2rem 0;
+  overflow-wrap: anywhere;
+}
+
+.publication-publisher {
+  display: flex;
+  align-items: center;
+  gap: 0.85rem;
+}
+
+.publication-logo {
+  width: 2.5rem;
+  height: auto;
+  flex-shrink: 0;
+}
+
+@media (max-width: 44rem) {
+  .publication-info {
+    grid-template-columns: 1fr;
+  }
+}
+
+@media (prefers-color-scheme: dark) {
+  .publication-logo {
+    filter: invert(1);
+  }
+}
+
+/* Optional warranty disclaimer */
+.disclaimer {
+  margin: 2rem 0;
+  padding: 1.25rem 1.5rem;
+  border-top: 1px solid var(--border-subtle);
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.disclaimer-heading {
+  text-align: center;
+  font-size: 1.15rem;
+  font-weight: 700;
+  letter-spacing: 0.045em;
+  margin: 0 0 1rem;
+}
+
+.disclaimer-body p:first-child {
+  margin-top: 0;
+}
+
+.disclaimer-body p:last-child {
+  margin-bottom: 0;
+}
+
+/* Auto-generated Table of Contents, Illustrations, and Tables */
+.toc-section {
+  margin: 2rem 0;
+  padding-bottom: 1.5rem;
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.toc-heading {
+  text-align: center;
+  font-size: 1.15rem;
+  font-weight: 700;
+  letter-spacing: 0.045em;
+  margin: 1.5rem 0 0.75rem;
+}
+
+.toc-section nav ol {
+  padding-left: 0;
+  margin: 0;
+}
+
+.toc-section nav ol ol {
+  padding-left: 1.35rem;
+}
+
+.toc-section nav li {
+  margin: 0.28rem 0;
+}
+
+.toc-main nav > ol > li > div,
+.toc-main nav > ol > li > a {
+  margin-top: 0.75rem;
+  font-weight: 700;
+}
+
+/* Typst inserts a preserved space after the first empty prefix at each level. */
+.toc-main .prefix:empty + span[style*="white-space"] {
+  display: none;
+}
+
+/* Heading hierarchy: h1 = cover, h2 = chapter, h3 = section, h4 = subsection */
+.chapter-header {
+  text-align: center;
+  margin: 3rem 0 1.75rem;
+  padding-top: 2rem;
+  border-top: 2px solid var(--border-subtle);
+}
+
+.chapter-number {
+  margin: 0 0 0.8rem;
+  font-size: clamp(1.35rem, 4vw, 1.6rem);
+  font-weight: 700;
+  letter-spacing: 0.045em;
+  color: var(--ink);
+}
+
+.chapter-title {
+  margin: 0;
+  font-size: clamp(1.4rem, 4.5vw, 1.7rem);
+  font-weight: 700;
+  letter-spacing: 0.045em;
+  text-transform: uppercase;
+  color: var(--ink);
+}
+
+.section-heading {
+  margin-top: 2rem;
+  margin-bottom: 0.9rem;
+  font-size: 1.2rem;
+  font-weight: 700;
+  letter-spacing: 0.045em;
+  text-transform: uppercase;
+  color: var(--ink);
+}
+
+.subsection-heading {
+  margin-top: 1.6rem;
+  margin-bottom: 0.85rem;
+  font-size: 1.1rem;
+  font-weight: 700;
+  letter-spacing: 0.045em;
+  color: var(--ink);
+}
+
+.minor-heading {
+  margin-top: 1.25rem;
+  margin-bottom: 0.5rem;
+  font-size: 1rem;
+  font-weight: 700;
+  color: var(--ink);
+}
+
+a {
+  color: var(--cbm-blue);
+  text-decoration: none;
+}
+
+a:hover {
+  text-decoration: underline;
+}
+
+/* Native tight (compact indented) vs loose (flush-left double-spaced) lists */
+.list-compact ol,
+.list-compact ul {
+  margin: 0.75rem 0 1.1rem;
+  padding-left: 2.2rem;
+}
+
+.list-compact li {
+  margin: 0.25rem 0;
+}
+
+.list-loose ol,
+.list-loose ul {
+  margin: 1rem 0 1.25rem;
+  padding-left: 1.35rem;
+}
+
+.list-loose li {
+  margin: 0.95rem 0;
+}
+
+/* Responsive data tables */
+.table-wrap {
+  margin: 1.25rem 0;
+  overflow-x: auto;
+}
+
+.table-wrap table {
+  width: 100%;
+  border-collapse: collapse;
+  text-align: left;
+  font-size: 0.95rem;
+}
+
+.table-wrap th,
+.table-wrap td {
+  padding: 0.5rem 0.65rem;
+  border-bottom: 1px solid var(--border-subtle);
+  vertical-align: top;
+}
+
+.table-wrap thead th,
+.table-wrap tr:first-child th {
+  border-top: 1.5px solid var(--border);
+  border-bottom: 1.5px solid var(--border);
+  font-weight: 700;
+}
+
+/* Inline code */
+code {
+  font-family: "TeX Gyre Cursor", "DejaVu Sans Mono", ui-monospace, monospace;
+  font-size: 0.92em;
+  letter-spacing: 0;
+}
+
+/* Native term lists (e.g. Chapter overview) */
+dl {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: 0.65rem 1.25rem;
+  margin: 1.1rem 0 1.25rem 1.25rem;
+}
+
+dt {
+  font-weight: 400;
+  white-space: nowrap;
+}
+
+dd {
+  margin: 0;
+}
+
+/* Classic Commodore boxed WARNING / NOTE callouts */
+.callout {
+  margin: 1.35rem auto;
+  max-width: 40rem;
+  padding: 0.7rem 1.15rem;
+  border: 1.5px solid var(--border);
+  background: var(--surface);
+}
+
+.callout-title {
+  text-align: center;
+  font-weight: 700;
+  letter-spacing: 0.045em;
+  margin-bottom: 0.35rem;
+}
+
+.callout-body p:first-child {
+  margin-top: 0;
+}
+
+.callout-body p:last-child {
+  margin-bottom: 0;
+}
+
+.callout-warning {
+  border-color: var(--cbm-red);
+}
+
+.callout-warning .callout-title {
+  color: var(--cbm-red);
+}
+
+/* Native figures and code listings */
+figure {
+  margin: 2rem auto;
+  text-align: center;
+}
+
+figure img {
+  max-width: 100%;
+  height: auto;
+  background: #ffffff;
+  padding: 0.5rem;
+  border-radius: 0.2rem;
+}
+
+figcaption {
+  margin: 0.75rem 0;
+  font-weight: 700;
+  font-size: 0.98rem;
+}
+
+pre {
+  text-align: left;
+  overflow-x: auto;
+  padding: 1rem 1.25rem;
+  background: var(--surface);
+  border: 1px solid var(--border-subtle);
+  border-radius: 0.25rem;
+  font-family: "TeX Gyre Cursor", "DejaVu Sans Mono", ui-monospace, monospace;
+  font-size: 0.85rem;
+  line-height: 1.45;
+  letter-spacing: 0;
+  margin: 0;
+}
+
+/* Back cover colophon */
+.back-cover {
+  margin-top: 3rem;
+  padding-top: 2rem;
+  border-top: 2px solid var(--border-subtle);
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 0.5rem;
+}
+
+.back-cover-address {
+  margin: 0;
+  font-size: 0.85rem;
+  color: var(--muted);
+  line-height: 1.4;
+}
+
+.manual-footer {
+  padding: 1.25rem;
+  color: var(--muted);
+  font-size: 0.88rem;
+  text-align: center;
+  border-top: 1px solid var(--border-subtle);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --cbm-blue: #8fb0ff;
+    --cbm-red: #f07170;
+    --ink: #e5e9ed;
+    --muted: #aab4bd;
+    --bg: #151a1e;
+    --surface: #1d242a;
+    --border: #9ca3af;
+    --border-subtle: #374151;
+  }
+
+  .manual-header {
+    background: #172d74;
+    border-bottom-color: #be3938;
+  }
+
+  .cover-logo,
+  .back-cover img {
+    background: #ffffff;
+    padding: 0.35rem 0.6rem;
+    border-radius: 0.25rem;
+  }
+}
+
+@media (max-width: 40rem) {
+  .manual-header {
+    flex-direction: column;
+    align-items: flex-start;
+  }
+
+  .manual-content {
+    width: min(100% - 1.75rem, 48rem);
+    padding-top: 1.25rem;
+  }
+
+  .cover-title-block {
+    align-self: stretch;
+  }
+
+  dl {
+    grid-template-columns: 1fr;
+    margin-left: 0;
+  }
+}

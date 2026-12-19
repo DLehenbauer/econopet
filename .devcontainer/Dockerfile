@@ -300,6 +300,14 @@ RUN curl -fsSL "https://github.com/typst/typst/releases/download/${TYPST_VERSION
     rm -f /tmp/typst.tar.xz && \
     typst --version
 
+# Install Lychee for checking links and anchors in generated documentation.
+# From https://github.com/lycheeverse/lychee/releases
+ARG LYCHEE_VERSION="lychee-v0.24.2"
+RUN curl -fsSL "https://github.com/lycheeverse/lychee/releases/download/${LYCHEE_VERSION}/lychee-x86_64-unknown-linux-musl.tar.gz" -o /tmp/lychee.tar.gz && \
+    tar -xzf /tmp/lychee.tar.gz -C /usr/local/bin --strip-components=1 lychee-x86_64-unknown-linux-musl/lychee && \
+    rm -f /tmp/lychee.tar.gz && \
+    lychee --version
+
 # Install uv (Python package manager for m6502 tests)
 # (See: https://github.com/astral-sh/uv)
 RUN curl -LsSf https://astral.sh/uv/install.sh | sh
