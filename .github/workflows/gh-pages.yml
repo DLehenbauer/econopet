@@ -37,6 +37,8 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: '20'
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v7
       - name: Install manual build tools
         env:
           TYPST_VERSION: v0.15.1

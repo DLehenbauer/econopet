@@ -88,3 +88,14 @@ explicitly.
 
 The site publishes the Rev. B assembly guide. The existing user manual and its
 links remain unchanged.
+
+## Disclaimer
+
+Both manuals and the repository's `DISCLAIMER.txt` use
+[`components/disclaimer.typ`](components/disclaimer.typ). The manual build
+checks that the plain-text file is current. After editing the shared disclaimer,
+regenerate it from the repository root:
+
+```sh
+uv run --no-project python docs/manual/scripts/disclaimer.py --write
+```

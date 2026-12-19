@@ -10,33 +10,15 @@ See the [project page](https://dlehenbauer.github.io/econopet) for user manual a
 
 ## Manufacturing
 
-> **⚠️ Warning:** Rev B is not perfect. Before ordering, review the currently [known issues](https://github.com/DLehenbauer/econopet/issues?q=is%3Aissue%20label%3Arev-b%20label%3Aerrata) and understand that new issues may be discovered over time.
+> **⚠️ Warning:** Before ordering parts, review the current [known issues](https://github.com/DLehenbauer/econopet/issues?q=is%3Aissue%20label%3Arev-b%20label%3Aerrata) and understand that new issues may be discovered over time.
 
 For Rev. B manufacturing and assembly instructions, see the
-[Rev. B Assembly Guide](https://dlehenbauer.github.io/econopet/assembly-guide/)
-or [download the PDF](https://dlehenbauer.github.io/econopet/assembly-guide/downloads/econopet-assembly-guide.pdf).
+[Rev. B Assembly Guide](https://dlehenbauer.github.io/econopet/assembly-guide/).
 
 ## Disclaimer
 
-The EconoPET project and any resulting hardware are provided "AS IS" and "AS
-AVAILABLE," with all faults and without warranties of any kind, to the maximum
-extent permitted by applicable law. Sourcing, fabricating, assembling,
-modifying, installing, or operating EconoPET hardware involves electrical,
-thermal, mechanical, and chemical hazards, including lethal mains and CRT
-voltages. You assume sole responsibility for safe parts selection, assembly,
-testing, installation, use, and regulatory compliance.
-
-To the maximum extent permitted by applicable law, the authors and contributors
-are not liable for damages, injury, death, fire, equipment damage, or loss of
-data arising from the project. Anyone who manufactures, modifies, sells, or
-distributes hardware based on this project does so on their own behalf and
-responsibility.
-
-EconoPET is an experimental, uncertified open-hardware subassembly. It is not
-intended for life-support, medical, industrial, safety-critical, or fail-safe
-applications. See [DISCLAIMER.txt](DISCLAIMER.txt) and the
-[EconoPET User's Guide](https://dlehenbauer.github.io/econopet/) for the complete
-disclaimer and safety guidance.
+See [DISCLAIMER.txt](DISCLAIMER.txt) for warranty, liability, and safety
+information.
 
 ## Development
 

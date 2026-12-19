@@ -29,6 +29,10 @@ cleanup() {
 }
 trap cleanup EXIT
 
+# Keep the repository disclaimer synchronized with the shared manual source.
+uv run --no-project python -m unittest discover -s "$SCRIPT_DIR" -p 'test_*.py'
+uv run --no-project python "$SCRIPT_DIR/disclaimer.py" --check
+
 # Build one manual's PDF and HTML bundle and stage its downloadable assets.
 build_manual() {
     local entry="$1"
