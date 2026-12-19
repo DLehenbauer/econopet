@@ -1,0 +1,650 @@
+<?xml version="1.0" encoding="UTF-8" standalone="no"?>
+<svg
+   width="400.09814mm"
+   height="167.40663mm"
+   viewBox="0 0 400.09814 167.40663"
+   version="1.1"
+   id="svg102"
+   sodipodi:docname="mainboard-assembly-top.svg"
+   inkscape:version="1.4.4 (dcaf3e7, 2026-05-05)"
+   xmlns:inkscape="http://www.inkscape.org/namespaces/inkscape"
+   xmlns:sodipodi="http://sodipodi.sourceforge.net/DTD/sodipodi-0.dtd"
+   xmlns="http://www.w3.org/2000/svg"
+   xmlns:svg="http://www.w3.org/2000/svg">
+  <defs
+     id="defs102" />
+  <sodipodi:namedview
+     id="namedview102"
+     pagecolor="#ffffff"
+     bordercolor="#000000"
+     borderopacity="0.25"
+     inkscape:showpageshadow="2"
+     inkscape:pageopacity="0.0"
+     inkscape:pagecheckerboard="0"
+     inkscape:deskcolor="#d1d1d1"
+     inkscape:document-units="mm"
+     inkscape:zoom="1.1433196"
+     inkscape:cx="711.52455"
+     inkscape:cy="431.63782"
+     inkscape:window-width="3840"
+     inkscape:window-height="2054"
+     inkscape:window-x="-11"
+     inkscape:window-y="-11"
+     inkscape:window-maximized="1"
+     inkscape:current-layer="svg102" />
+  <rect
+     width="400.09814"
+     height="167.40663"
+     fill="#ffffff"
+     id="rect1"
+     x="0"
+     y="0"
+     style="stroke-width:0.732768" />
+  <path
+     d="M 89.176246,4.3717352 V 18.401735 l 0.01,0.11 0.05,0.22 0.11,0.21 0.15,0.17 0.19,0.13 0.21,0.08 0.23,0.03 0.23,-0.03 0.21,-0.08 0.19,-0.13 0.15,-0.17 0.11,-0.21 0.05,-0.22 0.01,-0.11 V 4.3717352 l 1.32,-1.33 h 36.860004 l 1.33,1.33 v 14.0299998 0.11 l 0.06,0.22 0.1,0.21 0.15,0.17 0.19,0.13 0.22,0.08 0.22,0.03 0.23,-0.03 0.22,-0.08 0.19,-0.13 0.15,-0.17 0.1,-0.21 0.06,-0.22 v -0.11 -14.0299998 l 1.33,-1.33 h 6.75 4.17 l 1.33,1.33 v 15.7299998 0.17 l 0.06,0.32 0.11,0.32 0.17,0.28 0.21,0.26 0.25,0.21 0.29,0.16 0.31,0.12 0.33,0.05 0.16,0.01 h 47.02 l 0.16,-0.01 0.33,-0.05 0.31,-0.12 0.29,-0.16 0.25,-0.21 0.21,-0.26 0.17,-0.28 0.11,-0.32 0.06,-0.32 v -0.17 -15.7299998 l 1.33,-1.33 h 4.17 6.6 l 1.33,1.33 v 14.0299998 0.11 l 0.06,0.22 0.1,0.21 0.15,0.17 0.19,0.13 0.22,0.08 0.23,0.03 0.22,-0.03 0.22,-0.08 0.19,-0.13 0.15,-0.17 0.1,-0.21 0.06,-0.22 v -0.11 -14.0299998 l 1.33,-1.33 h 48.68 l 1.33,1.33 V 18.401735 l 0.01,0.11 0.05,0.22 0.11,0.21 0.15,0.17 0.19,0.13 0.21,0.08 0.23,0.03 0.23,-0.03 0.21,-0.08 0.19,-0.13 0.15,-0.17 0.11,-0.21 0.05,-0.22 0.01,-0.11 V 4.3717352 l 1.32,-1.33 h 0.84 4.17 l 1.33,1.33 v 15.7299998 0.17 l 0.06,0.32 0.11,0.32 0.17,0.28 0.21,0.26 0.25,0.21 0.29,0.16 0.31,0.12 0.33,0.05 0.16,0.01 h 46.49 l 0.16,-0.01 0.33,-0.05 0.31,-0.12 0.29,-0.16 0.25,-0.21 0.21,-0.26 0.17,-0.28 0.11,-0.32 0.06,-0.32 v -0.17 -15.7299998 l 1.33,-1.33 h 4.17 18.43 l 1.33,1.33 v 14.0299998 0.11 l 0.05,0.22 0.11,0.21 0.15,0.17 0.19,0.13 0.22,0.08 0.22,0.03 0.23,-0.03 0.22,-0.08 0.19,-0.13 0.15,-0.17 0.1,-0.21 0.06,-0.22 v -0.11 -14.0299998 l 1.33,-1.33 h 6.6 4.17 l 1.32,1.33 V 20.101735 l 0.01,0.17 0.06,0.32 0.11,0.32 0.16,0.28 0.22,0.26 0.25,0.21 0.29,0.16 0.31,0.12 0.32,0.05 0.17,0.01 h 14.41 0.16 l 0.33,0.06 0.31,0.11 0.29,0.17 0.25,0.21 0.21,0.25 0.17,0.29 0.11,0.31 0.06,0.33 v 0.16 l -0.01,60.67 v 0.17 l 0.06,0.32 0.11,0.31 0.17,0.29 0.21,0.25 0.26,0.22 0.28,0.16 0.31,0.12 0.33,0.05 0.17,0.01 h 8.95 0.16 l 0.32,0.06 0.3,0.11 0.28,0.16 0.25,0.21 0.21,0.25 0.16,0.28 0.11,0.3 0.06,0.32 v 0.32 l -0.06,0.32 -0.11,0.31 -0.16,0.28 -0.21,0.25 -0.25,0.2 -0.28,0.17 -0.3,0.11 -0.32,0.05 -0.16,0.01 h -1.65 -8.39 v -0.45 -0.12 l -0.06,-0.23 -0.11,-0.21 -0.15,-0.17 -0.19,-0.13 -0.22,-0.09 -0.24,-0.03 -0.23,0.03 -0.22,0.09 -0.19,0.13 -0.16,0.17 -0.11,0.21 -0.05,0.23 -0.01,0.12 v 0.45 h -6.46 -0.11 l -0.2,0.06 -0.18,0.12 -0.14,0.16 -0.09,0.19 -0.03,0.21 0.03,0.21 0.09,0.2 0.14,0.16 0.18,0.11 0.2,0.06 0.11,0.01 v 6.87 h -0.11 l -0.2,0.06 -0.18,0.11 -0.14,0.17 -0.09,0.19 -0.03,0.21 0.03,0.21 0.09,0.2 0.14,0.16 0.18,0.11 0.2,0.06001 0.11,0.01 h 6.46 v 0.45 l 0.01,0.11 0.05,0.23 0.11,0.21 0.16,0.18 0.19,0.13 0.22,0.08 0.23,0.03 0.24,-0.03 0.22,-0.08 0.19,-0.13 0.15,-0.18 0.11,-0.21 0.06,-0.23 v -0.11 -0.45 h 8.39 1.64 0.16 l 0.32,0.06 0.31,0.11 0.28,0.16 0.25,0.21 0.21,0.25 0.16,0.28 0.11,0.31 0.06,0.32 v 0.16 5.4 0.13 l -0.06,0.24 -0.11,0.23 -0.16,0.2 -0.19,0.16 -0.23,0.11 -0.25,0.06 -0.13,0.01 h -0.21 -0.13 l -0.25,0.06 -0.23,0.11 -0.2,0.16 -0.16,0.2 -0.11,0.23 -0.05,0.25 -0.01,0.12 v 16.42 l 0.01,0.13 0.05,0.25 0.11,0.23 0.16,0.2 0.2,0.16 0.23,0.11 0.25,0.05 0.13,0.01 h 0.22 0.13 l 0.24,0.06 0.23,0.11 0.19,0.16 0.16,0.2 0.11,0.23 0.06,0.24 v 0.13 24.57 l -0.01,0.16 -0.05,0.33 -0.12,0.31 -0.16,0.28 -0.21,0.26 -0.25,0.21 -0.29,0.17 -0.3,0.11 -0.33,0.06 -0.16,0.01 h -8.91 -0.17 l -0.32,0.06 -0.32,0.11 -0.28,0.17 -0.26,0.21 -0.21,0.25 -0.16,0.29 -0.12,0.31 -0.06,0.33 v 0.16 5.69 0.16 l -0.06,0.33 -0.11,0.31 -0.16,0.28 -0.21,0.25 -0.25,0.22 -0.29,0.16 -0.31,0.12 -0.32,0.06 h -0.16 -239.83 -0.17 l -0.32,-0.06 -0.31,-0.11 -0.29,-0.16 -0.25,-0.21 -0.21,-0.26 -0.17,-0.28 -0.11,-0.31 -0.06,-0.32 -0.01,-0.17 v -15.16 -0.17 l -0.06,-0.33 -0.11,-0.31 -0.16,-0.29 -0.21,-0.26 -0.26,-0.21 -0.29,-0.17 -0.31,-0.11 -0.33,-0.06 -0.16,-0.01 h -14.41 l -0.17,0.01 -0.32,0.06 -0.32,0.11 -0.28,0.16 -0.26,0.22 -0.21,0.25 -0.16,0.29 -0.12,0.31 -0.05,0.32 -0.01,0.17 v 15.74 l -1.33,1.32 h -4.17 -18.420004 l -1.33,-1.32 v -14.03 -0.12 l -0.06,-0.22 -0.11,-0.2 -0.15,-0.18 -0.19,-0.13 -0.21,-0.08 -0.23,-0.03 -0.23,0.03 -0.21,0.08 -0.19,0.13 -0.15,0.18 -0.11,0.2 -0.05,0.22 -0.01,0.12 v 14.03 l -1.32,1.32 h -6.6 -4.17 l -1.33,-1.32 v -15.74 -0.17 l -0.06,-0.32 -0.11,-0.31 -0.17,-0.29 -0.21,-0.25 -0.25,-0.22 -0.29,-0.16 -0.31,-0.11 -0.33,-0.06 -0.16,-0.01 h -14.41 l -0.17,0.01 -0.32,0.06 -0.32,0.11 -0.28,0.16 -0.26,0.22 -0.21,0.25 -0.16,0.29 -0.12,0.31 -0.06,0.32 v 0.17 15.17 0.16 l -0.06,0.33 -0.11,0.31 -0.17,0.29 -0.21,0.25 -0.25,0.21 -0.29,0.17 -0.31,0.11 -0.33,0.06 h -0.16 -54.8000005 -0.17 l -0.33,-0.06 -0.31,-0.11 -0.28,-0.17 -0.26,-0.21 -0.21,-0.25 -0.17,-0.29 -0.11,-0.31 -0.06,-0.33 v -0.16 -138.400005 -0.16 l 0.06,-0.33 0.11,-0.31 0.17,-0.29 0.21,-0.25 0.26,-0.21 0.28,-0.17 0.31,-0.11 0.33,-0.06 h 0.17 63.0900005 l 0.16,-0.01 0.33,-0.05 0.31,-0.12 0.29,-0.16 0.25,-0.21 0.21,-0.26 0.17,-0.28 0.11,-0.32 0.06,-0.32 v -0.17 -15.7299998 l 1.33,-1.33 h 4.17 12.51 z"
+     fill="#ffffff"
+     fill-rule="evenodd"
+     stroke="#000000"
+     stroke-width="0.45"
+     id="path2" />
+  <circle
+     cx="12.436246"
+     cy="40.961739"
+     r="2.99"
+     fill="none"
+     stroke="#000000"
+     stroke-width="0.3"
+     id="circle2" />
+  <circle
+     cx="363.16623"
+     cy="40.961739"
+     r="2.99"
+     fill="none"
+     stroke="#000000"
+     stroke-width="0.3"
+     id="circle3" />
+  <circle
+     cx="23.336246"
+     cy="135.75174"
+     r="2.6099999"
+     fill="none"
+     stroke="#000000"
+     stroke-width="0.3"
+     id="circle4" />
+  <circle
+     cx="381.08624"
+     cy="138.40173"
+     r="2.6099999"
+     fill="none"
+     stroke="#000000"
+     stroke-width="0.3"
+     id="circle5" />
+  <rect
+     x="78.616241"
+     y="45.211739"
+     width="27.530001"
+     height="76.940002"
+     fill="#e8e8e8"
+     stroke="#000000"
+     stroke-width="0.22"
+     id="rect5" />
+  <rect
+     x="185.04625"
+     y="45.211739"
+     width="27.530001"
+     height="76.940002"
+     fill="#e8e8e8"
+     stroke="#000000"
+     stroke-width="0.22"
+     id="rect6" />
+  <rect
+     x="141.30624"
+     y="45.211739"
+     width="27.530001"
+     height="76.940002"
+     fill="#e8e8e8"
+     stroke="#000000"
+     stroke-width="0.22"
+     id="rect7" />
+  <rect
+     x="109.96624"
+     y="45.211739"
+     width="27.530001"
+     height="76.940002"
+     fill="#e8e8e8"
+     stroke="#000000"
+     stroke-width="0.22"
+     id="rect8" />
+  <rect
+     x="4.9462452"
+     y="142.99173"
+     width="54.619999"
+     height="16.57"
+     fill="#e8e8e8"
+     stroke="#000000"
+     stroke-width="0.22"
+     id="rect11" />
+  <rect
+     x="251.72626"
+     y="45.221733"
+     width="9.3100004"
+     height="96.489998"
+     fill="#e8e8e8"
+     stroke="#000000"
+     stroke-width="0.22"
+     id="rect12" />
+  <rect
+     x="313.73624"
+     y="50.541733"
+     width="43.389999"
+     height="14.91"
+     fill="#e8e8e8"
+     stroke="#000000"
+     stroke-width="0.22"
+     id="rect14" />
+  <rect
+     x="296.06625"
+     y="142.92174"
+     width="24.389999"
+     height="21.809999"
+     fill="#e8e8e8"
+     stroke="#000000"
+     stroke-width="0.22"
+     id="rect17" />
+  <rect
+     x="261.94623"
+     y="142.92174"
+     width="24.389999"
+     height="21.809999"
+     fill="#e8e8e8"
+     stroke="#000000"
+     stroke-width="0.22"
+     id="rect18" />
+  <rect
+     x="141.50624"
+     y="154.05174"
+     width="77.529999"
+     height="5.5100002"
+     fill="#e8e8e8"
+     stroke="#000000"
+     stroke-width="0.22"
+     id="rect19" />
+  <rect
+     x="2.5673962"
+     y="111.94289"
+     width="24.037699"
+     height="14.617698"
+     fill="#e8e8e8"
+     stroke="#000000"
+     stroke-width="0.202301"
+     id="rect20" />
+  <rect
+     x="213.25624"
+     y="23.871735"
+     width="43.419998"
+     height="9.3100004"
+     fill="#e8e8e8"
+     stroke="#000000"
+     stroke-width="0.22"
+     id="rect21" />
+  <rect
+     x="34.876247"
+     y="40.711739"
+     width="19.540001"
+     height="19.540001"
+     fill="#e8e8e8"
+     stroke="#000000"
+     stroke-width="0.22"
+     id="rect22"
+     rx="9.7700005" />
+  <rect
+     x="34.876247"
+     y="74.991737"
+     width="19.540001"
+     height="19.540001"
+     fill="#e8e8e8"
+     stroke="#000000"
+     stroke-width="0.22"
+     id="rect23"
+     rx="9.7700005" />
+  <rect
+     x="373.32623"
+     y="87.111732"
+     width="23.27"
+     height="15.96"
+     fill="#e8e8e8"
+     stroke="#000000"
+     stroke-width="0.22"
+     id="rect24" />
+  <rect
+     x="326.36624"
+     y="75.561737"
+     width="9.3100004"
+     height="39.619999"
+     fill="#e8e8e8"
+     stroke="#000000"
+     stroke-width="0.22"
+     id="rect25" />
+  <rect
+     x="360.21625"
+     y="48.611732"
+     width="18.799999"
+     height="18.799999"
+     fill="#e8e8e8"
+     stroke="#000000"
+     stroke-width="0.22"
+     id="rect26" />
+  <rect
+     x="90.026245"
+     y="23.871735"
+     width="35.810001"
+     height="9.3100004"
+     fill="#e8e8e8"
+     stroke="#000000"
+     stroke-width="0.22"
+     id="rect27" />
+  <rect
+     x="141.53624"
+     y="134.92174"
+     width="32.009998"
+     height="9.3100004"
+     fill="#e8e8e8"
+     stroke="#000000"
+     stroke-width="0.22"
+     id="rect28" />
+  <rect
+     x="280.09625"
+     y="124.44174"
+     width="14.84"
+     height="14.76"
+     fill="#e8e8e8"
+     stroke="#000000"
+     stroke-width="0.22"
+     id="rect29" />
+  <rect
+     x="224.67624"
+     y="154.05174"
+     width="28.27"
+     height="5.5100002"
+     fill="#e8e8e8"
+     stroke="#000000"
+     stroke-width="0.22"
+     id="rect30" />
+  <rect
+     x="385.34625"
+     y="131.67174"
+     width="9.6899996"
+     height="14.46"
+     fill="#e8e8e8"
+     stroke="#000000"
+     stroke-width="0.22"
+     id="rect31" />
+  <rect
+     x="87.796242"
+     y="137.96173"
+     width="24.469999"
+     height="5.5100002"
+     fill="#e8e8e8"
+     stroke="#000000"
+     stroke-width="0.22"
+     id="rect32" />
+  <rect
+     x="332.85623"
+     y="23.871735"
+     width="24.469999"
+     height="5.5100002"
+     fill="#e8e8e8"
+     stroke="#000000"
+     stroke-width="0.22"
+     id="rect33" />
+  <rect
+     x="281.76624"
+     y="38.291733"
+     width="13.05"
+     height="9.3100004"
+     fill="#e8e8e8"
+     stroke="#000000"
+     stroke-width="0.22"
+     id="rect34" />
+  <rect
+     x="260.82623"
+     y="33.381737"
+     width="13.05"
+     height="5.5100002"
+     fill="#e8e8e8"
+     stroke="#000000"
+     stroke-width="0.22"
+     id="rect35" />
+  <rect
+     x="372.75626"
+     y="143.68173"
+     width="9.3100004"
+     height="5.5100002"
+     fill="#e8e8e8"
+     stroke="#000000"
+     stroke-width="0.22"
+     id="rect36" />
+  <rect
+     x="31.486248"
+     y="61.241737"
+     width="5.5100002"
+     height="9.3100004"
+     fill="#e8e8e8"
+     stroke="#000000"
+     stroke-width="0.22"
+     id="rect37" />
+  <rect
+     x="7.4562464"
+     y="128.21173"
+     width="5.5100002"
+     height="9.3100004"
+     fill="#e8e8e8"
+     stroke="#000000"
+     stroke-width="0.22"
+     id="rect38" />
+  <rect
+     x="31.486248"
+     y="26.971737"
+     width="5.5100002"
+     height="9.3100004"
+     fill="#e8e8e8"
+     stroke="#000000"
+     stroke-width="0.22"
+     id="rect39" />
+  <circle
+     cx="80.996246"
+     cy="47.671738"
+     r="0.41999999"
+     fill="#000000"
+     id="circle41" />
+  <circle
+     cx="187.42624"
+     cy="47.661736"
+     r="0.41999999"
+     fill="#000000"
+     id="circle42" />
+  <circle
+     cx="143.69624"
+     cy="47.671738"
+     r="0.41999999"
+     fill="#000000"
+     id="circle43" />
+  <circle
+     cx="112.34624"
+     cy="47.671738"
+     r="0.41999999"
+     fill="#000000"
+     id="circle44" />
+  <circle
+     cx="283.74625"
+     cy="137.49173"
+     r="0.41999999"
+     fill="#000000"
+     id="circle60" />
+  <circle
+     cx="318.72592"
+     cy="60.938557"
+     r="0.41999999"
+     fill="#000000"
+     id="circle60-1" />
+  <text
+     x="101.42624"
+     y="48.501732"
+     font-size="3.58px"
+     text-anchor="middle"
+     dominant-baseline="central"
+     id="text66"
+     style="font-family:'DejaVu Sans Mono', Consolas, Menlo, monospace;fill:#000000">U12</text>
+  <text
+     x="208.93625"
+     y="48.491737"
+     font-size="3.58px"
+     text-anchor="middle"
+     dominant-baseline="central"
+     id="text67"
+     style="font-family:'DejaVu Sans Mono', Consolas, Menlo, monospace;fill:#000000">U1</text>
+  <text
+     x="164.11624"
+     y="48.501732"
+     font-size="3.58px"
+     text-anchor="middle"
+     dominant-baseline="central"
+     id="text68"
+     style="font-family:'DejaVu Sans Mono', Consolas, Menlo, monospace;fill:#000000">U11</text>
+  <text
+     x="132.77625"
+     y="48.501732"
+     font-size="3.58px"
+     text-anchor="middle"
+     dominant-baseline="central"
+     id="text69"
+     style="font-family:'DejaVu Sans Mono', Consolas, Menlo, monospace;fill:#000000">U13</text>
+  <text
+     x="8.5862455"
+     y="146.27173"
+     font-size="3.58px"
+     text-anchor="middle"
+     dominant-baseline="central"
+     id="text72"
+     style="font-family:'DejaVu Sans Mono', Consolas, Menlo, monospace;fill:#000000">J8</text>
+  <text
+     x="256.51154"
+     y="48.511734"
+     font-size="3.58px"
+     text-anchor="middle"
+     dominant-baseline="central"
+     id="text73"
+     style="font-family:'DejaVu Sans Mono', Consolas, Menlo, monospace;fill:#000000">J4</text>
+  <text
+     x="318.45624"
+     y="53.831734"
+     font-size="3.58px"
+     text-anchor="middle"
+     dominant-baseline="central"
+     id="text75"
+     style="font-family:'DejaVu Sans Mono', Consolas, Menlo, monospace;fill:#000000">J22</text>
+  <text
+     x="300.78625"
+     y="146.20174"
+     font-size="3.58px"
+     text-anchor="middle"
+     dominant-baseline="central"
+     id="text78"
+     style="font-family:'DejaVu Sans Mono', Consolas, Menlo, monospace;fill:#000000">J18</text>
+  <text
+     x="266.65625"
+     y="146.20174"
+     font-size="3.58px"
+     text-anchor="middle"
+     dominant-baseline="central"
+     id="text79"
+     style="font-family:'DejaVu Sans Mono', Consolas, Menlo, monospace;fill:#000000">J17</text>
+  <text
+     x="7.2862463"
+     y="115.23174"
+     font-size="3.58px"
+     text-anchor="middle"
+     dominant-baseline="central"
+     id="text81"
+     style="font-family:'DejaVu Sans Mono', Consolas, Menlo, monospace;fill:#000000">J13</text>
+  <text
+     x="234.86966"
+     y="28.781654"
+     font-size="3.58px"
+     text-anchor="middle"
+     dominant-baseline="central"
+     id="text82"
+     style="font-family:'DejaVu Sans Mono', Consolas, Menlo, monospace;fill:#000000">J14</text>
+  <text
+     x="44.370419"
+     y="50.351738"
+     font-size="3.58px"
+     text-anchor="middle"
+     dominant-baseline="central"
+     id="text83"
+     style="font-family:'DejaVu Sans Mono', Consolas, Menlo, monospace;fill:#000000">C112</text>
+  <text
+     x="34.637688"
+     y="43.644722"
+     font-size="3.58px"
+     text-anchor="middle"
+     dominant-baseline="central"
+     id="text83-8"
+     style="font-style:normal;font-variant:normal;font-weight:normal;font-stretch:normal;font-size:5.29167px;font-family:Sans;-inkscape-font-specification:'Sans, Normal';font-variant-ligatures:normal;font-variant-caps:normal;font-variant-numeric:normal;font-variant-east-asian:normal;dominant-baseline:central;text-anchor:middle;fill:#000000">+</text>
+  <text
+     x="34.889824"
+     y="77.691528"
+     font-size="3.58px"
+     text-anchor="middle"
+     dominant-baseline="central"
+     id="text83-8-5"
+     style="font-style:normal;font-variant:normal;font-weight:normal;font-stretch:normal;font-size:5.29167px;font-family:Sans;-inkscape-font-specification:'Sans, Normal';font-variant-ligatures:normal;font-variant-caps:normal;font-variant-numeric:normal;font-variant-east-asian:normal;dominant-baseline:central;text-anchor:middle;fill:#000000">+</text>
+  <text
+     x="44.370419"
+     y="84.621735"
+     font-size="3.58px"
+     text-anchor="middle"
+     dominant-baseline="central"
+     id="text84"
+     style="font-family:'DejaVu Sans Mono', Consolas, Menlo, monospace;fill:#000000">C111</text>
+  <text
+     x="378.04623"
+     y="90.401733"
+     font-size="3.58px"
+     text-anchor="middle"
+     dominant-baseline="central"
+     id="text85"
+     style="font-family:'DejaVu Sans Mono', Consolas, Menlo, monospace;fill:#000000">J21</text>
+  <text
+     x="331.1925"
+     y="78.841736"
+     font-size="3.58px"
+     text-anchor="middle"
+     dominant-baseline="central"
+     id="text86"
+     style="font-family:'DejaVu Sans Mono', Consolas, Menlo, monospace;fill:#000000">J9</text>
+  <text
+     x="364.93625"
+     y="51.901733"
+     font-size="3.58px"
+     text-anchor="middle"
+     dominant-baseline="central"
+     id="text87"
+     style="font-family:'DejaVu Sans Mono', Consolas, Menlo, monospace;fill:#000000">LS1</text>
+  <text
+     x="107.93624"
+     y="28.531734"
+     font-size="3.58px"
+     text-anchor="middle"
+     dominant-baseline="central"
+     id="text88"
+     style="font-family:'DejaVu Sans Mono', Consolas, Menlo, monospace;fill:#000000">J20</text>
+  <text
+     x="157.53624"
+     y="139.58174"
+     font-size="3.58px"
+     text-anchor="middle"
+     dominant-baseline="central"
+     id="text89"
+     style="font-family:'DejaVu Sans Mono', Consolas, Menlo, monospace;fill:#000000">J19</text>
+  <text
+     x="287.51624"
+     y="131.82173"
+     font-size="3.58px"
+     text-anchor="middle"
+     dominant-baseline="central"
+     id="text90"
+     style="font-family:'DejaVu Sans Mono', Consolas, Menlo, monospace;fill:#000000">SW3</text>
+  <text
+     x="238.80624"
+     y="156.80174"
+     font-size="3.58px"
+     text-anchor="middle"
+     dominant-baseline="central"
+     id="text91"
+     style="font-family:'DejaVu Sans Mono', Consolas, Menlo, monospace;fill:#000000">J7</text>
+  <text
+     x="179.92523"
+     y="157.20712"
+     font-size="3.58px"
+     text-anchor="middle"
+     dominant-baseline="central"
+     id="text91-9"
+     style="font-family:'DejaVu Sans Mono', Consolas, Menlo, monospace;fill:#000000">J5</text>
+  <text
+     x="-138.90173"
+     y="390.18625"
+     font-size="3.58px"
+     text-anchor="middle"
+     dominant-baseline="central"
+     transform="rotate(-90)"
+     id="text92"
+     style="font-family:'DejaVu Sans Mono', Consolas, Menlo, monospace;fill:#000000">SW5</text>
+  <text
+     x="100.03624"
+     y="140.71173"
+     font-size="3.58px"
+     text-anchor="middle"
+     dominant-baseline="central"
+     id="text93"
+     style="font-family:'DejaVu Sans Mono', Consolas, Menlo, monospace;fill:#000000">J16</text>
+  <text
+     x="345.08624"
+     y="26.631737"
+     font-size="3.58px"
+     text-anchor="middle"
+     dominant-baseline="central"
+     id="text94"
+     style="font-family:'DejaVu Sans Mono', Consolas, Menlo, monospace;fill:#000000">J15</text>
+  <text
+     x="288.28625"
+     y="42.951736"
+     font-size="3.58px"
+     text-anchor="middle"
+     dominant-baseline="central"
+     id="text95"
+     style="font-family:'DejaVu Sans Mono', Consolas, Menlo, monospace;fill:#000000">J10</text>
+  <text
+     x="267.34625"
+     y="36.131737"
+     font-size="3.58px"
+     text-anchor="middle"
+     dominant-baseline="central"
+     id="text96"
+     style="font-family:'DejaVu Sans Mono', Consolas, Menlo, monospace;fill:#000000">J12</text>
+  <text
+     x="377.41623"
+     y="146.43173"
+     font-size="3.58px"
+     text-anchor="middle"
+     dominant-baseline="central"
+     id="text97"
+     style="font-family:'DejaVu Sans Mono', Consolas, Menlo, monospace;fill:#000000">J23</text>
+  <text
+     x="-65.901733"
+     y="34.246246"
+     font-size="3.58px"
+     text-anchor="middle"
+     dominant-baseline="central"
+     transform="rotate(-90)"
+     id="text98"
+     style="font-family:'DejaVu Sans Mono', Consolas, Menlo, monospace;fill:#000000">J28</text>
+  <text
+     x="-132.87173"
+     y="10.206244"
+     font-size="3.58px"
+     text-anchor="middle"
+     dominant-baseline="central"
+     transform="rotate(-90)"
+     id="text99"
+     style="font-family:'DejaVu Sans Mono', Consolas, Menlo, monospace;fill:#000000">J11</text>
+  <text
+     x="-31.631737"
+     y="34.246246"
+     font-size="3.58px"
+     text-anchor="middle"
+     dominant-baseline="central"
+     transform="rotate(-90)"
+     id="text100"
+     style="font-family:'DejaVu Sans Mono', Consolas, Menlo, monospace;fill:#000000">J27</text>
+</svg>

@@ -176,7 +176,7 @@
         // Auto-generated Table of Contents, Illustrations, and Tables.
         html.section(class: "toc-section", {
           html.h2(class: "toc-heading", "TABLE OF CONTENTS")
-          outline(title: none, depth: 3)
+          html.div(class: "toc-main", outline(title: none, depth: 3))
           context if query(figure.where(kind: image)).len() > 0 {
             html.h3(class: "toc-heading", "ILLUSTRATIONS")
             outline(title: none, target: figure.where(kind: image))

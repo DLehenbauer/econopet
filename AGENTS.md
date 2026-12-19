@@ -99,6 +99,12 @@ Include the SPDX license header in all new source files (see `fw/src/main.c` for
   numeric literals.
 - Reuse existing definitions.
 
+## Python
+
+- Use `uv` for Python dependencies and environments. Locate Python with
+  `uv python find`. Run projects with `uv run`; standalone scripts with
+  `uv run --no-project python ...`.
+
 ## Environment Variables
 
 | Variable | Purpose |

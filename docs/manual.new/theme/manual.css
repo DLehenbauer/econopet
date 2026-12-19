@@ -289,9 +289,15 @@ body {
   margin: 0.28rem 0;
 }
 
-.toc-section nav > ol > li > div {
+.toc-main nav > ol > li > div,
+.toc-main nav > ol > li > a {
   margin-top: 0.75rem;
   font-weight: 700;
+}
+
+/* Typst inserts a preserved space after the first empty prefix at each level. */
+.toc-main .prefix:empty + span[style*="white-space"] {
+  display: none;
 }
 
 /* Heading hierarchy: h1 = cover, h2 = chapter, h3 = section, h4 = subsection */
