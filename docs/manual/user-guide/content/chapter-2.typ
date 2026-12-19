@@ -2,6 +2,7 @@
 // https://github.com/dlehenbauer/econopet
 
 #import "../../components/manual.typ": note, warning
+#import "../../components/microsd.typ": microsd-initialization
 
 = Setup and Installation <ch-2>
 
@@ -23,31 +24,7 @@ preparing the microSD card.
 
 == Initializing the microSD Card <ch-2-sd>
 
-The EconoPET uses a microSD card to configure the system at power-on and
-reset. To prepare a microSD card, or upgrade the firmware later, follow these
-steps:
-
-+ Download and unzip the latest firmware archive from the
-  #link("https://dlehenbauer.github.io/econopet/40-8096-A.html")[EconoPET site].
-
-+ Format the microSD card with the FAT32 or exFAT filesystem. If you have
-  trouble formatting the card, use the
-  #link("https://www.sdcard.org/downloads/")[SD Memory Card Formatter] tool
-  from the SD Association.
-
-+ Copy the unzipped contents of the firmware archive to the root of the
-  microSD card, then insert the card into the EconoPET.
-
-#note[
-  The microSD card reader uses a push-to-eject mechanism. Do not pull the card
-  out by hand, and be gentle with PCB-mounted connectors.
-
-  Hot insertion is not recommended. Ensure the CBM/PET is powered off before
-  removing or inserting the microSD card.
-
-  Formatting permanently erases all data on the selected drive. Verify that
-  you have chosen the intended drive before starting.
-]
+#microsd-initialization()
 
 == Board Configuration <ch-2-config>
 
@@ -377,8 +354,8 @@ guidance or supervision before opening a CBM/PET computer.
 
 + Close the CBM/PET case and reconnect the AC power cord, leaving external
   peripherals disconnected for now. Turn the power switch on. After a brief
-  pause, you should hear a 4-note startup beep and see the power-on menu (see
-  @fig-2-22).
+  pause, you should hear an ascending four-note startup chime and see the
+  power-on menu (see @fig-2-22).
 
   #warning[
     If you see a bright spot or bright line on the CRT, or hear a repeated
@@ -412,5 +389,5 @@ computer (see @fig-1-2). To run stand-alone:
 + Optionally connect amplified speakers to the 3.5mm audio jack.
 
 + Apply 9V DC (center-positive, 5.5mm OD / 2.1mm ID) to the DC power jack.
-  After a brief pause, the EconoPET plays its 4-note startup beep and shows
-  the boot menu on the HDMI display.
+  After a brief pause, the EconoPET plays its ascending four-note startup
+  chime and shows the boot menu on the HDMI display.

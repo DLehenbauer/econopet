@@ -3,7 +3,7 @@
 When writing or editing English prose for the EconoPET Assembly Guide, match the
 tone, voice, and writing style of Commodore's 1981 *CBM Expansion Memory Board
 User's Guide* (Part Number 324008). Also follow the shared manual rules in
-[docs/manual.new/AGENTS.md](../AGENTS.md).
+[docs/manual/AGENTS.md](../AGENTS.md).
 
 ## Tone and Register
 

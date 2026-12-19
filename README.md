@@ -10,9 +10,11 @@ See the [project page](https://dlehenbauer.github.io/econopet) for user manual a
 
 ## Manufacturing
 
-> **⚠️ Warning:** Rev A is not perfect. Before ordering, review the currently [known issues](https://github.com/DLehenbauer/econopet/issues?q=is%3Aissue%20label%3Arev-a%20label%3Aerrata) and understand that new issues may be discovered over time.
+> **⚠️ Warning:** Rev B is not perfect. Before ordering, review the currently [known issues](https://github.com/DLehenbauer/econopet/issues?q=is%3Aissue%20label%3Arev-b%20label%3Aerrata) and understand that new issues may be discovered over time.
 
-Rev. A has been released. For manufacturing and assembly instructions, go [here](https://dlehenbauer.github.io/econopet/manual/build-an-econopet/).
+For Rev. B manufacturing and assembly instructions, see the
+[Rev. B Assembly Guide](https://dlehenbauer.github.io/econopet/assembly-guide/)
+or [download the PDF](https://dlehenbauer.github.io/econopet/assembly-guide/downloads/econopet-assembly-guide.pdf).
 
 ## Disclaimer
 

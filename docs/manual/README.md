@@ -1,16 +1,16 @@
 # EconoPET Manual (Typst)
 
 This directory contains the reusable 1981 Commodore-style Typst manual theme
-and side-by-side replacement for the current MkDocs manual. The user and build
-guides have separate entry points and chapter content while compiling to
-printable PDFs and responsive HTML sites with the same shared theme.
+and the assembly and user guides. The guides have separate entry points and
+chapter content while compiling to printable PDFs and responsive HTML sites
+with the same shared theme.
 
 ## Build
 
 Run from the repository root:
 
 ```sh
-./docs/manual.new/scripts/build.sh
+./docs/manual/scripts/build.sh
 ```
 
 The build produces:
@@ -21,7 +21,7 @@ The build produces:
 - `dist/site/user-guide/index.html`
 - `dist/site/assembly-guide/index.html`
 
-Generated files are written to `docs/manual.new/dist/`. Entry-point metadata
+Generated files are written to `docs/manual/dist/`. Entry-point metadata
 under `user-guide/` and `assembly-guide/` selects each manual's chapter
 content.
 
@@ -30,7 +30,7 @@ content.
 Serve the generated HTML manual locally with Caddy (default port `8080`):
 
 ```sh
-./docs/manual.new/scripts/serve.sh
+./docs/manual/scripts/serve.sh
 ```
 
 Open `http://localhost:8080/` for links to both manuals.
@@ -86,5 +86,5 @@ Edit target-neutral prose in each manual's `content/`, reusable helpers in
 export are experimental, so the build script enables `--features html,bundle`
 explicitly.
 
-The existing MkDocs project in `docs/manual` remains the published manual until
-this replacement is ready for cutover.
+The site publishes the Rev. B assembly guide. The existing user manual and its
+links remain unchanged.

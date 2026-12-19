@@ -4,8 +4,7 @@
   "description": "Static gh-pages site for EconoPET",
   "main": "index.js",
   "scripts": {
-    "setup": "python3 -m venv .venv && .venv/bin/python -m pip install -r requirements.txt",
-    "build": ".venv/bin/mkdocs build && cp -r static/* dist/ && mkdir -p dist/downloads && cp ../hw/rev-b/mainboard/kicad/production/econopet-rev-b-jlcpcb-gerber.zip ../hw/rev-b/mainboard/kicad/production/econopet-rev-b-jlcpcb-bom.csv ../hw/rev-b/mainboard/kicad/production/econopet-rev-b-jlcpcb-cpl.csv ../hw/rev-b/mainboard/kicad/production/econopet-rev-b-mouser-bom.csv dist/downloads",
+    "build": "bash build.sh",
     "test": "caddy run --config Caddyfile"
   },
   "keywords": [],

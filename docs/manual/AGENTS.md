@@ -38,7 +38,7 @@ the source files already separated by these directories.
 Run:
 
 ```sh
-./docs/manual.new/scripts/build.sh
+./docs/manual/scripts/build.sh
 ```
 
 The build produces:

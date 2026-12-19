@@ -2,6 +2,11 @@
 // https://github.com/dlehenbauer/econopet
 
 #import "../../components/manual.typ": note, warning
+#import "../../components/microsd.typ": microsd-initialization
+#import "../../theme/common.typ": site-asset-link
+
+#let component-map = "/assets/images/assembly/mainboard-assembly-top.svg"
+#let assembly-site = "https://dlehenbauer.github.io/econopet/assembly-guide"
 
 #let chapter-one(
   jlcpcb-gerber-filename,
@@ -355,127 +360,138 @@ identify the through-hole components before beginning soldering.
 == Header Splitting and Keying <ch-1-headers>
 
 Several connectors are cut from break-away header strips. Referring to @tbl-1-3,
-use the following procedure to cut and key the strips for one board.
+use side cutters or a razor saw for the cuts. Retain unused segments as spares.
 
-*Strip 1: 1x36 header with longer pins*
+=== PET Video and Keyboard Headers <ch-1-pet-headers>
 
 #note[
-  Use the 1x36 header with *longer mating pins* for the native PET video and
-  keyboard connectors.
+  Use the 1x36 header with *longer mating pins* for `J7` (PET video) and `J5`
+  (PET keyboard). The standard 1x headers are too short.
 ]
 
-+ Cut the 1x36 strip at the marked locations using side cutters or a razor saw.
++ Cut the 1x36 strip at the marked locations to make `J7` (1x7) and `J5`
+  (1x20). Retain the remaining 9 positions as a spare.
 
-+ Using needle-nose pliers, remove the marked keying pins.
++ Using needle-nose pliers, remove the marked keying pin from each segment.
 
-```text
-               cut                                       cut
-                v                                         v
-|      J7       |                   J5                    |      Unused       |
-|     VIDEO     |                Keyboard                 |   Keep as spare   |
-|------ 7 ------|------------------ 20 -------------------|-------- 9 --------|
-| O _ O O O O O | O _ O O O O O O O O O O O O O O O O O O | O O O O O O O O O |
-    ^               ^
- remove          remove
-  (key)           (key)
-```
+  ```text
+                 cut                                       cut
+                  v                                         v
+  |      J7       |                   J5                    |      Unused       |
+  |     VIDEO     |                Keyboard                 |   Keep as spare   |
+  |------ 7 ------|------------------ 20 -------------------|-------- 9 --------|
+  | O _ O O O O O | O _ O O O O O O O O O O O O O O O O O O | O O O O O O O O O |
+      ^               ^
+   remove          remove
+    (key)           (key)
+  ```
 
-*Strip 2: 1x20 header*
+=== Other Single-Row Headers <ch-1-single-row-headers>
 
-```text
-          cut    cut        cut        cut             cut
-           v      v          v          v               v
-|   J11    | J23  |   J27    |   J28    |      J15      |      J16      |
-| 9V POWER | MENU | 6V POWER | 5V POWER | CASS_A_HEADER | CASS_B_HEADER |
-|---1x2----|-1x2--|---1x2----|---1x2----|------1x6------|------1x6------|
-|   O O    | O O  |   O O    |   O O    |  O O O O O O  |  O O O O O O  |
-```
+Use standard 1x header strips for the remaining single-row connectors.
 
-*Strip 3: 1x3 header*
++ Cut the 1x20 strip at the marked locations to make `J11`, `J23`, `J27`, and
+  `J28` (1x2 each), and `J15` and `J16` (1x6 each).
 
-```text
-|     J12     |
-| VIDEO_OR_5V |
-|-----1x3-----|
-|    O O O    |
-```
+  ```text
+            cut    cut        cut        cut             cut
+             v      v          v          v               v
+  |   J11    | J23  |   J27    |   J28    |      J15      |      J16      |
+  | 9V POWER | MENU | 6V POWER | 5V POWER | CASS_A_HEADER | CASS_B_HEADER |
+  |---1x2----|-1x2--|---1x2----|---1x2----|------1x6------|------1x6------|
+  |   O O    | O O  |   O O    |   O O    |  O O O O O O  |  O O O O O O  |
+  ```
 
-*Strip 4: 2x25 header*
++ Use the 1x3 strip uncut for `J12` (User Port video or +5V selection).
 
-```text
-|                         J4                        |
-|                   BUS_EXPANSION                   |
-|------------------------2x25-----------------------|
-| O O O O O O O O O O O O O O O O O O O O O O O O O |
-| O O O O O O O O O O O O O O O O O O O O O O O O O |
-```
+  ```text
+  |     J12     |
+  | VIDEO_OR_5V |
+  |-----1x3-----|
+  |    O O O    |
+  ```
 
-*Strip 5: 2x12 header*
+=== Double-Row Headers <ch-1-double-row-headers>
 
-```text
+Use the 2x25 strip uncut and cut four 2x12 strips as shown below.
+
++ Use the 2x25 strip uncut for `J4` (bus expansion).
+
+  ```text
+  |                         J4                        |
+  |                   BUS_EXPANSION                   |
+  |------------------------2x25-----------------------|
+  | O O O O O O O O O O O O O O O O O O O O O O O O O |
+  | O O O O O O O O O O O O O O O O O O O O O O O O O |
+  ```
+
++ Cut one 2x12 strip for `J14` (2x11, User Port). Retain the remaining 2x1
+  segment as a spare.
+
+  ```text
+                         cut
+                          v
+  |          J14          |     Unused    |
+  |      USER_HEADER      | Keep as spare |
+  |----------2x11---------|------2x1------|
+  | O O O O O O O O O O O |       O       |
+  | O O O O O O O O O O O |       O       |
+  ```
+
++ Cut a second 2x12 strip for `J9` (2x10, MCU). Retain the remaining 2x2
+  segment as a spare.
+
+  ```text
                        cut
                         v
-|          J14          |     Unused    |
-|      USER_HEADER      | Keep as spare |
-|----------2x11---------|------2x1------|
-| O O O O O O O O O O O |       O       |
-| O O O O O O O O O O O |       O       |
-```
+  |          J9         |     Unused    |
+  |       FPGA_MCU      | Keep as spare |
+  |---------2x10--------|------2x2------|
+  | O O O O O O O O O O |      O O      |
+  | O O O O O O O O O O |      O O      |
+  ```
 
-*Strip 6: 2x12 header*
++ Cut a third 2x12 strip for `J20` (2x9, IEEE-488). Retain the remaining 2x3
+  segment as a spare.
 
-```text
+  ```text
                      cut
                       v
-|          J9         |     Unused    |
-|       FPGA_MCU      | Keep as spare |
-|---------2x10--------|------2x2------|
-| O O O O O O O O O O |      O O      |
-| O O O O O O O O O O |      O O      |
-```
+  |        J20        |     Unused    |
+  |    IEEE_HEADER    | Keep as spare |
+  |--------2x9--------|------2x3------|
+  | O O O O O O O O O |     O O O     |
+  | O O O O O O O O O |     O O O     |
+  ```
 
-*Strip 7: 2x12 header*
++ Cut a fourth 2x12 strip for `J10` (2x3, 5V power) and `J19` (2x8, keyboard
+  extension). Retain the remaining 2x1 segment as a spare.
 
-```text
-                   cut
-                    v
-|        J20        |     Unused    |
-|    IEEE_HEADER    | Keep as spare |
-|--------2x9--------|------2x3------|
-| O O O O O O O O O |     O O O     |
-| O O O O O O O O O |     O O O     |
-```
+  ```text
+          cut               cut
+           v                 v
+  |  J10   |       J19       |     Unused    |
+  | 5V PWR |   KEYBOARD_EX   | Keep as spare |
+  |--2x3---|-------2x8-------|------2x1------|
+  | O O O  | O O O O O O O O |       O       |
+  | O O O  | O O O O O O O O |       O       |
+  ```
 
-*Strip 8: 2x12 header*
+== PET Power Connector <ch-1-pet-power>
 
-```text
-        cut               cut
-         v                 v
-|  J10   |       J19       |     Unused    |
-| 5V PWR |   KEYBOARD_EX   | Keep as spare |
-|--2x3---|-------2x8-------|------2x1------|
-| O O O  | O O O O O O O O |       O       |
-| O O O  | O O O O O O O O |       O       |
-```
+The PET power connector at `J8` has 9 positions at a 3.93mm pitch. Use
+needle-nose pliers to key it as follows:
 
-+ Cut the 1x20, 1x3, 2x25, and 2x12 header strips at the marked locations using
-  side cutters or a razor saw.
++ Remove positions 3 and 4 from the left, as shown below.
 
-+ Retain all unused segments as spares.
-
-The PET power connector has 9 positions at a 3.93mm pitch. Use the following
-procedure to key the connector:
-
-+ Using needle-nose pliers, remove pins 3 and 4.
-
-```text
-         Power
-|--------- 9 ---------|
-| O O _ _ O O O O O O |
-      ^ ^
-    remove
-    (key)
-```
+  ```text
+           Power
+  |--------- 9 ---------|
+  | O O _ _ O O O O O |
+        ^ ^
+      remove
+      (key)
+  ```
 
 = Assembling the Mainboard <ch-1-assembly>
 
@@ -486,42 +502,57 @@ Starting]. Verify that the header and connector segments have been prepared as
 described in
 #link(<ch-1-headers>)[Preparing Components].
 
+#figure(
+  kind: image,
+  site-asset-link(component-map, assembly-site)[
+    #image(
+      component-map,
+      alt: "Top view of the EconoPET mainboard showing through-hole component locations and designators",
+      width: 100%,
+    )
+  ],
+  caption: [Through-Hole Component Locations (Top View) (#site-asset-link(component-map, assembly-site)[full-size SVG])],
+) <fig-4-1>
+
 == Recommended Assembly Order <ch-1-order>
 
 The back of the PCB lists a suggested assembly order, roughly from shortest to
-tallest component.
+tallest component. Use @fig-4-1 to locate the components.
 
 === Component Orientation <ch-1-orientation>
 
 Verify the orientation of the following through-hole components before
 soldering:
 
-- *ICs and IC sockets:* Align each notch with the silkscreen notch at the top
-  edge of the board.
-- *DIP switch:* Orient the `ON` side toward the FPGA, matching the
+- *ICs and IC sockets:* Orient each notch upward toward the top edge of the
+  board, matching the silkscreen.
+- *DIP switch:* Orient the `ON` side upward toward the FPGA, matching the
   silkscreen.
-- *Polarized capacitors:* Align the longer, positive (`+`) lead with the PCB's
-  `+` marking.
-- *Shrouded SWD/JTAG connector:* Orient the keying notch toward the HDMI
-  connector, matching the silkscreen.
+- *Polarized capacitors:* Orient the negative stripe rightward toward the
+  PCB's striped area, matching the silkscreen. The longer, positive lead
+  goes through the square pad.
+- *Shrouded SWD/JTAG connector:* Orient the keying notch downward toward the
+  HDMI connector, matching the silkscreen.
 
 The remaining through-hole components are symmetrical or have unambiguous
 orientation. Install and solder the components in the following order:
 
-+ Install the 3.5mm audio jack at `J21`.
++ Install the 3.5mm audio jack at `J21`. Orient the jack opening rightward
+   toward the board edge, matching the silkscreen.
 
 + Install the 3-position DIP switch at `SW3`. Orient the `ON` side upward toward
    the FPGA, matching the silkscreen.
 
-+ Install the right-angle MENU button at `SW5`. Orient the actuator toward the
-   right board edge.
++ Install the right-angle MENU button at `SW5`. Orient the actuator rightward
+   toward the board edge, matching the silkscreen.
 
-+ Install 40-pin DIP sockets at `U1`, `U11`, `U12`, and `U13`. Align each
-   socket notch with the corresponding silkscreen marking at the top edge of
-   the board.
++ Install 40-pin DIP sockets at `U1`, `U11`, `U12`, and `U13`. Orient each
+   socket notch upward toward the top edge of the board, matching the
+   silkscreen.
 
 + Install the two right-angle 2x6 PMOD sockets at `J17` and `J18`. Orient each
-   socket so that the mating opening faces the bottom of the board.
+   mating opening downward toward the bottom edge of the board, matching the
+   silkscreen.
 
 + Install the 2x25 bus expansion header at `J4`.
 
@@ -542,24 +573,26 @@ orientation. Install and solder the components in the following order:
 + Install the 1x3 User Port video/5V selection header at `J12`.
 
 + Install the 1x7 PET video header at `J7`. Match the keying-pin positions
-  shown in #link(<ch-1-headers>)[Header Splitting and Keying].
+  shown in #link(<ch-1-pet-headers>)[PET Video and Keyboard Headers].
 
 + Install the 1x20 PET keyboard header at `J5`. Match the keying-pin positions
-  shown in #link(<ch-1-headers>)[Header Splitting and Keying].
+  shown in #link(<ch-1-pet-headers>)[PET Video and Keyboard Headers].
 
 + Install the internal speaker at `LS1`.
 
 + Install the 2x8 shrouded SWD/JTAG connector at `J22`. Orient the keying
   notch downward toward the HDMI connector, matching the silkscreen.
 
-+ Install the DC power jack at `J13`.
++ Install the DC power jack at `J13`. Orient the jack opening leftward toward
+   the board edge, matching the silkscreen.
 
-+ Install the 9-pin PET power connector at `J8`. Remove pins 3 and 4 as
-  described in #link(<ch-1-headers>)[Header Splitting and Keying] before
-  soldering.
++ Install the 9-pin PET power connector at `J8`. Remove the marked keying pins
+  as described in #link(<ch-1-pet-power>)[PET Power Connector] before soldering.
 
-+ Install the 2200uF capacitors at `C111` and `C112`. Align the longer,
-  positive lead with the PCB's `+` marking. `C110` is normally unpopulated.
++ Install the 2200uF capacitors at `C111` and `C112`. Orient the negative
+  stripe rightward toward the PCB's striped area, matching the silkscreen.
+  Insert the longer, positive lead through the square pad and the shorter,
+  negative lead through the round pad. `C110` is normally unpopulated.
 
 = Final Inspection and IC Installation <ch-1-inspect>
 
@@ -572,14 +605,14 @@ Before applying power, perform the following checks:
 
 Install the four 40-pin ICs after all inspection checks pass:
 
-+ Install the W65C02S CPU at `U1`. Align its notch with the socket notch toward
-  the top edge of the board.
++ Install the W65C02S CPU at `U1`. Orient its notch upward toward the top edge
+  of the board, matching the silkscreen.
 
-+ Install the W65C21N PIA devices at `U11` and `U12`. Align each IC notch with
-  its socket notch toward the top edge of the board.
++ Install the W65C21N PIA devices at `U11` and `U12`. Orient each IC notch
+  upward toward the top edge of the board, matching the silkscreen.
 
-+ Install the W65C22N VIA at `U13`. Align its notch with the socket notch toward
-  the top edge of the board.
++ Install the W65C22N VIA at `U13`. Orient its notch upward toward the top edge
+  of the board, matching the silkscreen.
 
 + Verify that all four ICs are seated fully and their notches align with the
   socket notches.
@@ -587,29 +620,24 @@ Install the four 40-pin ICs after all inspection checks pass:
 = Initial Firmware Installation <ch-1-firmware>
 
 Routine firmware upgrades are performed by copying files to the microSD card.
-A newly built EconoPET mainboard or one with a corrupted bootloader first
-requires a one-time USB bootloader installation. The installation procedure
-requires the following items:
+A newly built EconoPET mainboard first requires a one-time USB bootloader installation.
+The installation procedure requires the following items:
 
-- A microSD card initialized with the firmware archive (see
-  #link("https://dlehenbauer.github.io/econopet/#ch-2-sd")[Initializing the microSD Card]
-  in the EconoPET User's Guide)
+- A freshly prepared microSD card initialized with the firmware archive (see
+  #link(<ch-1-sd>)[Initializing the microSD Card])
 - The `bootloader.uf2` file from the firmware archive
 - A USB data cable matching the host computer's USB port and the EconoPET
   mainboard's USB-C port
 - A host computer
 - A 9V DC supply
 
+== Initializing the microSD Card <ch-1-sd>
+
+#microsd-initialization()
+
 == Installing the Bootloader <ch-1-bootloader>
 
-Install the bootloader using the following procedure:
-
-+ If installed in a PET/CBM, remove the EconoPET mainboard.
-
-+ Insert the prepared microSD card into the EconoPET mainboard.
-
-+ Connect the USB cable to the EconoPET mainboard's USB-C port and the host
-  computer.
+If installed in a PET/CBM, remove the EconoPET mainboard.
 
 #warning[
   Perform the following procedure with the EconoPET mainboard outside the
@@ -617,12 +645,19 @@ Install the bootloader using the following procedure:
   without installed firmware may produce a bright spot and damage the CRT.
 ]
 
-+ Press and hold the `FLASH` button.
+Install the bootloader using the following procedure:
+
++ Insert a freshly prepared microSD card containing the contents of the
+  firmware archive into the EconoPET mainboard.
+
++ Connect the host computer to the EconoPET mainboard's USB-C port using the
+  USB data cable.
 
 + Apply 9V DC to the EconoPET mainboard through the DC power jack or 2-pin 9V
   breakout.
 
-+ Wait two seconds, then release the `FLASH` button.
++ Press and hold `FLASH`. While holding `FLASH`, press and release `RUN`, then
+  release `FLASH`.
 
 + Wait for the host computer to detect a USB mass-storage drive named
   `RPI-RP2`.
@@ -630,11 +665,8 @@ Install the bootloader using the following procedure:
 + Copy `bootloader.uf2` from the firmware archive to the `RPI-RP2` drive.
 
 + Wait for the EconoPET mainboard to reboot and complete the update from the
-  microSD card. The green Status LED blinks rapidly during the update. A
-  four-note beep indicates that the update is complete.
-
-After this one-time installation, update the firmware by replacing the files
-on the microSD card.
+  microSD card. The green Status LED blinks rapidly during the update. An
+  ascending four-note chime indicates that the update is complete.
 
 = Getting Help <ch-1-help>
 

@@ -18,6 +18,21 @@ The workflow is defined in [`.github/workflows/gh-pages.yml`](../.github/workflo
 
 The workflow checks out the repository with `lfs: true` to fetch LFS objects, then deploys the contents of `site/dist` to GitHub Pages.
 
+## Build
+
+Install Typst 0.15.1 and Lychee 0.24.2 (the versions pinned in the dev
+container), then run from the repository root:
+
+```sh
+npm --prefix site run build
+```
+
+The build publishes the Rev. B assembly guide at `/assembly-guide/` and keeps
+the existing user manual PDF and its links unchanged. The Typst user guide is
+also available for cross-links from the assembly guide. Old
+`/manual/build-an-econopet/` URLs redirect to the corresponding assembly-guide
+sections.
+
 ## Links
 
 QR codes linking to the site are printed on the PCB silkscreen. Because space is limited, we use [is.gd](https://is.gd) to shorten URLs. Shorter URLs encode fewer characters, resulting in lower-density QR codes that remain scannable at small sizes with a typical phone camera.

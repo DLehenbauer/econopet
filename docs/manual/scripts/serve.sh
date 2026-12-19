@@ -3,7 +3,7 @@
 # https://github.com/dlehenbauer/econopet
 #
 # Serve the generated HTML manual locally with Caddy.
-# Usage: ./docs/manual.new/scripts/serve.sh [PORT]
+# Usage: ./docs/manual/scripts/serve.sh [PORT]
 #   PORT: TCP port to listen on (default: 8080).
 
 set -euo pipefail

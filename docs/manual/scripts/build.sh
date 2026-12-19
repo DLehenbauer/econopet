@@ -3,7 +3,7 @@
 # https://github.com/dlehenbauer/econopet
 #
 # Build and validate the Typst PDF and responsive HTML manuals atomically.
-# Usage: ./docs/manual.new/scripts/build.sh
+# Usage: ./docs/manual/scripts/build.sh
 
 set -euo pipefail
 

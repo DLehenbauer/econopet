@@ -36,6 +36,18 @@
   }
 }
 
+// Links to a bundled asset locally in HTML and to its published URL in PDF.
+#let site-asset-link(path, site-url, body) = context {
+  link(
+    if target() == "html" {
+      normalize-html-path(path)
+    } else {
+      site-url + "/" + normalize-html-path(path)
+    },
+    body,
+  )
+}
+
 // Formats the active chapter or appendix prefix ("1", "2", or "A", "B") at a location.
 #let section-prefix-at(loc) = {
   let num = counter(heading).at(loc).first()
