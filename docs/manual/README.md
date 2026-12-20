@@ -77,7 +77,7 @@ metadata once (use `\n` in `title` to control cover line breaks):
   `@fig-id` and `@tbl-id`. Images in subdirectories under `assets/images/` are
   copied automatically for HTML.
 - **Term lists & code:** Use `/ Term: Description` for two-column summaries and
-  backticks or fenced code blocks for `TeX Gyre Cursor` monospace text.
+  backticks or fenced code blocks for `Roboto Mono` monospace text.
 
 ## Development
 

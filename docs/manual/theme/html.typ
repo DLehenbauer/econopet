@@ -14,8 +14,9 @@
   "texgyreheros-bold.otf",
   "texgyreheros-italic.otf",
   "texgyreheros-bolditalic.otf",
-  "texgyrecursor-regular.otf",
-  "texgyrecursor-bold.otf",
+  "RobotoMono-Regular.ttf",
+  "RobotoMono-Bold.ttf",
+  "OFL-RobotoMono.txt",
 )
 
 // Emits the responsive HTML bundle and its static theme assets (CSS and fonts).

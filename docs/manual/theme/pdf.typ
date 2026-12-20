@@ -400,8 +400,13 @@
     v(0.6em, weak: true)
   }
 
-  // Both inline and block code use the bundled TeX Gyre Cursor monospace typeface.
+  // Both inline and block code use the bundled Roboto Mono typeface.
   show raw: set text(font: cbm-tokens.mono-font, tracking: 0em)
+  // Counter Typst's 0.8em raw scaling and retain a compact inline width.
+  show raw.where(block: false): set text(
+    size: 1em / 0.8,
+    tracking: -0.045em,
+  )
   show raw.where(block: true): it => align(left, block(
     width: 100%,
     text(size: 8.5pt, {

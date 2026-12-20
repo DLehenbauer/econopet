@@ -297,7 +297,7 @@ for multiple boards.
 #block(breakable: false)[
 #figure(
   kind: table,
-  caption: [#link(mouser-bom-url)[Through-Hole Bill of Materials (Mouser)]],
+  caption: [Through-Hole Bill of Materials (Mouser)],
   table(
     columns: (auto, auto, 1fr),
     align: (left, center, left),
@@ -485,8 +485,8 @@ needle-nose pliers to key it as follows:
 + Remove positions 3 and 4 from the left, as shown below.
 
   ```text
-           Power
-  |--------- 9 ---------|
+          Power
+  |-------- 9 --------|
   | O O _ _ O O O O O |
         ^ ^
       remove

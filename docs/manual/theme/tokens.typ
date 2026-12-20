@@ -11,7 +11,7 @@
 
   // Bundled typefaces.
   font: ("TeX Gyre Heros", "DejaVu Sans"),
-  mono-font: ("TeX Gyre Cursor", "DejaVu Sans Mono"),
+  mono-font: ("Roboto Mono", "DejaVu Sans Mono"),
 
   // Page geometry and body rhythm.
   margin: (top: 0.9in, bottom: 0.9in, left: 1.2in, right: 1.2in),
